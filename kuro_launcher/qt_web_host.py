@@ -335,6 +335,9 @@ def _create_host(owner, bundle, *, fixture):
                     box.setText(f"重新核對此對話的衍生索引？\n角色 {payload['expected_conf_uid']}\n對話 {payload['history_uid']}\n專案 {payload['expected_project_id']}")
             elif method == "toolOperation":
                 return confirm_tool_operation(owner, review)
+            elif method == "schedule" and payload.get("action") == "calendar":
+                box.setText("確認 Google 日曆操作？\n\n" + json.dumps(review,ensure_ascii=False,indent=2)
+                            + "\n\n若連線中斷，Core 會核對收據，僅依原事件識別與版本條件恢復原操作。")
             elif method == "updateToolPolicy":
                 from .tool_policy_settings import CATALOG
                 label = CATALOG[payload["name"]][0]

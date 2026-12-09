@@ -1431,6 +1431,10 @@ class QtLauncherController:
     def prepare_schedule(self, item: dict) -> dict:
         return self._core_request("/v1/schedule/prepare", {"item": item})
 
+    def schedule_calendar(self, payload):
+        self.core_runtime.ready()
+        return self._core_request("/v1/schedule/calendar", payload)
+
     def read_schedule_notifications(self) -> dict:
         return self._core_request("/v1/schedule/notifications")
 
@@ -1664,6 +1668,7 @@ class QtLauncherController:
 
         self.proc_llm = start_llm(
             self.cfg, self.log, logs_root=self.cfg.logs_dir,
+            core_environment=self.core_runtime.child_environment(),
             run_id=self.current_run_id or "manual",
         )
         llm_ready, llm_message = self._wait_for_service_ready(

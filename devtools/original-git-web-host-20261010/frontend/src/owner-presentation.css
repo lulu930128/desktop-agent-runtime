@@ -50,3 +50,91 @@
   max-height: 16rem;
   overflow: auto;
 }
+
+/* Schedule shares the Today shell and inherits the active owner palette. */
+#local-schedule { container: calendar / inline-size; margin-bottom:36px; overflow-wrap:anywhere; }
+.km-toolbar,.km-controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.km-toolbar { justify-content:space-between; margin:12px 0; }
+.km-toolbar h3,.km-detail h3 { margin:0 8px 0 0; font-size:21px; font-weight:620; }
+.km-controls button { min-height:36px; font:inherit; font-size:14px; padding:6px 12px; }
+.km-controls button[aria-label$="個月"] { font-size:22px; line-height:1; min-width:36px; }
+.km-controls button[aria-pressed=true] { color:var(--paper); background:var(--line); }
+.km-controls .km-add,.km-controls .km-add:hover { color:var(--ink); background:var(--moon); border-color:var(--moon); font-weight:700; }
+.km-sync { display:flex; flex-wrap:wrap; align-items:baseline; gap:5px 14px; font-size:14px; }
+.km-sync strong { font-weight:550; }
+.km-sync p,.km-coverage { color:var(--muted); font-size:13px; line-height:1.55; margin:0; }
+.km-sync details { margin-left:auto; max-width:100%; }
+.km-sync details[open] { width:100%; padding:12px; border:1px solid var(--line); border-radius:9px; }
+.km-sync summary,#local-schedule summary { cursor:pointer; color:var(--moon); padding:5px 0; }
+.km-sync details > * { max-width:100%; margin:4px; }
+.km-coverage { margin:3px 0 14px; }
+.km-coverage.partial { color:var(--warn); }
+.km-layout { display:grid; grid-template-columns:minmax(0,1fr) minmax(252px,29%); align-items:start; gap:18px; }
+.km-grid,.km-detail { min-width:0; border:1px solid var(--line); border-radius:12px; background:var(--deep); }
+.km-grid { overflow:hidden; }
+.km-labels,.km-week { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); }
+.km-labels { background:var(--ink); color:var(--muted); font-size:14px; text-align:center; padding:10px 0; }
+.km-week { grid-template-rows:36px 26px 26px 26px; }
+.km-week button { min-width:0; font:inherit; border:0; border-radius:0; cursor:pointer; text-align:left; color:var(--paper); }
+.km-week .km-day { display:flex; align-items:flex-start; padding:4px; background:transparent; border-top:1px solid var(--line); border-right:1px solid var(--line); font-size:15px; }
+.km-day span { display:grid; place-items:center; width:27px; height:27px; border-radius:50%; }
+.km-day.adjacent { color:var(--muted); background:color-mix(in srgb,var(--ink) 50%,transparent); }
+.km-week .km-day:hover { background:color-mix(in srgb,var(--moon) 10%,transparent); }
+.km-day[aria-current=date] span { background:var(--moon); color:var(--ink); font-weight:bold; }
+.km-week .km-day[aria-pressed=true] { box-shadow:inset 0 0 0 2px var(--moon); background:color-mix(in srgb,var(--moon) 16%,transparent); }
+.km-week .km-slot,.km-week .km-more { z-index:1; margin:1px 4px; padding:1px 5px; border-radius:4px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; font-size:13px; line-height:20px; }
+.km-week .km-slot { --tone:var(--moon); background:color-mix(in srgb,var(--tone) 14%,var(--deep)); border-left:3px solid var(--tone); }
+.km-week .km-slot.local { --tone:var(--iris); }
+.km-week .km-slot.band { background:color-mix(in srgb,var(--tone) 30%,var(--deep)); }
+.km-week .km-slot.before { margin-left:0; border-radius:0 4px 4px 0; border-left:0; }
+.km-week .km-slot.after { margin-right:0; border-top-right-radius:0; border-bottom-right-radius:0; }
+.km-week .km-slot.done { text-decoration:line-through; }
+.km-week .km-more { color:var(--moon); background:transparent; }
+.km-week .km-slot:hover,.km-week .km-more:hover { outline:1px solid var(--moon); }
+#local-schedule :focus-visible { outline:2px solid var(--iris); outline-offset:-2px; }
+.km-detail { padding:18px; }
+.km-detail:focus,.km-detail article:focus { outline:2px solid var(--moon); outline-offset:-2px; }
+.km-kicker { color:var(--moon); font-size:13px; }
+.km-detail h3 { margin:6px 0 14px; }
+.km-detail .local-schedule-row { flex-direction:column; gap:10px; scroll-margin:18px; }
+.km-detail .schedule-row-actions { max-width:none; }
+#local-schedule .schedule-row-copy :is(span,small) { font-size:13px; line-height:1.5; }
+.km-notes { margin:0; white-space:pre-wrap; line-height:1.55; }
+@container calendar (max-width: 840px) {
+  .km-layout { grid-template-columns:minmax(0,1fr); }
+  .km-detail { scroll-margin:14px; }
+}
+@container calendar (max-width: 600px) {
+  .km-week .km-slot,.km-week .km-more { margin-inline:1px; padding-inline:2px; }
+  .km-controls button { padding-inline:8px; }
+  .km-toolbar h3 { font-size:18px; }
+  .km-sync details { margin-left:0; }
+  #local-schedule .local-schedule-row { flex-direction:column; }
+  #local-schedule .schedule-row-actions { max-width:none; }
+}
+
+.km-more span+span { display:none; }
+@container calendar (max-width: 520px) {
+  .km-more span:first-child { display:none; }
+  .km-more span+span { display:inline; }
+}
+
+#local-schedule .local-schedule-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px 16px; align-items:start; }
+#local-schedule .schedule-row-actions { max-width:none; }
+#local-schedule .km-detail .local-schedule-row { grid-template-columns:minmax(0,1fr); }
+#local-schedule .km-when { font:15px var(--ui-font); font-variant-numeric:tabular-nums; }
+.km-info { grid-column:1/-1; min-width:0; overflow-wrap:anywhere; }
+#local-schedule .km-info summary { color:var(--muted); font-size:13px; width:fit-content; }
+.km-info > :not(summary) { display:block; margin:5px 0; font-size:13px; line-height:1.55; }
+.km-info .km-notes { user-select:text; }
+@container calendar (max-width:720px) {
+  #local-schedule .local-schedule-row { grid-template-columns:minmax(0,1fr); }
+}
+
+@container calendar (max-width: 720px) {
+  .km-week { grid-template-rows:36px 43px 43px 26px; }
+  .km-week .km-slot span { display:block; overflow:hidden; text-overflow:ellipsis; line-height:18px; }
+  .km-week .km-slot span:first-child { font-variant-numeric:tabular-nums; }
+}
+
+#local-schedule .km-alert { color:var(--warn); }

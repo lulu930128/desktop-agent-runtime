@@ -20,9 +20,9 @@ from .contracts import (
 )
 
 
-# Database-wide version: observation v1 -> schedule v2 -> notifications v3.
+# Database-wide version: observation v1 -> schedule v2 -> notifications v3 -> Google projections/receipts v4 -> transfer mappings and generation v5.
 # This is a production ScheduleCapability dependency, not an observation-only knob.
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 5
 
 
 class IdempotencyConflictError(RuntimeError):
@@ -122,13 +122,15 @@ class KuroCoreStore:
                         """
                     )
                     conn.execute("PRAGMA user_version=1")
-            elif version not in {1, 2, SCHEMA_VERSION}:
+            elif version not in {1, 2, 3, 4, SCHEMA_VERSION}:
                 raise RuntimeError(f"Unsupported Kuro Core database schema: {version}")
             conn.commit()
         from .schedule_store import migrate_schedule
         migrate_schedule(self.db_path)
         from .schedule_notifications import migrate_notifications
         migrate_notifications(self.db_path)
+        from .calendar_store import migrate_calendar
+        migrate_calendar(self.db_path)
 
     @staticmethod
     def _execute_schema(conn, script):

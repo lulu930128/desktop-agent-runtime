@@ -2,6 +2,34 @@
   "version": 1,
   "default_mode": "blocked",
   "tools": {
+    "kuro-schedule::schedule_status": {
+      "mode": "read_only",
+      "category": "schedule"
+    },
+    "kuro-schedule::schedule_list": {
+      "mode": "read_only",
+      "category": "schedule"
+    },
+    "kuro-schedule::google_event": {
+      "mode": "read_only",
+      "category": "schedule"
+    },
+    "kuro-schedule::calendar_receipt": {
+      "mode": "read_only",
+      "category": "schedule"
+    },
+    "kuro-schedule::calendar_withdraw": {
+      "mode": "confirm",
+      "category": "schedule"
+    },
+    "kuro-schedule::google_write": {
+      "mode": "confirm",
+      "category": "schedule"
+    },
+    "kuro-schedule::local_schedule_write": {
+      "mode": "confirm",
+      "category": "schedule"
+    },
     "kuro-web::get_current_time": {
       "mode": "read_only",
       "category": "web"

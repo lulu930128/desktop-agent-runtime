@@ -1,0 +1,325 @@
+--- a/schedule.ts
++++ b/schedule.ts
+@@ -1,8 +1,10 @@
++import { grid, monthStart, plus, partition, monthGrid, readMonth, displayTime } from "../calendar-month";
++import { CalendarPanel } from "../calendar-panel";
+ import type { WorkPanelBridge } from "./types";
+
+ type Item = {title:string; notes:string; kind:string; timezone:string; allDay:boolean; start?:string; end?:string; due?:string; trackCompletion:boolean; recurrence:Record<string,unknown>|null; notification:{enabled:boolean;minutesBefore:number;allDayTime:string;channel:string}};
+ type Entry = {id:string;scheduleId:string;occurrenceDate:string;revision:number;item:Item;state:string;timeState:string;overdue:boolean;recurring:boolean};
+-type View = {ok:boolean;error?:string;items?:Entry[];coverage?:string;hasMore?:boolean;nextOffset?:number;startDate?:string;endDateExclusive?:string;timezone?:string;limitations?:string[]};
++type View = {version?:string;instanceId?:string;total?:number;pageIssue?:string;calendar?:Record<string,any>;ok:boolean;error?:string;items?:Entry[];coverage?:string;hasMore?:boolean;nextOffset?:number;startDate?:string;endDateExclusive?:string;timezone?:string;limitations?:string[]};
+ type Notice = {id:string;title:string;state:string;dueAt:string;channel:string};
+
+ function el<K extends keyof HTMLElementTagNameMap>(tag:K,cls="",label=""):HTMLElementTagNameMap[K] {
+@@ -23,7 +25,10 @@
+   private view:View={ok:false};
+   private start="";
+   private followingToday=true;
+-  private span=1;
++  private today="";
++  private month="";
++  private mode="月曆";
++  private listRange="month";
+   private timezone="";
+   private loading=false;
+   private generation=0;
+@@ -32,77 +37,241 @@
+   private noticesTruncated=false;
+   private notificationsUnavailable=false;
+   private preferences:Record<string,unknown>|null=null;
++  private google=new CalendarPanel((action,body)=>this.call(action as Parameters<WorkPanelBridge["schedule"]>[0],body),title=>this.modal(title),()=>this.refresh(false));
+   constructor(private bridge:WorkPanelBridge) {
+     this.root.id="local-schedule";
+     this.render();
+     queueMicrotask(()=>void this.refresh());
+-    window.setInterval(()=>{if(this.root.isConnected && !document.hidden && !this.dialog && !this.root.contains(document.activeElement))void this.refresh(false);},15000);
++    const visible=()=>this.root.isConnected && !document.hidden;
++    let shown=false;
++    const poll=()=>{const active=visible() && this.root.getClientRects().length>0;if(active&&!this.loading)void this.refresh(!shown);shown=active;};
++    window.setInterval(poll,15000);
++    document.addEventListener("visibilitychange",()=>{shown=false;poll();});
++    window.addEventListener("online",()=>{shown=false;poll();});
++    window.addEventListener("focus",()=>{shown=false;poll();});
+   }
+   private async call(action:Parameters<WorkPanelBridge["schedule"]>[0],payload:Record<string,unknown>={}) {
+     try{return await this.bridge.schedule(action,payload);}catch{return {ok:false,error:"core_unavailable"};}
+   }
+-  private async refresh(materialize=true,more=false) {
++  private expanded=new Map<string,boolean>();
++  private lastRenderedDay="";
++  private lastFeedback="";
++  private range(){
++    const range=grid(this.month);
++    if(this.mode==="清單" && this.listRange==="7" && plus(this.start,7)>range.end)
++      range.end=plus(this.start,7);
++    return range;
++  }
++  private async refresh(materialize=true) {
+     const generation=++this.generation;
+-    this.loading=true;if(!this.dialog)this.render();
++    const current=()=>generation===this.generation;
++    this.loading=true;
+     const health=await this.call("status");
+-    if(generation!==this.generation)return;
+-    if(!health.ok){this.view={ok:false,error:String(health.error)};this.loading=false;this.render();return;}
+-    if(this.followingToday || !this.start)this.start=String(health.today);
+-    this.timezone ||= String(health.timezone);
+-    const end=shift(this.start,this.span);
+-    if(materialize)await this.call("materialize",{through:shift(end,1)});
+-    const [result,notifications]=await Promise.all([this.call("view",{start:this.start,end,timezone:this.timezone,limit:100,offset:more?this.view.nextOffset||0:0}),this.call("notifications")]);
+-    if(generation!==this.generation)return;
+-    const incoming=result as unknown as View;
+-    this.view=more && incoming.ok ? {...incoming,items:[...(this.view.items||[]),...(incoming.items||[])]}:incoming;
+-    if(notifications.ok){this.notices=(notifications.items||[]) as Notice[];this.noticesTruncated=Boolean(notifications.hasMore);this.preferences=notifications.preferences as Record<string,unknown>;}
+-    else {this.notices=[];this.preferences=null;}
++    if(!current())return;
++    if(!health.ok || !health.today){
++      this.view={ok:false};this.loading=false;this.render();return;
++    }
++    this.today=String(health.today);
++    if(this.followingToday || !this.start){
++      this.start=this.today;
++      this.month=monthStart(this.today);
++    }
++    this.timezone=String(health.timezone);
++    const query={...this.range(),timezone:this.timezone};
++    // This also advances local recurrence when there is no linked account.
++    const windowResult=await this.call("calendar" as Parameters<WorkPanelBridge["schedule"]>[0],
++      {action:materialize?"refresh":"window",start:query.start,end:query.end});
++    if(!current())return;
++    const [incoming,notifications]=await Promise.all([
++      readMonth<Entry>(query,async offset=>await this.call("view",{...query,limit:100,offset}) as View,current),
++      this.call("notifications")
++    ]);
++    if(!current())return;
++    const previous=this.view.version;
++    const signature=()=>JSON.stringify([{...this.view,asOf:undefined},this.notices,this.noticesTruncated,
++      this.preferences,this.notificationsUnavailable,this.lastRenderedDay]);
++    const before=signature();
++    this.view=incoming;
++    if(!windowResult.ok)this.view.pageIssue="無法確認整月同步範圍，稍後自動重試";
++    if(notifications.ok){
++      this.notices=(notifications.items||[]) as Notice[];
++      this.noticesTruncated=Boolean(notifications.hasMore);
++      this.preferences=notifications.preferences as Record<string,unknown>;
++    }else{this.notices=[];this.preferences=null;}
+     this.notificationsUnavailable=!notifications.ok || health.notificationScheduler==="failed";
+-    this.loading=false;this.render();
+-  }
+-  private render() {
++    this.loading=false;
++    this.lastRenderedDay=this.today;
++    if(!materialize && !this.dialog && previous && before===signature() && this.root.querySelector(".km-sync") &&
++       this.google.feedback===this.lastFeedback)return;
++    if(this.dialog && previous!==incoming.version && !this.dialog.querySelector("[data-calendar-change]")){
++      const note=el("p","schedule-status","資料已更新，已保留草稿。關閉後會重新讀取。");
++      note.dataset.calendarChange="true";this.dialog.prepend(note);
++    }
++    this.render();
++  }
++  private navigate(date:string,follow=false){
++    this.followingToday=follow;this.start=date;this.month=monthStart(date);
++    this.view={ok:false};this.loading=true;this.render();void this.refresh(false);
++  }
++  private choose(date:string,id?:string){
++    this.start=date;this.followingToday=false;this.render();
++    const detail=this.root.querySelector<HTMLElement>(".km-detail")!;
++    const target=Array.from(detail.querySelectorAll<HTMLElement>("article")).find(a=>a.dataset.entry===id)||detail;
++    if(!id && detail.offsetTop===this.root.querySelector<HTMLElement>(".km-grid")!.offsetTop){
++      this.root.querySelector<HTMLElement>('[data-day="'+date+'"]')?.focus({preventScroll:true});
++      detail.scrollIntoView({block:"start"});
++      return;
++    }
++    target.focus({preventScroll:true});
++    target.scrollIntoView({block:target===detail?"start":"nearest"});
++  }
++  private render(){
++    const active=document.activeElement as HTMLElement|null;
++    const key=(node:HTMLElement)=>[node.closest<HTMLElement>("[data-entry]")?.dataset.entry,
++      node.dataset.key||node.getAttribute("aria-label")||node.textContent].join("|");
++    const focus=active&&this.root.contains(active)?key(active):null;
++    for(const box of this.root.querySelectorAll("details"))if(box.dataset.key)this.expanded.set(box.dataset.key,box.open);
++    this.draw();
++    for(const box of this.root.querySelectorAll("details")){
++      if(box.dataset.key)box.open=this.expanded.get(box.dataset.key)??box.open;
++    }
++    if(focus)Array.from(this.root.querySelectorAll<HTMLElement>("button,input,select,summary,[tabindex]"))
++      .find(n=>key(n)===focus)?.focus({preventScroll:true});
++  }
++  private draw(){
++    this.lastFeedback=this.google.feedback;
+     this.root.replaceChildren();
+-    const heading=el("div","block-heading");heading.append(el("h2","","時間表"),btn("新增安排",()=>this.edit()));
++    const heading=el("div","block-heading");heading.append(el("h2","","行事曆"));
+     this.root.append(heading);
+-    const toolbar=el("div","schedule-toolbar");
+-    const date=el("input");date.type="date";date.value=this.start;date.setAttribute("aria-label","查看日期");date.onchange=()=>{if(date.value){this.followingToday=false;this.start=date.value;void this.refresh();}};
+-    const range=el("select");range.setAttribute("aria-label","日期範圍");
+-    for(const [value,label] of [[1,"單日"],[7,"七日"]] as const){const o=el("option","",label);o.value=String(value);range.append(o);}range.value=String(this.span);range.onchange=()=>{this.span=Number(range.value);void this.refresh();};
+-    toolbar.append(date,range,btn("今天",()=>{this.followingToday=true;this.start="";this.span=1;void this.refresh();}),btn("重新整理",()=>void this.refresh()),btn("提醒設定",()=>this.editPreferences()));
+-    this.root.append(toolbar);
+-    if(this.loading)this.root.append(el("p","schedule-status","正在讀取安排…"));
+-    if(!this.view.ok){this.root.append(el("p","schedule-status is-error",this.loading?"連接排程服務中…":"排程服務目前無法使用，不能確認是否有安排。"));return;}
+-    if(this.notificationsUnavailable)this.root.append(el("p","schedule-status is-error","提醒狀態暫時無法確認，請稍後重新整理。安排清單仍可查看。"));
+-    if(this.view.coverage!=="complete")this.root.append(el("p","schedule-status","歷史安排仍在整理中，清單尚未完整。請稍候重新整理。"));
+-    if(this.view.limitations?.includes("dst_occurrences_skipped"))this.root.append(el("p","schedule-status","部分重複時段因日光節約時間不存在而略過，請調整該系列時間。"));
+-    const entries=this.view.items||[];
+-    const groups:[string,(e:Entry)=>boolean][]=[
+-      ["未完成／逾期",e=>e.overdue],["全天",e=>!e.overdue&&e.state==="pending"&&e.item.allDay],
+-      ["進行中／稍後",e=>!e.overdue&&e.state==="pending"&&!e.item.allDay],["已完成／略過",e=>e.state!=="pending"]];
+-    for(const [label,match] of groups){const selected=entries.filter(match);if(!selected.length)continue;
+-      const group=label==="已完成／略過"?el("details","schedule-group"):el("div","schedule-group");
+-      group.append(el(label==="已完成／略過"?"summary":"h3","",`${label} · ${selected.length}`));
+-      for(const entry of selected)group.append(this.row(entry));this.root.append(group);
+-    }
+-    if(!entries.length && !this.loading)this.root.append(el("p","schedule-empty",this.view.coverage==="complete"?"這段時間沒有安排。可以新增固定行程、特殊安排或待辦期限。":"尚未取得完整安排，請稍候。"));
+-    if(this.view.hasMore)this.root.append(btn("載入更多",()=>void this.refresh(false,true)));
+-    if(this.notices.length){const box=el("details","schedule-reminders");box.append(el("summary","",`提醒紀錄 · ${this.notices.length}`));
++    const toolbar=el("div","km-toolbar");
++    const navigate=el("div","km-controls");
++    const move=(delta:number)=>{
++      const month=monthStart(this.month,delta),date=month.slice(0,8)+this.start.slice(-2);
++      const last=plus(monthStart(month,1),-1);
++      this.navigate(date>last?last:date);
++    };
++    const prev=btn("‹",()=>move(-1)),next=btn("›",()=>move(1));
++    prev.setAttribute("aria-label","上一個月");next.setAttribute("aria-label","下一個月");
++    const today=btn("今天",()=>this.navigate(this.today,true));
++    today.disabled=!this.today;
++    navigate.append(el("h3","",this.month?this.month.slice(0,4)+" 年 "+Number(this.month.slice(5,7))+" 月":""),
++      prev,next,today);
++    prev.disabled=next.disabled=!this.month;
++    const modes=el("div","km-controls");
++    for(const mode of ["月曆","清單"]){
++      const b=btn(mode,()=>{this.mode=mode;
++        if(!this.month){this.render();return;}
++        const range=this.range();
++        if(this.view.startDate!==range.start || this.view.endDateExclusive!==range.end){
++          this.view={ok:false};this.loading=true;void this.refresh(false);
++        }
++        this.render();});
++      b.setAttribute("aria-pressed",String(this.mode===mode));modes.append(b);
++    }
++    toolbar.append(navigate,modes);this.root.append(toolbar);
++    if(!this.view.ok){
++      const msg=el("p","schedule-status",this.loading||!this.generation?"正在讀取行事曆…":"無法確認這個月的安排，請稍後重試。");
++      msg.setAttribute("role","status");this.root.append(msg,btn("重新整理",()=>void this.refresh()));return;
++    }
++    const {start,end}=this.range();
++    const calendar=this.view.calendar||{};
++    const header=this.google.header(calendar,start,end,this.start);
++    const add=header.querySelector<HTMLButtonElement>(".km-add")!;
++    const settings=header.querySelector<HTMLDetailsElement>("details")!;
++    const jump=this.input("date",this.start);jump.setAttribute("aria-label","查看日期");
++    jump.onchange=()=>{if(jump.value)this.navigate(jump.value);};
++    const local=btn("本機待辦、學習或僅存本機",()=>void this.edit());
++    settings.append(jump,btn("提醒設定",()=>this.editPreferences()),btn("重新整理",()=>void this.refresh()));
++    modes.append(add,local);
++    this.root.append(header);
++    if(this.notificationsUnavailable)this.root.append(el("p","schedule-status is-error","提醒狀態暫時無法確認。"));
++    const data=partition(this.view.items||[],this.timezone,start,end);
++    const complete=this.view.coverage==="complete" && !this.view.pageIssue && !data.invalid &&
++      (!calendar.account || (!calendar.stale && calendar.status==="synced" &&
++        calendar.coverage?.some(([a,b]:string[])=>a<=start&&b>=end)));
++    const status=el("p","km-coverage",start+" 至 "+plus(end,-1)+" · "+this.timezone+" · "+(this.view.items?.length||0)+" 筆已讀");
++    const overdue=this.view.items?.filter(e=>e.overdue).length;
++    if(overdue)status.append(el("strong","km-alert"," · 已逾期 "+overdue+" 筆"));
++    if(!calendar.account)status.append(" · 僅本機資料");
++    if(!complete){
++      status.classList.add("partial");
++      status.append(" · "+(this.view.pageIssue||"涵蓋尚不完整")+"，空白日期仍待確認");
++    }
++    if(this.view.limitations?.includes("dst_occurrences_skipped"))status.append(" · 已略過不存在的日光節約時段");
++    status.setAttribute("role","status");this.root.append(status);
++    const empty=()=>el("p","schedule-empty",complete?"沒有安排":"目前未讀到安排，資料尚未完整");
++    if(this.mode==="月曆"){
++      const layout=el("div","km-layout");
++      const detail=el("section","km-detail");detail.tabIndex=-1;detail.dataset.key="detail";
++      const selected=data.slots.filter(x=>x.first<=this.start && x.last>=this.start);
++      const title=new Intl.DateTimeFormat("zh-TW",{month:"long",day:"numeric",weekday:"long",timeZone:"UTC"}).format(new Date(this.start));
++      detail.setAttribute("aria-label",this.start+" 當日詳情");
++      detail.append(el("small","km-kicker","當日詳情 · "+selected.length+" 筆"),el("h3","",title));
++      for(const x of selected)detail.append(this.row(x.entry));
++      const due=data.tasks.filter(e=>e.item.due===this.start);
++      if(due.length){
++        detail.append(el("h4","","當日到期 · 未指定時間"));
++        for(const entry of due)detail.append(this.row(entry));
++      }
++      if(!selected.length&&!due.length)detail.append(empty());
++      layout.append(monthGrid(this.month,this.today,this.start,data.slots,!!complete,(date,id)=>this.choose(date,id)),detail);
++      this.root.append(layout);
++    }else{
++      const range=this.select([["month","整個可視月份"],["1","單日"],["7","七日"]]);
++      range.value=this.listRange;range.setAttribute("aria-label","清單範圍");
++      range.onchange=()=>{this.listRange=range.value;this.view={ok:false};this.loading=true;this.render();void this.refresh(false);};
++      const from=this.listRange==="month"?start:this.start;
++      const until=this.listRange==="month"?end:plus(from,Number(this.listRange));
++      this.root.append(range,el("p","km-coverage",from+" 至 "+plus(until,-1)));
++      const rows=data.slots.filter(x=>x.first<until&&x.last>=from).sort((a,b)=>a.first.localeCompare(b.first)||a.time.localeCompare(b.time));
++      for(const x of rows)this.root.append(this.row(x.entry));
++      if(!rows.length)this.root.append(empty());
++    }
++    for(const [label,entries] of [["無指定時間的待辦",data.tasks.filter(e=>this.mode!=="月曆"||e.item.due!==this.start)],["逾期或範圍外的安排",data.outside]] as const){
++      if(!entries.length)continue;
++      const group=el("details","schedule-group");group.dataset.key=label;
++      group.append(el("summary","",label+" · "+entries.length));
++      for(const entry of entries)group.append(this.row(entry));
++      this.root.append(group);
++    }
++    if(this.notices.length){const box=el("details","schedule-reminders");box.dataset.key="notices";box.append(el("summary","",`提醒紀錄 · ${this.notices.length}`));
+       if(this.noticesTruncated)box.append(el("p","schedule-status","僅顯示最近 100 筆提醒，較早紀錄仍保存在本機。"));
+       const labels:Record<string,string>={ready:"待查看",suppressed:"勿擾中",missed:"錯過提醒時段",unknown:"送達結果不明",failed:"配送失敗",delivered:"已送至桌面",snoozed:"稍後提醒",claimed:"準備配送",dispatching:"配送中"};
+       for(const notice of this.notices){const row=el("div","reminder-row");row.append(el("strong","",notice.title),el("span","",labels[notice.state]||notice.state));
+         row.append(btn("已讀",()=>void this.noticeAction(notice,"dismiss")),btn("10 分鐘後",()=>void this.noticeAction(notice,"snooze",10)),btn("30 分鐘後",()=>void this.noticeAction(notice,"snooze",30)),btn("自訂",()=>void this.noticeAction(notice,"snooze")));box.append(row);}this.root.append(box);}
+   }
+   private row(entry:Entry) {
+-    const row=el("article","local-schedule-row");row.dataset.scheduleId=entry.scheduleId;
++    const row=el("article","local-schedule-row");row.dataset.scheduleId=entry.scheduleId;row.dataset.entry=entry.id;row.dataset.key="detail:"+entry.id;row.tabIndex=-1;
+     const copy=el("div","schedule-row-copy");copy.append(el("strong","",entry.item.title));
+-    const format=(value:string|undefined)=>!value?"":entry.item.allDay?value:value.replace("T"," ").replace(/([+-]\d\d:\d\d|Z)$/," ");
+-    const when=entry.item.kind==="deadline"?`期限 ${format(entry.item.due)}`:`${format(entry.item.start)} → ${format(entry.item.end)}${entry.item.allDay?"（結束日不含）":""}`;
+-    copy.append(el("span","",when),el("small","",`${entry.item.kind==="study"?"學習安排":entry.item.kind==="deadline"?"待辦期限":"行程"} · ${entry.item.timezone}${entry.recurring?" · 固定行程":""}${entry.item.notification.enabled?" · 提醒已開":""}`));
+-    const actions=el("div","schedule-row-actions");actions.append(btn("編輯",()=>this.edit(entry)));
++    const item=entry.item;
++    copy.append(el("span","km-when",displayTime(item,this.timezone,this.mode==="月曆"?this.start:undefined)));
++    if(entry.overdue)copy.append(el("strong","km-alert","已逾期"));
++    const info=el("details","km-info");info.dataset.key="info:"+entry.id;
++    const summary=el("summary","","更多資訊");summary.dataset.key="info-toggle:"+entry.id;
++    const states:Record<string,string>={pending:"待辦",completed:"已完成",skipped:"已略過"};
++    const times:Record<string,string>={upcoming:"尚未開始",ongoing:"進行中",ended:"已結束"};
++    const kind=item.kind==="study"?"學習安排":item.kind==="deadline"?"待辦期限":"行程";
++    info.append(summary,el("small","",[kind,times[entry.timeState],entry.overdue?"已逾期":item.trackCompletion?states[entry.state]:null,
++      entry.recurring?"重複行程":null,item.notification.enabled?"提醒已開":null].filter(Boolean).join(" · ")));
++    info.append(el("small","","顯示時區 "+this.timezone+" · 原時區 "+item.timezone));
++    info.append(el("small","",[item.due||item.start,item.end].filter(Boolean).join(" → ")+(item.allDay&&item.end?"（結束日不含）":"")));
++    if(item.notes)info.append(el("p","km-notes",item.notes));
++    const actions=el("div","schedule-row-actions");
++    const remote=(entry.item as Item & {google?:Record<string,any>}).google;
++    if(remote){
++      this.google.actions((this.view as View & {calendar:Record<string,any>}).calendar,remote,info,actions);
++      if(entry.item.trackCompletion){
++        actions.append(btn(entry.state==="pending"?"本機完成":"本機恢復未完成",()=>void this.mutateState(entry,entry.state==="pending"?"complete":"reopen")));
++        if(entry.state==="pending")actions.append(btn("本機略過",()=>void this.mutateState(entry,"skip")));
++      }
++      row.append(copy,actions,info);return row;
++    }
++    info.append(el("small","","本機"));
++    actions.append(btn("編輯",()=>this.edit(entry)));
+     if(entry.item.trackCompletion)actions.append(btn(entry.state==="pending"?"完成":"恢復未完成",()=>void this.mutateState(entry,entry.state==="pending"?"complete":"reopen")));
+     if(entry.item.trackCompletion&&entry.state==="pending")actions.append(btn("略過",()=>void this.mutateState(entry,"skip")));
+     actions.append(btn("取消",()=>this.cancel(entry)));
+-    row.append(copy,actions);return row;
++    row.append(copy,actions,info);return row;
+   }
+   private async mutateState(entry:Entry,action:string) {
+     const result=await this.call("mutate",{action,id:entry.scheduleId,expectedRevision:entry.revision,scope:"this",occurrenceDate:entry.occurrenceDate,confirmed:true,idempotencyKey:crypto.randomUUID()});
+@@ -115,7 +284,7 @@
+   }
+   private modal(title:string) {
+     this.dialog?.close();const dialog=el("dialog","schedule-dialog");const head=el("div","block-heading");head.append(el("h2","",title),btn("關閉",()=>dialog.close()));dialog.append(head);
+-    dialog.addEventListener("close",()=>{dialog.remove();if(this.dialog===dialog)this.dialog=null;});document.body.append(dialog);this.dialog=dialog;return dialog;
++    dialog.addEventListener("close",()=>{dialog.remove();if(this.dialog===dialog){this.dialog=null;void this.refresh(false);}});document.body.append(dialog);this.dialog=dialog;return dialog;
+   }
+   private field(label:string,node:HTMLElement) {const field=el("label","schedule-field");field.append(el("span","",label),node);return field;}
+   private select(options:string[][]) {const node=el("select");for(const [value,label] of options){const o=el("option","",label);o.value=value;node.append(o);}return node;}

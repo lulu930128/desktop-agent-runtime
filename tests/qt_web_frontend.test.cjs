@@ -152,7 +152,7 @@ test('source-pinned bundle includes the current banner-removing owner adapter an
   const record=JSON.parse(fs.readFileSync(path.join(bundle,'owner-build.json'),'utf8'));
   assert.equal(record.fingerprint,fingerprint);
   assert.equal(record.manifestSha256,manifestSha);
-  for (const name of ['src/owner-presentation.ts','src/owner-presentation.css','src/owner-bootstrap.ts']) {
+  for (const name of ['src/owner-presentation.ts','src/owner-presentation.css','src/owner-bootstrap.ts','src/calendar-month.ts','src/calendar-panel.ts','work-panel-calendar.patch','work-panel-history.patch']) {
     assert.equal(sha(fs.readFileSync(path.join(root,name))),record.lineage.sources[name],name);
   }
   const assets=Object.entries(JSON.parse(manifestBytes).files).map(([name,digest])=>{

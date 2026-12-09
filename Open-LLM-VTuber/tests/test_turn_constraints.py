@@ -9,6 +9,38 @@ from open_llm_vtuber.mcpp.tool_executor import ToolExecutor
 from open_llm_vtuber.mcpp.tool_manager import ToolManager, ToolSelection
 
 
+class ScheduleScope(unittest.TestCase):
+    def test_file_only_precedes_cache_exception(self):
+        from open_llm_vtuber.mcpp.turn_scope import turn_scope
+        for text in ("只讀專案檔案", "local files only, no internet"):
+            scope = turn_scope(text)
+            self.assertTrue(scope.local_only)
+            for tool in ("schedule_status", "schedule_list", "local_schedule_write", "google_write"):
+                name = "kuro-schedule::" + tool
+                self.assertFalse(scope.allows(name, {"cacheOnly": True}))
+                self.assertEqual(scope.prepare(name, {}, {}), {})
+            self.assertTrue(scope.allows("project-workspace::read_file", {}))
+        for restricted in ("不要聯網，先撤回剛才待送出的行程","cache only"):
+            scope=turn_scope(restricted)
+            self.assertTrue(scope.no_web or scope.cached)
+            self.assertTrue(scope.allows("kuro-schedule::calendar_withdraw",{}))
+            for name in ("google_write","calendar_receipt","google_event"):
+                self.assertFalse(scope.allows("kuro-schedule::"+name,{}))
+        self.assertFalse(turn_scope("local files only, no internet").allows("kuro-schedule::calendar_withdraw",{}))
+        offline = turn_scope("no internet")
+        self.assertTrue(offline.allows("kuro-schedule::local_schedule_write", {}))
+        self.assertFalse(offline.allows("kuro-schedule::google_write",{"action":"create"}))
+        local="kuro-schedule::local_schedule_write"
+        event=dict(action="create",item={"kind":"event"})
+        self.assertFalse(offline.allows(local,event))
+        self.assertTrue(offline.allows(local,dict(event,localOnly=True)))
+        self.assertTrue(offline.allows(local,dict(action="create",item={"kind":"study"})))
+        name = "kuro-schedule::schedule_list"
+        self.assertEqual(offline.prepare(name, {}, {}), {"cacheOnly": True})
+        self.assertTrue(offline.allows(name, {"cacheOnly": True}))
+        self.assertFalse(offline.allows("kuro-schedule::google_event", {}))
+
+
 class TurnConstraints(unittest.IsolatedAsyncioTestCase):
     def test_scope(self):
         for text in ("不要用任何工具", "這次禁止所有工具", "Do not use any tools"):

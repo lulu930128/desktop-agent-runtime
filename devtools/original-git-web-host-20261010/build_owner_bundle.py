@@ -20,7 +20,7 @@ ORIGINALS = ("src/work-panel/main.ts", "src/work-panel/styles.css", "src/work-pa
              "src/work-panel/types.ts", "src/work-panel/schedule.ts", "work-panel.html")
 ADAPTERS = ("src/owner-bootstrap.ts", "src/owner-bridge.ts", "src/owner-preferences.ts",
             "src/owner-presentation.ts", "src/owner-presentation.css", "src/canonical-model.ts", "vite.owner.config.mjs", "tsconfig.json",
-            "work-panel-history.cjs", "work-panel-history.patch")
+            "work-panel-history.cjs", "work-panel-history.patch", "work-panel-calendar.patch", "src/calendar-panel.ts", "src/calendar-month.ts")
 
 
 def digest(data):

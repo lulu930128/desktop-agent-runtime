@@ -84,11 +84,12 @@ class CoreHostTests(unittest.TestCase):
         self.assertNotIn("timezone", result)
         schedule = result["capabilities"]["schedule"]
         self.assertEqual(schedule["contract"], "kuro.core.schedule.v1")
-        self.assertEqual(schedule["schema"], 3)
+        self.assertEqual(schedule["schema"], 5)
         self.assertEqual(schedule["timezone"], "Asia/Taipei")
         self.assertEqual(schedule["materialization"], "pending")
         self.assertEqual(result["capabilities"]["integrations"], {
-            "contract": "kuro.core.integrations.v1", "configured": []})
+            "contract": "kuro.core.integrations.v1", "configured": [],
+            "readonlySources": {k: {"enabled": False} for k in ("japanese_study","english_study")}})
 
     def test_auth_origin_unknown_method_and_query_rejection(self):
         app = self.app(study_enabled=True, study_snapshot_path=self.snapshot)
@@ -220,7 +221,7 @@ class CoreHostTests(unittest.TestCase):
     def test_worker_failure_keeps_process_identity_and_reports_capability_failure(self):
         app = self.app()
         with patch.object(app.schedule.store, "advance", side_effect=RuntimeError("synthetic")), \
-             patch.object(app.schedule.stop_event, "wait", side_effect=lambda _: app.schedule.stop_event.set()), \
+             patch.object(app.schedule.window_requested, "wait", side_effect=lambda _: app.schedule.stop_event.set()), \
              self.assertLogs("kuro_core.schedule_api", level="ERROR"):
             app.schedule._materialize()
         code, result = request(app.port, "/status")

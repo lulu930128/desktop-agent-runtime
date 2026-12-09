@@ -250,11 +250,11 @@ class QtOwnerAdapter:
                 return error(str(exc))
             except Exception:
                 # No exception text / private payload / paths pass into HTML.
-                return error("owner_failed_or_offline", unknown=method in {"applyProfile", "memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings"} or method == "schedule" and p["action"] in {"mutate", "notification-action"})
+                return error("owner_failed_or_offline", unknown=method in {"applyProfile", "memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"})
         def complete(result):
             if self.closed or not active(): return
             if expected != self.identity() and method != "applyProfile":
-                done(error("context_changed_during_operation", unknown=method in {"memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings"} or method == "schedule" and p["action"] in {"mutate", "notification-action"}))
+                done(error("context_changed_during_operation", unknown=method in {"memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"}))
                 return
             if method == "applyProfile" and result.get("ok"):
                 c = self.controller
@@ -396,6 +396,8 @@ class QtOwnerAdapter:
             return self._state_result(self.read_status(), context)
         if method == "schedule":
             action, body = p["action"], p["payload"]
+            if action == "calendar":
+                return {"ok": True, **c.schedule_calendar({**body, "confirmed": True})}
             if action == "notification-action":
                 command = {k:v for k,v in body.items() if k not in {"expectedRevision", "idempotencyKey"}}
                 return {"ok": True, **c.schedule_notification_command({"command": {**command, "confirmed": True},
@@ -407,7 +409,7 @@ class QtOwnerAdapter:
                 return {"ok": True, **schedule}
             calls = {"view": lambda: c.read_schedule_view(**body), "item": lambda: c.read_schedule_item(body["id"]),
                      "prepare": lambda: c.prepare_schedule(body["item"]), "notifications": c.read_schedule_notifications,
-                     "mutate": lambda: c.mutate_schedule({**body, "confirmed": True})}
+                     "mutate": lambda: c.mutate_schedule({**body, **({"localOnly":True} if body.get("action")=="create" else {}), "confirmed": True})}
             if action not in calls: raise Rejected("schedule_action_denied")
             result = calls[action]()
             if not isinstance(result, dict): raise Rejected("schedule_result_invalid")

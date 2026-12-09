@@ -32,6 +32,13 @@ DEFAULT_TIMEOUT = timedelta(seconds=30)
 
 def stdio_environment(registry: ServerRegistry, server):
     """Reload the Workspace tray scope on each spawn. The Owner enforces it."""
+    if server.name == "kuro-schedule":
+        import sys
+        from .server_registry import SCHEDULE_ENTRY
+        if server.command != sys.executable or server.args != [str(SCHEDULE_ENTRY)] or server.env or server.cwd:
+            raise ValueError("invalid_core_consumer")
+        keys = ("KURO_CORE_URL", "KURO_CORE_TOKEN", "KURO_CORE_INSTANCE")
+        return {key: os.environ[key] for key in keys} if all(os.environ.get(k) for k in keys) else {}
     if server.name != "project-workspace":
         return server.env
     config = registry.config.get("mcp_servers", {}).get(server.name, {})

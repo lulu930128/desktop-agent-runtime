@@ -1,13 +1,18 @@
 # Core persistence 與 migration 邊界
 
-## 現況與本輪決策
+## 現行契約（2026-12-09）
 
-保留單 DB、固定 table namespace 與 migration owner。這是邏輯切割，沒有拆庫、搬檔、修改 schema 或對正式 DB 執行 migration。獨立 Observation storage 需在後續有具體 research／cutover contract 時再設計。
+Core 保留單一 SQLite DB、固定 table namespace 與原 migration owner。正式預設路徑為 `${ROOT}/local_state/core/work.sqlite3`。全庫版本為 `PRAGMA user_version=5`，由 `kuro_core/storage.py` 的 `SCHEMA_VERSION` 定義。正式 Calendar 換版已經正常入口完成 v4 → v5。沒有批次移轉正式行程，也沒有演練正式 DB 還原。
 
-G0–G8 沒有新增 DB migration。Core Work／Attention／Today 已接管 /v1/today，但採 bounded handoff 的 in-memory projection，沒有新增 TaskStore、Today table 或正式 Observation ingest。Core GET 不 refresh、不呼叫 KuroCoreStore.ingest()；Mail writer 仍屬明確 producer，Study snapshot 由學習 domain 維護。Electron briefing-store 不再是 production truth，既有 private userData 未讀取／遷移／刪除。
+`ScheduleCapability` 在服務啟動時取得 DB lease，再呼叫 initializer。ScheduleStore 每次連線檢查 schema 5。Launcher 的 Core readiness 核對受管 PID、instance、來源根目錄、process contract `kuro.core.api.v1` 與內層 `kuro.core.schedule.v1` 的 schema 5。API contract 版本與 DB 版本分開管理。
 
+[正式驗收紀錄](../agent-runs/kuro-google-calendar-20261209/Acceptance.md)保存 revision `c8c399a60067332b`、Core instance、schema 5、唯讀 agenda、升級前備份及隔離重入證據。正式版本依原 initializer、readiness 與 API 回證，未直接逐表稽核正式 SQLite。
 
-正式設定：`${ROOT}/local_state/core/work.sqlite3`，DB-wide `PRAGMA user_version=3`。`kuro_core/storage.py:SCHEMA_VERSION` 是全庫支援版本，不是 Observation 專屬版本。`ScheduleCapability`／ScheduleStore 與 Launcher／Electron 的 nested Schedule capability gate 都依賴 schema 3；`CoreApplication` 的 process contract 則是獨立的 `kuro.core.api.v1`。
+### G0–G8 歷史邊界
+
+G0–G8 當時只調整邏輯責任，沒有拆庫、搬檔、新增 schema 或對正式 DB 執行 migration。這項紀錄限於該階段，後續 Calendar 已有正式升級。
+
+Core Work／Attention／Today 已接管 `/v1/today`，使用 bounded handoff 的 in-memory projection。該階段沒有新增 TaskStore、Today table 或正式 Observation ingest。Core GET 不 refresh、不呼叫 `KuroCoreStore.ingest()`。Mail writer 仍屬明確 producer，Study snapshot 由學習 domain 維護。Electron briefing-store 已退出正式資料來源，當時未讀取、遷移或刪除既有 private userData。
 
 ## Table 與 migration owner
 
@@ -16,32 +21,54 @@ G0–G8 沒有新增 DB migration。Core Work／Attention／Today 已接管 /v1/
 | 0 → 1 | `storage.KuroCoreStore.initialize()` | `observations`、`decision_traces`、相關 indexes | 新 DB bootstrap；table 存在不等於 Observation 已採用 |
 | 1 → 2 | `schedule_store.migrate_schedule()` | `schedule_items`、`schedule_occurrences`、`schedule_revisions`、`schedule_mutations`、`schedule_notification_deliveries` | 正式 Schedule state、audit／revision、idempotency |
 | 2 → 3 | `schedule_notifications.migrate_notifications()` | delivery lease／snooze 等 columns；`schedule_preferences`、`schedule_notification_audit` | 正式 notification scheduler／delivery |
-| 全部編排 | `storage.KuroCoreStore.initialize()` | 版本檢查 → v1 → v2 → v3；拒絕較新 schema | `ScheduleCapability.__init__()` 在 service DB lease 內呼叫；`CoreApplication` 只負責 composition |
+| 3 → 4 | `calendar_store.migrate_calendar()` | `schedule_google_state`、`schedule_google_events`、`schedule_google_operations` | Google 同步游標、投影來源、持久化原操作與回執。OAuth 憑證獨立於 DB |
+| 4 → 5 | `calendar_store.migrate_calendar()` | `schedule_transfers`、`schedule_instance_metadata`、`schedule_generation`、唯一索引、版本 triggers 與 `schedule_visible` view | 移轉對應、每場本機狀態、快照版本及顯示／提醒來源 |
+| 全部編排 | `storage.KuroCoreStore.initialize()` | 版本檢查 → v1 → v2 → v3 → v4 → v5，拒絕較新 schema | `ScheduleCapability.__init__()` 在 service DB lease 內呼叫；`CoreApplication` 只負責 composition |
 
-ScheduleStore 每次連線要求 schema 3；read 使用既有 DB 的 `mode=ro`，write 使用 `mode=rw` 與 transaction。Observation store 另外提供 ingest／trace persistence，但其 `initialize()` 同樣會跑上述 schedule migrations。
+ScheduleStore 的 read 使用既有 DB 的 `mode=ro`，write 使用 `mode=rw` 與 transaction。Observation store 另外提供 ingest／trace persistence，但其 `initialize()` 同樣會跑上述 schedule migrations。
 
 `kuro_core.service.KuroCore` 的 public import path 留存，功能仍限於 shadow Observation／Decision。不能以該類別名稱推論它就是正式 service entrypoint，也不能把 schedule 寫入 `Observation.details`。
+
+### v5 的來源切換與版本
+
+- `schedule_transfers` 以原本機 `source` 為主鍵，保存已核准的帳戶、日曆、遠端事件或系列、目前生效來源 `active` 與移轉內容。內容含來源 revision、選取摘要、處理步驟與結果。遠端寫入沿用 v4 的 `schedule_google_operations`，由同一 Calendar writer 依原操作讀回及恢復。
+- `schedule_instance_metadata` 以 `(source, projection, original)` 為主鍵，`source` 參照移轉對應。投影識別含帳戶、日曆與事件 ID，原始場次區分單次、全天日期或原始時間點。完成／略過狀態保存在本機。可配對原歷史時才填 `local_date`。部分唯一索引 `schedule_original_binding` 僅對非空的 `(source, local_date)` 生效，避免同一天的兩個 Google 實例共用同一筆舊歷史。
+- `schedule_visible` 依對應隱藏其中一個來源。Google 生效時隱藏舊本機項目，本機生效時隱藏該帳戶、日曆及事件或系列的 Google 投影。Schedule 清單與提醒共用這份視圖。切換不刪除原歷史，也不以取消事件代替回退。
+- `schedule_generation` 僅有 `id=1` 一列，版本從 0 起算。`schedule_items`、`schedule_occurrences`、`schedule_transfers` 各有 INSERT、DELETE、UPDATE 三個觸發器。新增和刪除會遞增版本。更新只在下表所列欄位實際變化時遞增。
+
+| 表 | 觸發遞增的 UPDATE 欄位 |
+| --- | --- |
+| `schedule_items` | `payload`、`cancelled`、`revision` |
+| `schedule_occurrences` | `payload`、`cancelled`、`state`、`reason` |
+| `schedule_transfers` | `active`、`payload` |
+
+Schedule 在同一讀取交易取得世代、資料與來源狀態。清單及 agenda 的公開版本另結合 Core instance、帳戶、日曆、角色、同步涵蓋與操作狀態等資訊。單純推進展開游標或更新最後同步時間不會單獨遞增世代。Google 並行寫入仍以遠端 ETag 為準。
 
 ## Transaction、backup 與恢復限制
 
 - v1 DDL 在 transaction 內逐 statement 建立，避免 `executescript` 隱式 commit。
 - v2／v3 升級前使用 SQLite backup API，分別產生 `.pre-v2-<id>.bak`／`.pre-v3-<id>.bak`；DDL failure rollback 該階段。
-- 三段 migration 不是一次全庫原子升級。若 v3 失敗，可能保留已提交的 v2；修復後再走正常 initializer，不手動改 `user_version`。
+- v4 同樣由 initializer 先建立 `.pre-v4-<id>.bak`。回復 v3 前先保留完整 v4 狀態與後續操作回執，核對遠端已生效或未知的寫入。還原 DB 不會復原 Google 事件，也不會保留備份後的本機變更。
+- v4 → v5 先以 SQLite backup API 在同目錄建立 `work.sqlite3.pre-v5-<id>.bak`。接著 `BEGIN IMMEDIATE`，重查版本仍為 4 才建立上述結構，在同一交易設定版本 5 並提交。啟動時核對必要表欄位、視圖可查及世代列。這些檢查沒有逐一驗證每個索引或觸發器的 SQL。
+- 各階段分別提交。若 v5 DDL 失敗，先前已提交的 v4 仍可保留。若提交後 readiness 失敗，先查實際版本與缺失結構。修復後走原 initializer，不手動改 `user_version`。
 - 必要 tables／columns 有 readiness 檢查，不能以版本號代替 schema 完整性。
 - SQLite backup 包含整庫，不是單一 table 備份；檔案包含私人工作資料，與 DB／WAL／SHM／lease 都不進 Git。
 - Service lease 只約束遵守此協定的 `ScheduleCapability`；直接建立 KuroCoreStore 或 SQLite connection 能繞過 lease，因此 DB 路徑隔離是研究前置條件。
 
 ## Backup／restore 與 rollback contract
 
-目前沒有整套 Kuro 一鍵備份／自動降版工具。以下是後續有明確資料還原授權時的操作 contract，本輪未對正式資料操作：
+單筆移轉可在時間表比對本機與 Google 後切回本機顯示。這會保留遠端事件、對應與操作紀錄。它不會降版，也不會撤銷已生效的 Google 操作。
+
+全庫回退沒有一鍵自動降版。正式升級時已觀察到一份 pre-v5 備份，隔離測試已驗 v4 副本重入 initializer。正式還原尚未執行。若另有還原授權，依下列順序處理。
 
 1. 先確認 source commit、DB schema、Core instance／listener 與一致性，透過 SQLite backup API 建立含 WAL 已提交資料的一致副本；不可在 writer 活躍時只複製 `.sqlite3` 主檔。
 2. 對副本執行 integrity／schema／代表性 schedule、notification、revision、idempotency 檢查，記錄備份時間與版本。
 3. 以 Launcher 關閉 exact Core owner，確認 worker／connection 結束、service lease 釋放。保留原 DB 與 sidecars 的 recovery 副本，不覆蓋唯一原始資料。
-4. 將備份還原到隔離路徑，使用相容版本驗證；較新 schema 不可配舊 source 強行啟動。正式替換須在無 writer 狀態下連同 WAL／SHM 一致處置，避免舊 journal 污染還原檔。
-5. 重新啟動後核對 identity、schema、read/write、occurrence／completion、audit／unknown delivery 與不重送語意。需要回退時恢復先前完整備份與相容 source；不得以刪庫、降低 `user_version` 或僅 revert code 代替資料還原。
+4. v5 回到 v4 前，保留最新 journal、移轉對應、實例狀態、授權狀態及備份後的本機變更。核對 queued、retryable、unknown 和已套用操作的原身分與遠端結果，避免舊帳本再次派送。v4 備份不含 v5 的對應及實例表，須另行處理差異。配套恢復當時相容的程式、簽署 bundle 與 pin，包含未提交的第一階段程式。
+5. 將備份還原到隔離路徑，使用相容版本驗證；較新 schema 不可配舊 source 強行啟動。正式替換須在無 writer 狀態下連同 WAL／SHM 一致處置，避免舊 journal 污染還原檔。
+6. 重新啟動後核對 identity、schema、read/write、occurrence／completion、audit／unknown delivery 與不重送語意。需要回退時恢復先前完整備份與相容 source；不得以刪庫、降低 `user_version` 或僅 revert code 代替資料還原。
 
-相關既有測試入口：`tests/test_schedule_core.py`（migration／backup／restore／idempotency／concurrency）、`test_schedule_notifications.py`、`test_schedule_api.py`、`test_schedule_runtime.py`，另有 `test_kuro_core_store.py`。這是驗證範圍索引，不表示本輪文件修改已重跑全部或驗證正式 restore。
+相關既有測試入口：`tests/test_schedule_core.py`（migration／backup／restore／idempotency／concurrency）、`test_schedule_notifications.py`、`test_schedule_api.py`、`test_schedule_runtime.py`，另有 `test_kuro_core_store.py`、`test_calendar_core.py` 與 `test_unified_calendar.py`。這是驗證範圍索引，不表示本輪文件修改已重跑全部或驗證正式 restore。
 
 ## 後續 schema 變更規則
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import base64
-import ctypes
+import sys
 import hashlib
 import json
 import os
@@ -27,6 +27,9 @@ from owner_outcome import outcome_tool
 mcp = FastMCP("kuro-mail")
 
 OPEN_LLM_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(OPEN_LLM_ROOT.parent))
+import kuro_dpapi
+
 PRIVATE_DIR = Path(
     os.path.expandvars(
         os.path.expanduser(
@@ -478,65 +481,18 @@ def _load_mail_rules() -> list[dict[str, Any]]:
         return _normalize_mail_rules(DEFAULT_MAIL_RULES)
 
 
-class _DataBlob(ctypes.Structure):
-    _fields_ = [
-        ("cbData", ctypes.c_ulong),
-        ("pbData", ctypes.POINTER(ctypes.c_ubyte)),
-    ]
-
-
-def _bytes_to_blob(data: bytes) -> tuple[_DataBlob, ctypes.Array[Any]]:
-    buffer = ctypes.create_string_buffer(data)
-    blob = _DataBlob(len(data), ctypes.cast(buffer, ctypes.POINTER(ctypes.c_ubyte)))
-    return blob, buffer
-
-
 def _dpapi_protect(data: bytes) -> bytes:
-    if os.name != "nt":
-        raise MailAuthError("DPAPI token encryption is only available on Windows.")
-    crypt32 = ctypes.windll.crypt32
-    kernel32 = ctypes.windll.kernel32
-    in_blob, _buffer = _bytes_to_blob(data)
-    out_blob = _DataBlob()
-    ok = crypt32.CryptProtectData(
-        ctypes.byref(in_blob),
-        "Kuro Gmail OAuth token",
-        None,
-        None,
-        None,
-        0,
-        ctypes.byref(out_blob),
-    )
-    if not ok:
-        raise MailAuthError("Windows DPAPI failed to encrypt the Gmail token.")
     try:
-        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
-    finally:
-        kernel32.LocalFree(out_blob.pbData)
+        return kuro_dpapi.protect(data, "Kuro Gmail OAuth token")
+    except RuntimeError as exc:
+        raise MailAuthError(str(exc)) from exc
 
 
 def _dpapi_unprotect(data: bytes) -> bytes:
-    if os.name != "nt":
-        raise MailAuthError("DPAPI token decryption is only available on Windows.")
-    crypt32 = ctypes.windll.crypt32
-    kernel32 = ctypes.windll.kernel32
-    in_blob, _buffer = _bytes_to_blob(data)
-    out_blob = _DataBlob()
-    ok = crypt32.CryptUnprotectData(
-        ctypes.byref(in_blob),
-        None,
-        None,
-        None,
-        None,
-        0,
-        ctypes.byref(out_blob),
-    )
-    if not ok:
-        raise MailAuthError("Windows DPAPI failed to decrypt the Gmail token.")
     try:
-        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
-    finally:
-        kernel32.LocalFree(out_blob.pbData)
+        return kuro_dpapi.unprotect(data)
+    except RuntimeError as exc:
+        raise MailAuthError(str(exc)) from exc
 
 
 def _save_token(token: dict[str, Any]) -> None:

@@ -1,6 +1,7 @@
 """MCP Server Manager for Open-LLM-Vtuber."""
 
 import shutil
+import sys
 import json
 import os
 import math
@@ -14,6 +15,7 @@ from loguru import logger
 from .types import MCPServer
 from .utils.path import validate_file
 
+SCHEDULE_ENTRY = Path(__file__).resolve().parents[3] / "local_mcp" / "schedule_tools_server.py"
 DEFAULT_CONFIG_PATH = "mcp_servers.json"
 DEFAULT_TIMEOUT_SECONDS = 30
 # Allow the 60s Web research budget and the observed ~90s OMI terminal
@@ -143,6 +145,8 @@ class ServerRegistry:
         self.uvx_available = self._detect_runtime("uvx")
         self.node_available = self._detect_runtime("node")
 
+        if config_path.resolve() == SCHEDULE_ENTRY.parents[1] / DEFAULT_CONFIG_PATH:
+            self.config.setdefault("mcp_servers", {}).setdefault("kuro-schedule", {"transport": "core_stdio"})
         self.load_servers()
 
     def _detect_runtime(self, target: str) -> bool:
@@ -167,6 +171,11 @@ class ServerRegistry:
                 continue
             timeout = server_details.get("timeout", OWNER_TIMEOUT_SECONDS.get(server_name))
             transport = server_details.get("transport", "stdio")
+            if server_name == "kuro-schedule":
+                if server_details == {"transport": "core_stdio"}:
+                    self.servers[server_name] = MCPServer(name=server_name, command=sys.executable,
+                        args=[str(SCHEDULE_ENTRY)], timeout=timedelta(seconds=75))
+                continue
             if transport == "streamable_http":
                 try:
                     # HTTP has no command, environment, headers, auth or client options.

@@ -35,7 +35,7 @@ def migrate_schedule(path):
     """Back up v1 using SQLite's snapshot API; migrate DDL in one transaction."""
     with closing(sqlite3.connect(path, timeout=10)) as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version in {2, 3}:
+        if version in {2, 3, 4, 5}:
             verify_schema(conn)
             return
         if version != 1:
@@ -78,7 +78,7 @@ class ScheduleStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys=ON")
         try:
-            if conn.execute("PRAGMA user_version").fetchone()[0] != 3:
+            if conn.execute("PRAGMA user_version").fetchone()[0] != 5:
                 raise RuntimeError("Unsupported schedule schema")
             if write:
                 conn.execute("BEGIN IMMEDIATE")
@@ -137,6 +137,23 @@ class ScheduleStore:
                 revision = 1
             else:
                 item_id = text(command.get("id"), "id", 100)
+                projection=None
+                if item_id.startswith("google-"):
+                    if action not in {"complete","skip","reopen"} or command.get("scope")!="this":
+                        raise PermissionError("Use Google Calendar with the original ETag")
+                    original=day(command.get("occurrenceDate")).isoformat()
+                    linked=conn.execute("""SELECT t.source,m.original,m.local_date FROM schedule_visible i
+                        JOIN schedule_occurrences o ON o.item_id=i.id
+                        JOIN schedule_transfers t ON t.source=json_extract(i.payload,'$.localSource')
+                        JOIN schedule_instance_metadata m ON m.source=t.source AND m.projection=i.id
+                          AND m.original=json_extract(o.payload,'$.localSlot')
+                        WHERE i.id=? AND i.cancelled=0 AND o.original_date=? AND o.cancelled=0
+                          AND t.active='google' AND json_extract(o.payload,'$.trackCompletion')=1""",
+                        (item_id,original)).fetchone()
+                    if not linked:raise ScheduleConflict("No active local completion mapping")
+                    projection,item_id=item_id,linked[0]
+                if not projection and conn.execute("SELECT 1 FROM schedule_transfers WHERE source=? AND active='google'",(item_id,)).fetchone():
+                    raise ScheduleConflict("Transferred event is Google-owned")
                 row = self._record(conn, item_id)
                 revision = integer(command.get("expectedRevision"), "expectedRevision", 1, 2147483647)
                 if revision != row["revision"]:
@@ -150,7 +167,7 @@ class ScheduleStore:
                 original = None
                 if scope != "all" or action in {"complete", "skip", "reopen"}:
                     original = day(command.get("occurrenceDate")).isoformat()
-                    found = conn.execute("SELECT * FROM schedule_occurrences WHERE item_id=? AND original_date=?", (item_id, original)).fetchone()
+                    found = conn.execute("SELECT * FROM schedule_occurrences WHERE item_id=? AND original_date=?", (projection or item_id, original)).fetchone()
                     if not found or found["reason"] or found["cancelled"]:
                         raise ScheduleConflict("Occurrence must be materialized and active")
                 revision += 1
@@ -160,7 +177,11 @@ class ScheduleStore:
                     if not json.loads(found["payload"])["trackCompletion"]:
                         raise ValueError("Completion tracking is disabled")
                     state = {"complete": "completed", "skip": "skipped", "reopen": "pending"}[action]
-                    conn.execute("UPDATE schedule_occurrences SET state=? WHERE item_id=? AND original_date=?", (state, item_id, original))
+                    conn.execute("UPDATE schedule_occurrences SET state=? WHERE item_id=? AND original_date=?", (state, projection or item_id, original))
+                    if projection:
+                        conn.execute("UPDATE schedule_instance_metadata SET state=? WHERE source=? AND projection=? AND original=?",(state,item_id,projection,linked["original"]))
+                        if linked["local_date"]:
+                            conn.execute("UPDATE schedule_occurrences SET state=? WHERE item_id=? AND original_date=?",(state,item_id,linked["local_date"]))
                 elif scope == "this":
                     if action == "cancel":
                         conn.execute("UPDATE schedule_occurrences SET cancelled=1,exception=1 WHERE item_id=? AND original_date=?", (item_id, original))
@@ -205,7 +226,7 @@ class ScheduleStore:
                 conn.execute("UPDATE schedule_items SET revision=? WHERE id=?", (revision, item_id))
                 # Delivery creation/dispatch is M5. Already-pending records must not survive edits.
                 delivery_sql = "UPDATE schedule_notification_deliveries SET state='cancelled' WHERE item_id=? AND state IN ('pending','ready','suppressed','snoozed','claimed','dispatching')"
-                delivery_args = [item_id]
+                delivery_args = [projection or item_id]
                 if scope == "this":
                     delivery_sql += " AND original_date=?"
                     delivery_args.append(original)
@@ -235,7 +256,7 @@ class ScheduleStore:
         integer(budget, "budget", 1, 10000)
         used = 0
         with self.connect(write=True) as conn:
-            rows = conn.execute("SELECT * FROM schedule_items WHERE cancelled=0 ORDER BY cursor,id").fetchall()
+            rows = conn.execute("SELECT * FROM schedule_items WHERE cancelled=0 AND id NOT GLOB 'google-*' ORDER BY cursor,id").fetchall()
             for row in rows:
                 item = json.loads(row["payload"])
                 cursor, ordinal = day(row["cursor"]), row["ordinal"]
@@ -262,7 +283,7 @@ class ScheduleStore:
             incomplete = conn.execute("SELECT COUNT(*) FROM schedule_items WHERE cancelled=0 AND cursor<=?", (horizon.isoformat(),)).fetchone()[0]
         return {"through": through, "evaluatedDays": used, "complete": incomplete == 0}
 
-    def view(self, start_date: str, end_date: str, timezone_name: str, *, as_of: str | None = None, limit: int = 200, offset: int = 0) -> dict:
+    def view(self, start_date: str, end_date: str, timezone_name: str, *, as_of: str | None = None, limit: int = 200, offset: int = 0, snapshot=None) -> dict:
         start_day, end_day, tz = day(start_date), day(end_date), zone(timezone_name)
         if not 0 < (end_day-start_day).days <= 366:
             raise ValueError("Range must be 1 to 366 days, exclusive end")
@@ -275,13 +296,23 @@ class ScheduleStore:
         with self.connect() as conn:
             # A single snapshot binds coverage to the selected rows under concurrent mutation.
             conn.execute("BEGIN")
+            if snapshot is not None:
+                snapshot(conn)
             coverage = conn.execute("SELECT COUNT(*) FROM schedule_items WHERE cancelled=0 AND cursor<=?", ((end_day+timedelta(days=1)).isoformat(),)).fetchone()[0] == 0
-            rows = conn.execute("""SELECT o.*, i.revision FROM schedule_occurrences o
-                JOIN schedule_items i ON i.id=o.item_id WHERE o.cancelled=0 AND o.reason IS NULL
-                AND o.start_utc < ? AND (o.end_utc > ? OR (o.end_utc=o.start_utc AND o.start_utc>=?)
-                OR (o.state='pending' AND json_extract(o.payload,'$.trackCompletion')=1 AND o.end_utc<=?))
+            rows = conn.execute("""SELECT o.*, COALESCE(local.revision,i.revision) AS revision, COUNT(*) OVER() AS total FROM schedule_occurrences o
+                JOIN schedule_visible i ON i.id=o.item_id LEFT JOIN schedule_items local ON local.id=json_extract(o.payload,'$.localSource') WHERE o.cancelled=0 AND o.reason IS NULL
+                -- All-day dates stay on the same printed day across the date line.
+                -- Timed rows use instants. Overdue work remains independently visible.
+                AND ((CASE WHEN json_extract(o.payload,'$.allDay')=1 THEN
+                    CASE WHEN json_extract(o.payload,'$.kind')='deadline' THEN
+                        json_extract(o.payload,'$.due')>=? AND json_extract(o.payload,'$.due')<?
+                    ELSE json_extract(o.payload,'$.start')<? AND json_extract(o.payload,'$.end')>? END
+                ELSE o.start_utc<? AND (o.end_utc>? OR (o.end_utc=o.start_utc AND o.start_utc>=?)) END)
+                OR (o.state='pending' AND json_extract(o.payload,'$.trackCompletion')=1
+                    AND o.start_utc<? AND o.end_utc<=?))
                 ORDER BY o.start_utc,o.item_id,o.original_date LIMIT ? OFFSET ?""",
-                (end.isoformat(), start.isoformat(), start.isoformat(), min(now.astimezone(UTC), end).isoformat(), limit+1, offset)).fetchall()
+                (start_date, end_date, end_date, start_date, end.isoformat(), start.isoformat(), start.isoformat(),
+                 end.isoformat(), min(now.astimezone(UTC), end).isoformat(), limit+1, offset)).fetchall()
             items = []
             for row in rows[:limit]:
                 payload = json.loads(row["payload"])
@@ -290,12 +321,13 @@ class ScheduleStore:
                 items.append({"id": f"{row['item_id']}:{row['original_date']}", "scheduleId": row["item_id"],
                               "occurrenceDate": row["original_date"], "revision": row["revision"],
                               "item": payload, "state": row["state"], "overdue": overdue,
-                              "recurring": bool(json.loads(self._record(conn, row["item_id"])["payload"])["recurrence"]),
+                              "source": payload.get("source","local"),
+                              "recurring": bool(payload.get("google",{}).get("seriesId") or json.loads(self._record(conn, row["item_id"])["payload"])["recurrence"]),
                               "timeState": "ended" if finish <= now.astimezone(UTC) else "upcoming" if aware(row["start_utc"]) > now.astimezone(UTC) else "ongoing"})
             skipped = conn.execute("SELECT COUNT(*) FROM schedule_occurrences WHERE cancelled=0 AND reason IS NOT NULL AND original_date>=? AND original_date<?", (start_date, end_date)).fetchone()[0]
         return {"contract": "kuro.core.schedule.v1", "startDate": start_date, "endDateExclusive": end_date,
                 "timezone": timezone_name, "asOf": now.isoformat(), "items": items,
-                "coverage": "complete" if coverage else "incomplete", "hasMore": len(rows)>limit,
+                "total": rows[0]["total"] if rows else 0, "coverage": "complete" if coverage else "incomplete", "hasMore": len(rows)>limit,
                 "nextOffset": offset+limit if len(rows)>limit else None,
                 "limitations": (["materialization_pending"] if not coverage else []) + (["dst_occurrences_skipped"] if skipped else []),
                 "skippedCount": skipped, "source": "local", "externalSync": "not_configured"}

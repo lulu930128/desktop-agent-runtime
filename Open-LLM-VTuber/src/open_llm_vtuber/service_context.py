@@ -668,6 +668,16 @@ class ServiceContext:
                     "character_config": new_character_config_data,
                 }
                 new_config = validate_config(new_config)
+                # A role list replaces the base list. Keep the Launcher Schedule
+                # consumer across switches while respecting disabled/empty roles.
+                previous = self.character_config.agent_config.agent_settings.basic_memory_agent
+                incoming = new_config.character_config.agent_config.agent_settings.basic_memory_agent
+                managed = bool(os.environ.get("KURO_CORE_INSTANCE")) or (
+                    previous and "kuro-schedule" in (previous.mcp_enabled_servers or [])
+                )
+                if (managed and incoming and incoming.use_mcpp and incoming.mcp_enabled_servers
+                        and "kuro-schedule" not in incoming.mcp_enabled_servers):
+                    incoming.mcp_enabled_servers = [*incoming.mcp_enabled_servers, "kuro-schedule"]
                 await self.load_from_config(new_config)  # Await the async load
                 logger.debug(f"New config: {self}")
                 logger.debug(

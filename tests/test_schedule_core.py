@@ -222,6 +222,17 @@ class ScheduleTests(unittest.TestCase):
         self.store.advance("2026-09-20")
         self.assertEqual([r["occurrenceDate"] for r in self.view("2026-09-12","2026-09-18")["items"]],["2026-09-12","2026-09-14"])
 
+    def test_all_day_grid_edges_use_civil_dates_across_date_line(self):
+        self.create(kind="event", timezone="Pacific/Kiritimati", allDay=True,
+                    start="2026-09-12", end="2026-09-13")
+        self.create(kind="event", timezone="Pacific/Honolulu", allDay=True,
+                    start="2026-09-13", end="2026-09-14")
+        self.store.advance("2026-09-17")
+        for start, end, timezone in [("2026-09-12", "2026-09-13", "Pacific/Honolulu"),
+                                     ("2026-09-13", "2026-09-14", "Pacific/Kiritimati")]:
+            view = self.store.view(start, end, timezone)
+            self.assertEqual([e["item"]["start"] for e in view["items"]], [start])
+
     def test_view_timezone_differs_from_series_timezone(self):
         self.create(kind="event",start="2026-09-13T00:30:00+08:00",end="2026-09-13T01:30:00+08:00")
         self.store.advance("2026-09-17")
@@ -237,7 +248,7 @@ class ScheduleTests(unittest.TestCase):
             src.backup(dst)
         core = KuroCoreStore(restored)
         core.initialize()
-        self.assertEqual(core.schema_version(),3)
+        self.assertEqual(core.schema_version(),5)
         self.assertEqual(core.list_observations(),[])
 
     def test_dst_fold_uses_earlier_instant_for_generated_occurrences(self):

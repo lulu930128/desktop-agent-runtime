@@ -57,6 +57,12 @@ class CandidateTests(unittest.TestCase):
             self.broker.submit(raw)
             self.assertFalse(self.replies[-1]["result"]["ok"])
 
+    def test_long_lived_renderer_sequence_preserves_replay_protection(self):
+        prefix="web-00000000-0000-0000-0000-000000000001-"
+        for i in range(1,10003):
+            self.assertTrue(self.send("hello",expected=None,id=prefix+str(i))["ok"])
+        self.assertEqual(self.send("hello",expected=None,id=prefix+"2")["error"],"duplicate_request_no_replay")
+
     def test_duplicate_send_does_not_replay(self):
         p = {"text": "SYNTHETIC", "attachments": []}
         self.send("sendText", p, id="same"); self.send("sendText", p, id="same")

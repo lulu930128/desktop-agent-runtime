@@ -33,9 +33,10 @@ class CoreRuntime:
     def request(self, route, payload=None):
         request = urllib.request.Request(self.url+route, data=json.dumps(payload).encode() if payload is not None else None,
                                          headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=1) as response:
-            body = response.read(65537)
-            if len(body) > 65536:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=65 if route.startswith("/v1/schedule/calendar") else 1) as response:
+            # Schedule results are paged by item count and include provider metadata.
+            body = response.read() if route.startswith("/v1/schedule/") else response.read(65537)
+            if not route.startswith("/v1/schedule/") and len(body) > 65536:
                 raise RuntimeError("Core response too large")
             return json.loads(body)
 
@@ -46,7 +47,7 @@ class CoreRuntime:
         if not (self.proc and result.get("ok") and result.get("service") == "kuro-core"
                 and result.get("contract") == "kuro.core.api.v1"
                 and isinstance(schedule, dict) and schedule.get("contract") == "kuro.core.schedule.v1"
-                and schedule.get("schema") == 3
+                and schedule.get("schema") == 5
                 and result.get("pid") == self.proc.popen.pid and result.get("instanceId") == self.instance
                 and Path(result.get("sourceRoot", "")).resolve() == self.cfg.root.resolve()):
             raise RuntimeError("Core runtime identity mismatch")
@@ -65,6 +66,10 @@ class CoreRuntime:
                 self._log_file.close()
             env = os.environ.copy()
             clear_mail_handoffs(env)
+            # Share only the installed application definition, never Gmail authorization.
+            mail_dir = Path(env.get("KURO_GMAIL_PRIVATE_DIR") or self.cfg.root / "Open-LLM-VTuber/private/gmail")
+            client = str(env.get("KURO_GMAIL_OAUTH_CLIENT_FILE") or mail_dir / "gmail_oauth_client.json")
+            env["KURO_CALENDAR_DESKTOP_CLIENT"] = os.path.expandvars(os.path.expanduser(client))
             env["KURO_CORE_TOKEN"] = self.token
             command = [_env_python(self.cfg.env_llm), str(self.cfg.root / "kuro_core_service.py"),
                        "--db", str(self.cfg.core_db_path), "--port", str(self.cfg.core_port), "--instance", self.instance, "--timezone", getattr(self.cfg,"core_timezone","UTC")]

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
 import json
 import re
 import time
@@ -145,6 +146,12 @@ def validate(method, p):
     if method == "schedule":
         object_fields(p, {"action", "payload"}, {"action", "payload"})
         action, body = p["action"], p["payload"]
+        if action == "calendar":
+            object_fields(body, {"action","account","calendarId","eventId","etag","scope","originalStartTime",
+                                 "changes","operationId","desktopReminders","intervalMinutes","start","end","source","selected","draftId"}, {"action"})
+            if body["action"] not in ("connect","disconnect","preferences","sync","window","get","receipt","create","update","cancel","refresh","preview","transfer","compare","rollback","withdraw"):
+                raise Rejected("calendar_action_denied")
+            return body["action"] not in ("get","receipt","window","sync","refresh","preview","compare")
         if action == "materialize": raise Rejected("materialize_owned_by_core_scheduler")
         if action == "notification-action":
             object_fields(body, {"action", "id", "until", "preferences", "confirmed", "expectedRevision", "idempotencyKey"}, {"action", "expectedRevision", "idempotencyKey"})
@@ -197,7 +204,9 @@ def requires_confirmation(method, payload):
     # Ordinary chat/create/select use the explicit UI action + downstream policy.
     return (method == "memoryAction" and payload.get("action") != "source"
             or method in {"deleteHistory", "applyProfile", "updateAssistantSettings", "updateToolPolicy"}
-            or method == "schedule" and payload.get("action") in {"mutate", "notification-action"}
+            or method == "schedule" and (payload.get("action") in {"mutate", "notification-action"}
+                or payload.get("action") == "calendar" and payload["payload"]["action"] in
+                   {"connect","disconnect","preferences","create","update","cancel","transfer","rollback","withdraw"})
             or method == "control" and payload.get("action") != "interrupt")
 
 
@@ -229,9 +238,11 @@ class RequestBroker:
         self.clock, self.timeout = clock, timeout
         self.pending = {}
         self.seen = set()
+        self.web_sequences = {}
         self.closed = False
         self.mutation_pending = False
         self.uncertain = False
+        self.calendar_unknown = None
 
     def response(self, request, result):
         if self.closed: return
@@ -249,13 +260,18 @@ class RequestBroker:
             if request["contract"] != CONTRACT: raise Rejected("contract_mismatch")
             rid = string(request["id"], 80)
             if not re.fullmatch(r"[A-Za-z0-9_-]+", rid): raise Rejected("request_id")
-            if rid in self.seen:
+            # OwnerTransport sends monotonically numbered IDs on one ordered Qt channel.
+            # Remember the high-water mark so polling cannot exhaust the replay set.
+            web = re.fullmatch(r"web-([a-f0-9-]{36})-([1-9][0-9]*)", rid)
+            if rid in self.seen or (web and int(web[2]) <= self.web_sequences.get(web[1],0)):
                 # A duplicate must not complete/release an in-flight mutation.
                 # Its original correlated response (or timeout) remains authoritative.
                 if rid in self.pending: return
                 raise Rejected("duplicate_request_no_replay")
-            if len(self.seen) >= 10000: raise Rejected("session_request_limit")
-            self.seen.add(rid)
+            if not web or web[1] not in self.web_sequences:
+                if len(self.seen)+len(self.web_sequences) >= 10000: raise Rejected("session_request_limit")
+            if web:self.web_sequences[web[1]]=int(web[2])
+            else:self.seen.add(rid)
             if len(self.pending) >= 12: raise Rejected("busy")
             if request["method"] == "hello":
                 object_fields(request["payload"], set())
@@ -293,6 +309,43 @@ class RequestBroker:
             else:
                 self.response(request if isinstance(request, dict) else {}, error(code))
 
+    @staticmethod
+    def _calendar_body(request):
+        payload = request["payload"]
+        if request["method"] == "schedule" and payload.get("action") == "calendar":
+            return payload["payload"]
+        return {}
+
+    def _mark_unknown(self, pending):
+        self.uncertain = True
+        body = self._calendar_body(pending.request)
+        if body.get("action") in ("create", "update", "cancel","withdraw") and body.get("operationId"):
+            self.calendar_unknown = pending.request
+
+    def _settle_calendar(self, request, result):
+        original = self.calendar_unknown
+        if not original or request["expected"] != original["expected"] or not result.get("ok"):
+            return
+        query, body = self._calendar_body(request), self._calendar_body(original)
+        receipt = result.get("calendar")
+        if query.get("action") != "receipt" or not isinstance(receipt, dict):
+            return
+        op = body["operationId"]
+        digest = hashlib.sha256(json.dumps(dict(body, confirmed=True), ensure_ascii=False,
+                                          sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+        if (query.get("operationId") != op or receipt.get("operationId") != op.lower()
+                or (receipt.get("state")!="withdrawn" if body["action"]=="withdraw" else receipt.get("digest") != digest)):
+            return
+        if not ((receipt.get("state") in ("accepted","applied") and receipt.get("applied") is True)
+                or (receipt.get("state") in ("failed","withdrawn","draft","queued","retryable") and receipt.get("applied") is False)):
+            return
+        late = self.pending.get(original["id"])
+        if late and late.timed_out:
+            self.pending.pop(original["id"])
+            self.mutation_pending = False
+        self.calendar_unknown = None
+        self.uncertain = False
+
     def complete(self, rid, result):
         pending = self.pending.pop(rid, None)
         if pending is None or self.closed: return
@@ -305,7 +358,10 @@ class RequestBroker:
                 result = error("owner_result_too_large", unknown=pending.mutation)
         except (TypeError, ValueError):
             result = error("invalid_owner_result", unknown=pending.mutation)
-        if result.get("unknownResult") and pending.mutation: self.uncertain = True
+        if result.get("unknownResult") and pending.mutation: self._mark_unknown(pending)
+        if (pending.mutation and self._calendar_body(pending.request).get("action") in ("create","update","cancel")
+                and isinstance(result.get("calendar"),dict) and result["calendar"].get("state")=="unknown"):
+            self._mark_unknown(pending)
         if pending.timed_out: return  # Never overwrite a visible unknown result with late success.
         current = self.adapter.identity()
         created_history = (pending.request["method"] == "sendText" and not pending.request["expected"]["history"]
@@ -320,17 +376,19 @@ class RequestBroker:
         elif (result.get("ok") and not created_history and not initial_history and pending.request["expected"] != current
                 and pending.request["method"] not in {"createHistory", "selectHistory", "deleteHistory", "applyProfile"}):
             result = error("stale_completion", unknown=pending.mutation)
-        if result.get("unknownResult") and pending.mutation: self.uncertain = True
+        if result.get("unknownResult") and pending.mutation: self._mark_unknown(pending)
+        self._settle_calendar(pending.request, result)
         self.response(pending.request, result)
 
     def expire(self):
         if self.closed: return
         for pending in list(self.pending.values()):
-            limit = 95 if pending.request["method"] == "applyProfile" else self.timeout
+            calendar = pending.request["method"] == "schedule" and pending.request["payload"].get("action") == "calendar"
+            limit = 95 if pending.request["method"] == "applyProfile" else 75 if calendar else self.timeout
             if not pending.timed_out and self.clock() - pending.started >= limit:
                 pending.timed_out = True
                 pending.cancelled.set()
-                if pending.mutation: self.uncertain = True
+                if pending.mutation: self._mark_unknown(pending)
                 abandon = getattr(self.adapter, "abandon", None)
                 if callable(abandon): abandon(pending.request["method"])
                 self.response(pending.request, error("timeout_result_unknown" if pending.mutation else "read_timeout", unknown=pending.mutation))

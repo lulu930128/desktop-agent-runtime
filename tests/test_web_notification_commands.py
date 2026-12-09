@@ -1,4 +1,4 @@
-"""Core notification command transaction tests in a disposable schema-v3 DB."""
+"""Core notification command transaction tests in a disposable Core DB."""
 import copy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -110,6 +110,8 @@ class NotificationCommands(unittest.TestCase):
         # Attach the disposable store without starting the scheduler worker.
         capability = ScheduleCapability.__new__(ScheduleCapability)
         capability.store, capability.notifications = self.store, self.notices
+        from kuro_core.calendar_service import Calendar
+        capability.calendar = Calendar(self.store, "UTC")
         capability.timezone = "UTC"
         capability.register_routes(api); api.start()
         self.addCleanup(api.stop)

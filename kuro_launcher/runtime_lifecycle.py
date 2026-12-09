@@ -15,6 +15,9 @@ def source_revision(root: Path) -> str:
              *(root / 'Open-LLM-VTuber/src/open_llm_vtuber').rglob('*.py'),
              *(root / 'pet-electron/src').rglob('*.js'),
              *(root / 'pet-electron/renderer-dist/assets').glob('*.js')]
+    paths.extend((root / 'kuro_core').rglob('*.py'))
+    paths.extend((root / 'Open-LLM-VTuber/local_mcp').glob('*.py'))
+    paths.extend(p for p in (root / 'kuro_dpapi.py', root / 'Open-LLM-VTuber/tool_catalog.json') if p.is_file())
     config = root / 'kuro_launcher.settings.yaml'
     if config.is_file():
         paths.append(config)

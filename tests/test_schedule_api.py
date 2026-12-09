@@ -35,7 +35,7 @@ class ScheduleApiTests(unittest.TestCase):
         self.assertEqual(status["instanceId"], "test")
         self.assertEqual(status["contract"], "kuro.core.api.v1")
         self.assertEqual(status["capabilities"]["schedule"]["contract"], "kuro.core.schedule.v1")
-        self.assertEqual(status["capabilities"]["schedule"]["schema"], 3)
+        self.assertEqual(status["capabilities"]["schedule"]["schema"], 5)
         self.assertEqual(self.request("/status", Authorization="Bearer wrong")[0],401)
         self.assertEqual(self.request("/status", Origin="https://example.invalid")[0],401)
         self.assertEqual(self.request("/v1/unknown")[0],404)

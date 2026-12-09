@@ -217,7 +217,7 @@ def normalize_result(response, **identity) -> ToolResult:
         return ToolResult(**identity, status="failed", is_error=True, reason_code="result_too_large")
     data = structured if isinstance(structured, dict) else {}
     text = data.get("result") or next((x.get("text") for x in raw.get("content", []) if x.get("type") == "text"), "")
-    if isinstance(text, str) and owner in ("kuro-mail", "project-workspace", "kuro-web") and "ok" not in data:
+    if isinstance(text, str) and owner in ("kuro-mail", "project-workspace", "kuro-web", "kuro-schedule") and "ok" not in data:
         try:
             parsed = json.loads(text)
             if isinstance(parsed, dict) and "ok" in parsed:
@@ -247,7 +247,7 @@ def normalize_result(response, **identity) -> ToolResult:
         reason = "source_auth_denied"
     elif is_error and (code in ("TIMEOUT", "REQUEST_TIMEOUT") or details.get("status") == 504):
         reason, unknown = "timeout", True
-    elif is_error and owner in ("kuro-web", "kuro-mail") and code:
+    elif is_error and owner in ("kuro-web", "kuro-mail", "kuro-schedule") and code:
         reason = code
     return ToolResult(**identity, status="unknown" if unknown else "failed" if is_error else "succeeded", is_error=is_error,
                       content_items=raw.get("content", []), structured_content=raw.get("structuredContent"),

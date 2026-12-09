@@ -37,6 +37,7 @@ class CoreApplication:
         self.api = CoreApiServer(port=port, token=token, host=host)
         try:
             self.schedule = ScheduleCapability(db_path, default_timezone=default_timezone)
+            self.schedule.instance_id=instance_id
             self.assistant_settings = AssistantSettings(self.schedule.store.path)
             from .omi_integration import OmiIntegration
             self.integrations.readonly_sources['omi'] = OmiIntegration(self.assistant_settings)

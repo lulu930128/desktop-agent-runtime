@@ -16,6 +16,18 @@ from .desktop_ipc import ACTIONS, LIMIT, PIPE, SESSION, SETTINGS, frame, record_
 from .utils import get_listening_pid_windows, port_is_open, http_get_json
 
 
+def calendar_status(calendar):
+    # Only Core's public diagnostics. Never forward the calendar list or account.
+    result = {k: calendar[k] for k in ("status", "clientConfigured", "clientSource", "stale", "syncing",
+                                       "credentialPresent", "authorization", "lastSync", "role", "coverage")
+              if k in calendar}
+    detail = calendar.get("authorizationFailure")
+    if isinstance(detail, dict):
+        result["authorizationFailure"] = {k: detail.get(k) for k in
+                                          ("stage", "httpStatus", "reason", "summary")}
+    return result
+
+
 def live(proc):
     return proc.pid if proc is not None and proc.poll() is None else None
 
@@ -54,10 +66,27 @@ def observe(c):
     checks["bridge"] = result["bridge"]["contract"]
     if cfg.core_enabled:
         try:
-            c.core_runtime.ready()
+            ready=c.core_runtime.ready()
             checks["core"] = True
+            if isinstance(ready,dict) and ready.get("instanceId"):
+                result["coreIdentity"]={"instanceId":ready["instanceId"],"schema":ready["capabilities"]["schedule"]["schema"]}
         except Exception:
             checks["core"] = False
+        if checks["core"]:
+            # Optional integration readiness must not gate local scheduling.
+            try:
+                calendar = c.core_runtime.request("/v1/schedule/calendar")["calendar"]
+                result["calendar"] = calendar_status(calendar)
+            except Exception:
+                result["calendar"] = {"status": "unavailable"}
+            # Only expose snapshot identity and coverage. Never forward items,
+            # account identifiers or credentials to the CLI.
+            try:
+                agenda = c.core_runtime.request("/v1/schedule/agenda")
+                result["agenda"] = {k: agenda[k] for k in
+                                    ("contract", "schema", "instanceId", "version", "asOf", "coverage")}
+            except Exception:
+                result["agenda"] = {"status": "unavailable"}
     pet = "stopped"
     if pids["pet"] or port_is_open(cfg.pet_control_host, cfg.pet_control_port, .2):
         try:

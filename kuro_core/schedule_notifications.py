@@ -19,7 +19,7 @@ CONSUMER_COMMAND_CONTRACT = "kuro.core.notification-command.v1"
 def migrate_notifications(path):
     with closing(sqlite3.connect(path, timeout=10)) as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version == 3:
+        if version in (3, 4, 5):
             conn.execute("SELECT lease_token,lease_until,snooze_until,title,updated_at FROM schedule_notification_deliveries LIMIT 0")
             conn.execute("SELECT payload FROM schedule_preferences LIMIT 0")
             conn.execute("SELECT payload FROM schedule_notification_audit LIMIT 0")
@@ -79,7 +79,7 @@ class ScheduleNotifications:
     def _due(item):
         prefs = item["notification"]
         key = "due" if item["kind"] == "deadline" else "start"
-        start = localize(datetime.combine(day(item[key]), clock_value(prefs["allDayTime"])), zone(item["timezone"])) if item["allDay"] else aware(item[key])
+        start = localize(datetime.combine(day(item[key]), clock_value(prefs["allDayTime"])), zone(item.get("reminderTimezone",item["timezone"]))) if item["allDay"] else aware(item[key])
         return start.astimezone(UTC)-timedelta(minutes=prefs["minutesBefore"])
 
     @staticmethod
@@ -88,7 +88,7 @@ class ScheduleNotifications:
 
     def _active(self, conn, delivery, now=None):
         row = conn.execute("""SELECT o.*,i.cancelled AS series_cancelled FROM schedule_occurrences o
-            JOIN schedule_items i ON i.id=o.item_id WHERE o.item_id=? AND o.original_date=?""", (delivery["item_id"],delivery["original_date"])).fetchone()
+            JOIN schedule_visible i ON i.id=o.item_id WHERE o.item_id=? AND o.original_date=?""", (delivery["item_id"],delivery["original_date"])).fetchone()
         if not row or row["cancelled"] or row["series_cancelled"] or row["reason"] or row["state"] != "pending":
             return False
         item = json.loads(row["payload"])
@@ -101,11 +101,14 @@ class ScheduleNotifications:
         with self.store.connect(write=True) as conn:
             prefs = self._preferences(conn)
             # Materialized instances only; never fabricate an unexpanded occurrence.
-            rows = conn.execute("""SELECT o.* FROM schedule_occurrences o JOIN schedule_items i ON i.id=o.item_id
+            rows = conn.execute("""SELECT o.* FROM schedule_occurrences o JOIN schedule_visible i ON i.id=o.item_id
                 WHERE i.cancelled=0 AND o.cancelled=0 AND o.reason IS NULL AND o.state='pending'
                 AND json_extract(o.payload,'$.notification.enabled')=1""").fetchall()
             for row in rows:
                 item = json.loads(row["payload"])
+                from .calendar_transfer import reminder_history
+                inherited=reminder_history(conn,row["item_id"],row["original_date"],item)
+                if inherited=="handled":continue
                 due_error = False
                 try:
                     due = self._due(item)
@@ -118,6 +121,10 @@ class ScheduleNotifications:
                     VALUES(?,?,?,?,?,'pending',?,?,?) ON CONFLICT(item_id,original_date,rule_revision,channel)
                     DO UPDATE SET title=excluded.title,state=CASE WHEN state='cancelled' THEN 'pending' ELSE state END""",
                     (delivery_id,row["item_id"],row["original_date"],key,item["notification"]["channel"],due.isoformat(),item["title"],now.isoformat()))
+                if inherited and not due_error:
+                    conn.execute("""UPDATE schedule_notification_deliveries SET due_at=?,snooze_until=?,state='snoozed'
+                        WHERE id=? AND state IN ('pending','ready','suppressed','snoozed') AND due_at<?""",
+                        (inherited,inherited,delivery_id,inherited))
                 if due_error:
                     previous = conn.execute("SELECT state FROM schedule_notification_deliveries WHERE id=?",(delivery_id,)).fetchone()[0]
                     if previous != "failed":
@@ -126,7 +133,7 @@ class ScheduleNotifications:
             for row in conn.execute("SELECT * FROM schedule_notification_deliveries WHERE state IN ('pending','ready','suppressed','snoozed','claimed','dispatching')").fetchall():
                 target = row["state"]
                 if not self._active(conn,row,now):
-                    target = "cancelled"
+                    target = "unknown" if target=="dispatching" else "cancelled"
                 elif target in {"claimed","dispatching"}:
                     if row["lease_until"] and aware(row["lease_until"]) <= now:
                         target = "unknown" if target == "dispatching" else "ready"

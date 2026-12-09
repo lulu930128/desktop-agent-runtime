@@ -13,12 +13,19 @@ from open_llm_vtuber.mcpp.tool_policy_manager import ToolPolicy, _valid_tool_con
 
 
 CONTRACT = 'kuro.tool-policy-settings.v1'
-GROUPS = {'kuro-web': '網路搜尋', 'kuro-filesystem': '過往對話', 'project-workspace': '專案工作區',
+GROUPS = {'kuro-schedule': '時間表', 'kuro-web': '網路搜尋', 'kuro-filesystem': '過往對話', 'project-workspace': '專案工作區',
           'kuro-mail': '郵件', 'omi-search': 'OMI 市場資料', 'japanese-study': '日文學習',
           'english-study': '英文學習', 'listening-audio': '聽力練習',
           'memory-core': 'Memory Core 正式記憶', 'personal-asset-os': '個人資產 PAOS'}
 # Presentation metadata only; all execution authority remains in ToolPolicy.
 CATALOG = {
+    'kuro-schedule::schedule_status': ('行事曆連線與日期', '透過 Core 行事曆連線與日期。'),
+    'kuro-schedule::schedule_list': ('查詢時間表', '透過 Core 查詢時間表。'),
+    'kuro-schedule::google_event': ('讀取 Google 事件', '透過 Core 讀取 Google 事件。'),
+    'kuro-schedule::calendar_receipt': ('查詢 Google 操作收據', '透過 Core 查詢 Google 操作收據。'),
+    'kuro-schedule::calendar_withdraw': ('撤回待處理行程', '撤回未套用的行程操作。'),
+    'kuro-schedule::google_write': ('修改 Google 行事曆', '透過 Core 修改 Google 行事曆。'),
+    'kuro-schedule::local_schedule_write': ('修改本機時間表', '透過 Core 修改本機時間表。'),
     'kuro-web::get_current_time': ('目前時間', '讀取目前時間與時區。'),
     'kuro-web::search_web': ('網路搜尋', '搜尋公開網頁資訊。'),
     'kuro-web::smart_search_web': ('智慧搜尋', '依問題選擇公開搜尋方式。'),

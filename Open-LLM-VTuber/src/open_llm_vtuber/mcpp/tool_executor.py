@@ -66,6 +66,42 @@ class ToolExecutor:
         self._sync_policy()
         return dict(self._tool_manager.inventory(self._tool_policy), confirmation_available=self.reviews is not None)
 
+    def _schedule_receipt(self, operation, oid, result, selection):
+        """Only settle the exact Core request. A missing receipt proves nothing."""
+        data = result.structured_content
+        if not result.result_received or result.status == "unknown" or not isinstance(data, dict):
+            return
+        if operation[0] == "kuro-schedule::local_schedule_write":
+            prior = self._uncertain_writes.get(operation)
+            if not prior or prior[0] != oid or result.is_error or not data.get("id") or not data.get("revision"):
+                return
+            key = operation
+            public = {k: data[k] for k in ("id","revision","cancelled") if k in data}
+        else:
+            r = data.get("calendar") or {}
+            if not oid or str(r.get("operationId","")).lower() != oid or not r.get("digest"):
+                return
+            if r.get("state")=="withdrawn":
+                for key, prior in list(self._uncertain_writes.items()):
+                    if key[0]=="kuro-schedule::calendar_withdraw" and prior[0]==oid:
+                        del self._uncertain_writes[key]
+            matches = [key for key, target in self._uncertain_writes.items()
+                       if key[0] == "kuro-schedule::google_write" and target == (oid,r["digest"])]
+            if len(matches) != 1:
+                return
+            key = matches[0]
+            if r.get("state") in ("failed","withdrawn","draft") and r.get("applied") is False:
+                del self._uncertain_writes[key]
+                return
+            if r.get("applied") is not True or r.get("state") not in ("applied","accepted"):
+                return
+            public = {k:r[k] for k in ("operationId","state","eventId","applied","readback") if k in r}
+        receipt = json.dumps(project(public))
+        self._completed_writes[key,oid] = receipt
+        if selection:
+            selection.recovered[key] = receipt
+        del self._uncertain_writes[key]
+
     def _read_write_receipt(self, args, result, selection):
         """Only a durable Workspace replay for the original operation settles it."""
         data = result.structured_content
@@ -344,8 +380,32 @@ class ToolExecutor:
                      snapshot[tool_name].read_only != info.read_only)):
                 stage = "validation"
                 policy_decision = ToolPolicyDecision(False, "blocked", "Schema changed. Reload the tool before calling.", "schema_changed")
+            if (tool_name=="kuro-schedule::google_write" and policy_decision.reason_code=="confirmation_required"
+                    and isinstance(tool_input,dict) and tool_input.get("action")=="create"
+                    and not tool_input.get("account") and not tool_input.get("calendarId")):
+                from .schedule_transport import request
+                status=await asyncio.to_thread(request,"calendar")
+                target=status.get("calendar",{}).get("destination")
+                if not target:
+                    policy_decision=ToolPolicyDecision(False,"blocked","Core destination unavailable.","core_unavailable")
+                else:
+                    tool_input=dict(tool_input,account=target["account"],calendarId=target["calendarId"])
             # A new request UUID does not make a repeated unknown write safe.
-            operation_args = {k: v for k, v in tool_input.items()
+            args = tool_input if isinstance(tool_input, dict) else {}
+            schedule_write = tool_name in ("kuro-schedule::google_write","kuro-schedule::local_schedule_write")
+            wire = args
+            if tool_name == "kuro-schedule::google_write":
+                wire = dict(scope="event",eventId=None,etag=None,originalStartTime=None)
+                wire.update(args,confirmed=True)
+                if not wire.get("draftId"):wire.pop("draftId",None)
+            elif tool_name=="kuro-schedule::calendar_withdraw":
+                # Withdrawal is scoped to one immutable journal entry and is idempotent.
+                schedule_write=True
+                wire=dict(withdraw=args.get("operationId"),confirmed=True)
+            elif tool_name == "kuro-schedule::local_schedule_write":
+                wire = dict({k:v for k,v in args.items() if v is not None and k!="localOnly"},confirmed=True)
+                if args.get("action")=="create":wire["localOnly"]=args.get("localOnly",False)
+            operation_args = {k: v for k, v in wire.items()
                               if k not in {"operationId", "operation_id", "requestId", "request_id",
                                            "idempotencyKey", "idempotency_key"}} if isinstance(tool_input, dict) else tool_input
             if (tool_name.startswith("project-workspace::") and isinstance(operation_args, dict)
@@ -355,14 +415,16 @@ class ToolExecutor:
                          ensure_ascii=True).encode()).hexdigest())
             approval = None
             review_id = None
-            args = tool_input if isinstance(tool_input, dict) else {}
-            oid = args.get("operation_id") or args.get("operationId")
+            oid = args.get("operation_id") or args.get("operationId") or args.get("idempotencyKey")
+            target = (args.get("root"), _workspace_path(args.get("path")))
+            if schedule_write:
+                target = hashlib.sha256(json.dumps(wire,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
             oid = oid if isinstance(oid, str) else None
-            if tool_name.startswith("project-workspace::"):
+            if tool_name.startswith("project-workspace::") or tool_name in ("kuro-schedule::google_write","kuro-schedule::calendar_receipt"):
                 oid = _workspace_operation_id(oid)
             if policy_decision.allowed or policy_decision.reason_code == "confirmation_required":
                 prior = self._completed_writes.get((operation, oid))
-                if selection:
+                if selection and not schedule_write:
                     prior = prior or selection.recovered.get(operation)
                 if prior:
                     yield dict(type="tool_call_status", tool_id=tool_id, tool_name=tool_name,
@@ -371,7 +433,10 @@ class ToolExecutor:
                                may_have_executed=False, content=prior)
                     tool_results_for_llm.append(self.format_tool_result(caller_mode, tool_id, prior, False))
                     continue
-                if operation in self._uncertain_writes:
+                # Core journals bind a key to the full request before dispatch.
+                # Only that same key can safely re-enter its idempotent path.
+                if operation in self._uncertain_writes and not (
+                        schedule_write and oid and self._uncertain_writes[operation] == (oid,target)):
                     original, _ = self._uncertain_writes[operation]
                     stage = "readback"
                     policy_decision = ToolPolicyDecision(False, "blocked",
@@ -449,7 +514,7 @@ class ToolExecutor:
                 ) = await self.run_single_tool(tool_name, tool_id, tool_input, **({"approval":approval} if approval else {}))
             except asyncio.CancelledError:
                 if info and not info.read_only:
-                    self._uncertain_writes[operation] = oid, (args.get("root"), _workspace_path(args.get("path")))
+                    self._uncertain_writes[operation] = oid, target
                 yield {"type": "tool_call_status", "tool_id": tool_id, "tool_name": tool_name,
                        "status": "error", "execution_status": "cancelled", "reason_code": "cancelled",
                        "content": "Tool call cancelled; execution outcome may be unknown.",
@@ -458,7 +523,9 @@ class ToolExecutor:
 
             # Determine content for status update and LLM result format
             if metadata.get("uncertain") and info and not info.read_only:
-                self._uncertain_writes[operation] = oid, (args.get("root"), _workspace_path(args.get("path")))
+                self._uncertain_writes[operation] = oid, target
+            if "schedule_receipt" in metadata:
+                self._schedule_receipt(operation, oid, metadata["schedule_receipt"], selection)
             if "write_receipt" in metadata:
                 self._read_write_receipt(args, metadata["write_receipt"], selection)
             if selection and selection.evidence and not is_error:
@@ -683,6 +750,8 @@ class ToolExecutor:
                                 "claude_content": result_dict.claude_content(secrets=secrets, limit=65536 if legacy_name(identity).startswith("omi.") else 128*1024)}
                     metadata["uncertain"] = (not tool_info.read_only and result_dict.may_have_executed and
                         (result_dict.status == "unknown" or result_dict.reason_code in ("result_too_large", "output_schema_invalid")))
+                    if identity in ("kuro-schedule::calendar_withdraw","kuro-schedule::calendar_receipt","kuro-schedule::google_write","kuro-schedule::local_schedule_write"):
+                        metadata["schedule_receipt"] = result_dict
                     if identity == "project-workspace::get_write_operation":
                         metadata["write_receipt"] = result_dict
                     if identity.startswith("omi-search::"):

@@ -46,6 +46,13 @@ class TurnScope:
                 )
                 or (owner == "kuro-web" and tool == "get_current_time")
             )
+        if owner == "kuro-schedule" and (self.no_web or self.cached):
+            if tool=="local_schedule_write" and isinstance(args,dict) and args.get("action")=="create":
+                item=args.get("item") or {}
+                return isinstance(item,dict) and (item.get("kind") in ("study","deadline") or args.get("localOnly") is True)
+            return tool in {"schedule_status", "local_schedule_write","calendar_withdraw"} or (
+                tool == "schedule_list" and (not isinstance(args, dict) or args.get("cacheOnly", True) is True)
+            )
         if self.no_web and owner == "project-workspace" and tool in _NETWORK:
             return False
         if owner == "kuro-web" and tool != "get_current_time":
@@ -63,6 +70,9 @@ class TurnScope:
         return True
 
     def prepare(self, name, args, schema):
+        if (not self.local_only and name == "kuro-schedule::schedule_list"
+                and (self.no_web or self.cached) and isinstance(args, dict)):
+            args = dict(args, cacheOnly=True)
         if name.startswith("omi-search::") and (self.cached or self.no_web) and isinstance(args, dict):
             args = dict(args)
             for key, value in (("realtime_policy", "cache_only"), ("refresh_if_missing", False)):

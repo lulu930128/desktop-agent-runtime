@@ -1,0 +1,421 @@
+<div id="kuro-calendar-design" lang="zh-Hant">
+  <div class="kc-window">
+    <aside class="kc-rail" aria-label="Kuro 導覽">
+      <div class="kc-mark">K</div>
+      <div class="kc-rail-item"><i data-lucide="message-square" aria-hidden="true"></i><span>對話</span></div>
+      <div class="kc-rail-item kc-rail-current" aria-current="page"><i data-lucide="calendar-days" aria-hidden="true"></i><span>今天</span></div>
+      <div class="kc-rail-bottom"><i data-lucide="settings" aria-hidden="true"></i></div>
+    </aside>
+    <main class="kc-main">
+      <header class="kc-heading">
+        <h1>行事曆</h1>
+        <span class="kc-preview-label">設計預覽 · 示意資料</span>
+      </header>
+      <div class="kc-toolbar">
+        <div class="kc-month-controls">
+          <h2 id="kc-month-title">2026 年 12 月</h2>
+          <div class="kc-arrows">
+            <button type="button" class="kc-icon-button cursor-interaction" data-action="previous" aria-label="上一個月"><i data-lucide="chevron-left" aria-hidden="true"></i></button>
+            <button type="button" class="kc-icon-button cursor-interaction" data-action="next" aria-label="下一個月"><i data-lucide="chevron-right" aria-hidden="true"></i></button>
+          </div>
+          <button type="button" class="kc-button kc-today cursor-interaction" data-action="today">今天</button>
+        </div>
+        <div class="kc-view-controls">
+          <div class="kc-view-switch" aria-label="行事曆檢視">
+            <button type="button" class="cursor-interaction" data-action="view-month" aria-pressed="true">月曆</button>
+            <button type="button" class="cursor-interaction" data-action="view-list" aria-pressed="false">清單</button>
+          </div>
+          <button type="button" class="kc-button kc-primary cursor-interaction" data-action="new"><i data-lucide="plus" aria-hidden="true"></i><span>新增行程</span></button>
+          <button type="button" class="kc-icon-button cursor-interaction" data-action="settings" aria-label="行事曆設定" data-tooltip="日曆與提醒設定" aria-expanded="false" aria-controls="kc-settings-panel"><i data-lucide="settings-2" aria-hidden="true"></i></button>
+        </div>
+      </div>
+      <details class="kc-sync">
+        <summary class="cursor-interaction"><span class="kc-status-dot"></span><span>Google Calendar</span><span class="kc-sync-state">資料尚未完整</span><span class="kc-sync-time">上次同步 22:16</span><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
+        <div class="kc-sync-detail"><p>目前顯示已載入的行程；空白日期仍可能有尚未同步的安排。</p><dl><div><dt>日曆</dt><dd>主要日曆</dd></div><div><dt>時區</dt><dd>Asia/Taipei</dd></div></dl></div>
+      </details>
+      <section id="kc-settings-panel" class="kc-settings-panel" aria-label="行事曆設定" hidden>
+        <div><h3>Google 日曆設定</h3><p>主要日曆 · Asia/Taipei</p><div class="kc-detail-actions"><button type="button" class="kc-button cursor-interaction" data-action="sync-preview">立即同步</button><button type="button" class="kc-text-button cursor-interaction" data-action="transfer-preview">本機行程移轉</button></div></div>
+        <div><h3>提醒設定</h3><label class="kc-form-check"><input type="checkbox" id="kc-reminder-preview" checked>啟用桌寵行程提醒</label><p>此處的操作僅供預覽。</p></div>
+      </section>
+      <div class="kc-layout">
+        <section class="kc-calendar" aria-labelledby="kc-month-title">
+          <div class="kc-weekdays" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+          <div id="kc-month-grid"></div>
+          <div id="kc-month-list" hidden></div>
+          <div class="kc-calendar-foot"><span><b class="kc-legend-dot"></b>Google 行程</span><span>空白日期仍待同步確認</span></div>
+        </section>
+        <aside id="kc-day-panel" class="kc-day-panel" aria-label="所選日期的行程"></aside>
+      </div>
+      <details class="kc-local">
+        <summary class="cursor-interaction"><i data-lucide="check-square-2" aria-hidden="true"></i><span>本機待辦</span><span class="kc-local-count">1</span><i data-lucide="chevron-down" aria-hidden="true"></i></summary>
+        <label class="kc-task"><input type="checkbox" id="kc-demo-task"><span>日文複習 <small>示範待辦 · 不寫入 Google</small></span></label>
+      </details>
+      <p id="kc-notice" class="kc-notice" role="status" hidden></p>
+      <div id="kc-announcement" class="kc-sr-only" aria-live="polite"></div>
+    </main>
+  </div>
+</div>
+<style>
+#kuro-calendar-design {
+  --kc-bg: light-dark(#ffffff, #11161d);
+  --kc-rail: light-dark(#f2f4f6, #151b24);
+  --kc-soft: light-dark(#f6f8fa, #19212b);
+  --kc-text: light-dark(#26323d, #e5eaf1);
+  --kc-muted: light-dark(#626e7d, #9caabd);
+  --kc-line: light-dark(#dde3e9, #2a3442);
+  --kc-accent: light-dark(#136f65, #83cfbf);
+  --kc-accent-soft: light-dark(#eaf6f2, #1c302f);
+  --kc-primary: light-dark(#166b62, #a8dace);
+  --kc-primary-text: light-dark(#ffffff, #152c29);
+  --kc-event: light-dark(#eaf0fb, #25354d);
+  --kc-event-text: light-dark(#294d7f, #c3d7f6);
+  --kc-warning: light-dark(#936000, #e7bd73);
+  --kc-warning-soft: light-dark(#fcf6e9, #2c271d);
+  --kc-danger: light-dark(#a3443a, #e4a59b);
+  color: var(--kc-text);
+  font-family: "Segoe UI", "Microsoft JhengHei", "Noto Sans CJK TC", "Noto Sans TC", sans-serif;
+  font-size: 14px;
+  line-height: 1.55;
+  width: 100%;
+}
+#kuro-calendar-design * { box-sizing: border-box; }
+#kuro-calendar-design [hidden] { display: none !important; }
+#kuro-calendar-design button, #kuro-calendar-design input { font: inherit; }
+#kuro-calendar-design button { color: inherit; }
+#kuro-calendar-design button, #kuro-calendar-design summary, #kuro-calendar-design label { -webkit-tap-highlight-color: transparent; }
+#kuro-calendar-design h1, #kuro-calendar-design h2, #kuro-calendar-design h3, #kuro-calendar-design p { margin: 0; }
+#kuro-calendar-design svg { width: 16px; height: 16px; flex-shrink: 0; }
+#kuro-calendar-design .kc-window { display: grid; grid-template-columns: 54px minmax(0, 1fr); background: var(--kc-bg); border: 1px solid var(--kc-line); border-radius: 10px; overflow: clip; }
+#kuro-calendar-design .kc-rail { display: flex; align-items: stretch; flex-direction: column; background: var(--kc-rail); border-right: 1px solid var(--kc-line); padding: 16px 0; gap: 16px; }
+#kuro-calendar-design .kc-mark { display: grid; place-items: center; width: 32px; height: 32px; margin: 0 auto 11px; border: 1px solid var(--kc-muted); border-radius: 50%; font-size: 13px; font-weight: 500; }
+#kuro-calendar-design .kc-rail-item { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; min-height: 51px; font-size: 11px; color: var(--kc-muted); }
+#kuro-calendar-design .kc-rail-current { color: var(--kc-accent); background: var(--kc-accent-soft); border-left: 2px solid var(--kc-accent); padding-right: 2px; }
+#kuro-calendar-design .kc-rail-bottom { color: var(--kc-muted); margin: auto auto 0; padding-top: 30px; }
+#kuro-calendar-design .kc-main { min-width: 0; padding: 23px 22px 14px; }
+#kuro-calendar-design .kc-heading { display: flex; align-items: baseline; gap: 13px; padding-right: 82px; margin-bottom: 22px; flex-wrap: wrap; }
+#kuro-calendar-design h1 { font-size: 21px; font-weight: 600; letter-spacing: 0.03em; }
+#kuro-calendar-design .kc-preview-label { color: var(--kc-muted); font-size: 11px; }
+#kuro-calendar-design .kc-toolbar, #kuro-calendar-design .kc-month-controls, #kuro-calendar-design .kc-view-controls, #kuro-calendar-design .kc-arrows { display: flex; align-items: center; }
+#kuro-calendar-design .kc-toolbar { justify-content: space-between; gap: 14px; flex-wrap: wrap; margin-bottom: 15px; }
+#kuro-calendar-design .kc-month-controls { gap: 12px; }
+#kuro-calendar-design h2 { font-size: 19px; letter-spacing: 0.01em; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#kuro-calendar-design .kc-arrows { gap: 2px; }
+#kuro-calendar-design .kc-view-controls { gap: 12px; }
+#kuro-calendar-design .kc-icon-button { display: grid; place-items: center; width: 28px; height: 32px; padding: 0; border: 0; border-radius: 5px; background: transparent; }
+#kuro-calendar-design .kc-button { display: inline-flex; justify-content: center; align-items: center; gap: 6px; min-height: 33px; padding: 5px 11px; background: var(--kc-bg); border: 1px solid var(--kc-line); border-radius: 5px; font-size: 12px; white-space: nowrap; }
+#kuro-calendar-design .kc-button:hover, #kuro-calendar-design .kc-icon-button:hover { background: var(--kc-soft); }
+#kuro-calendar-design .kc-primary { background: var(--kc-primary); color: var(--kc-primary-text); border-color: transparent; font-weight: 500; }
+#kuro-calendar-design .kc-primary:hover { background: var(--kc-primary); filter: brightness(1.06); }
+#kuro-calendar-design .kc-view-switch { display: flex; background: var(--kc-soft); padding: 3px; border: 1px solid var(--kc-line); border-radius: 6px; }
+#kuro-calendar-design .kc-view-switch button { border: 0; background: transparent; padding: 3px 11px; min-height: 26px; border-radius: 3px; font-size: 12px; color: var(--kc-muted); }
+#kuro-calendar-design .kc-view-switch button[aria-pressed="true"] { background: var(--kc-bg); color: var(--kc-text); box-shadow: 0 1px 3px light-dark(#20304418, #00000040); }
+#kuro-calendar-design summary { list-style: none; }
+#kuro-calendar-design summary::-webkit-details-marker { display: none; }
+#kuro-calendar-design .kc-sync { border-top: 1px solid var(--kc-line); border-bottom: 1px solid var(--kc-line); margin-bottom: 17px; font-size: 11px; }
+#kuro-calendar-design .kc-sync summary { display: flex; gap: 8px; align-items: center; min-height: 37px; flex-wrap: wrap; padding: 8px 0; }
+#kuro-calendar-design .kc-status-dot { display: inline-block; height: 6px; width: 6px; border-radius: 50%; background: var(--kc-warning); }
+#kuro-calendar-design .kc-sync-state { color: var(--kc-warning); }
+#kuro-calendar-design .kc-sync-time { margin-left: auto; color: var(--kc-muted); font-variant-numeric: tabular-nums; }
+#kuro-calendar-design .kc-sync summary svg { width: 13px; height: 13px; color: var(--kc-muted); }
+#kuro-calendar-design details[open] > summary > svg:last-child { transform: rotate(180deg); }
+#kuro-calendar-design .kc-sync-detail { padding: 6px 0 14px 14px; color: var(--kc-muted); }
+#kuro-calendar-design .kc-sync-detail dl { display: flex; gap: 25px; margin: 8px 0 0; flex-wrap: wrap; }
+#kuro-calendar-design .kc-sync-detail dl div { display: flex; gap: 8px; }
+#kuro-calendar-design .kc-sync-detail dd { margin: 0; color: var(--kc-text); }
+#kuro-calendar-design .kc-settings-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; padding: 16px; margin-bottom: 17px; background: var(--kc-soft); border: 1px solid var(--kc-line); border-radius: 5px; }
+#kuro-calendar-design .kc-settings-panel h3 { font-size: 13px; font-weight: 500; margin-bottom: 8px; }
+#kuro-calendar-design .kc-settings-panel p { color: var(--kc-muted); font-size: 11px; margin-top: 8px; }
+#kuro-calendar-design .kc-settings-panel .kc-detail-actions { margin-top: 10px; }
+#kuro-calendar-design .kc-layout { display: grid; grid-template-columns: minmax(0, 1fr) 233px; gap: 19px; align-items: start; }
+#kuro-calendar-design .kc-calendar { min-width: 0; }
+#kuro-calendar-design .kc-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); color: var(--kc-muted); font-size: 11px; padding: 0 0 8px; text-align: center; }
+#kuro-calendar-design #kc-month-grid { border-top: 1px solid var(--kc-line); border-left: 1px solid var(--kc-line); border-radius: 5px; overflow: clip; }
+#kuro-calendar-design .kc-week { position: relative; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+#kuro-calendar-design .kc-day { min-width: 0; min-height: 100px; border-right: 1px solid var(--kc-line); border-bottom: 1px solid var(--kc-line); position: relative; padding: 5px; }
+#kuro-calendar-design .kc-day.kc-weekend { background: light-dark(#fafbfc, #141a22); }
+#kuro-calendar-design .kc-day.kc-selected { background: var(--kc-accent-soft); box-shadow: inset 0 0 0 1.5px var(--kc-accent); }
+#kuro-calendar-design .kc-date { display: grid; place-items: center; min-width: 27px; height: 27px; margin: 0 0 4px; border: 0; background: transparent; border-radius: 50%; font-size: 12px; font-variant-numeric: tabular-nums; }
+#kuro-calendar-design .kc-outside .kc-date { color: var(--kc-muted); opacity: 0.65; }
+#kuro-calendar-design .kc-date.kc-today-date { background: var(--kc-accent); color: var(--kc-bg); font-weight: 600; }
+#kuro-calendar-design .kc-date:hover { background: var(--kc-soft); color: var(--kc-text); }
+#kuro-calendar-design .kc-day-events { display: flex; gap: 3px; flex-direction: column; }
+#kuro-calendar-design .kc-has-band .kc-day-events { padding-top: 27px; }
+#kuro-calendar-design .kc-mini-event { display: flex; flex-direction: column; align-items: stretch; width: 100%; padding: 3px 5px; border: 0; border-left: 2px solid var(--kc-event-text); border-radius: 3px; background: var(--kc-event); color: var(--kc-event-text); text-align: left; line-height: 1.4; font-size: 11px; min-width: 0; }
+#kuro-calendar-design .kc-mini-time { font-variant-numeric: tabular-nums; font-weight: 500; }
+#kuro-calendar-design .kc-mini-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#kuro-calendar-design .kc-more { background: transparent; border: 0; padding: 1px 2px; text-align: left; font-size: 11px; color: var(--kc-muted); }
+#kuro-calendar-design .kc-bands { position: absolute; left: 0; right: 0; top: 37px; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px 0; pointer-events: none; }
+#kuro-calendar-design .kc-band { pointer-events: auto; text-align: left; height: 23px; min-width: 0; border: 0; border-radius: 3px; background: var(--kc-event); color: var(--kc-event-text); margin: 0 3px; padding: 2px 8px; font-size: 11px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+#kuro-calendar-design .kc-band.kc-continues-left { margin-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+#kuro-calendar-design .kc-band.kc-continues-right { margin-right: 1px; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+#kuro-calendar-design .kc-calendar-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 7px 12px; color: var(--kc-muted); font-size: 11px; margin-top: 11px; }
+#kuro-calendar-design .kc-calendar-foot > span:first-child { display: flex; gap: 6px; align-items: center; }
+#kuro-calendar-design .kc-legend-dot { display: inline-block; width: 7px; height: 7px; border-radius: 2px; background: var(--kc-event-text); }
+#kuro-calendar-design .kc-day-panel { min-width: 0; border-left: 1px solid var(--kc-line); padding-left: 19px; }
+#kuro-calendar-design .kc-day-heading { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 0 0 15px; }
+#kuro-calendar-design .kc-day-heading h3 { font-size: 17px; font-weight: 500; }
+#kuro-calendar-design .kc-day-heading > span { color: var(--kc-muted); font-size: 12px; }
+#kuro-calendar-design .kc-day-count { font-size: 11px; color: var(--kc-muted); padding-bottom: 14px; border-bottom: 1px solid var(--kc-line); }
+#kuro-calendar-design .kc-event-detail { padding: 17px 0; border-bottom: 1px solid var(--kc-line); }
+#kuro-calendar-design .kc-detail-time { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--kc-event-text); font-variant-numeric: tabular-nums; margin-bottom: 8px; }
+#kuro-calendar-design .kc-detail-title { font-size: 15px; font-weight: 500; line-height: 1.65; overflow-wrap: anywhere; }
+#kuro-calendar-design .kc-detail-location { display: flex; align-items: flex-start; gap: 6px; font-size: 11px; color: var(--kc-muted); margin-top: 10px; }
+#kuro-calendar-design .kc-detail-location svg { width: 13px; height: 15px; }
+#kuro-calendar-design .kc-detail-source { font-size: 11px; color: var(--kc-muted); margin-top: 14px; }
+#kuro-calendar-design .kc-readonly { display: flex; align-items: flex-start; gap: 6px; color: var(--kc-muted); font-size: 11px; margin-top: 6px; }
+#kuro-calendar-design .kc-readonly svg { width: 12px; height: 15px; }
+#kuro-calendar-design .kc-detail-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+#kuro-calendar-design .kc-text-button { padding: 4px 0; border: 0; background: transparent; color: var(--kc-muted); font-size: 11px; text-align: left; }
+#kuro-calendar-design .kc-text-button:hover { color: var(--kc-text); text-decoration: underline; }
+#kuro-calendar-design .kc-edit-button { font-size: 11px; min-height: 28px; }
+#kuro-calendar-design .kc-day-add { margin-top: 15px; color: var(--kc-accent); }
+#kuro-calendar-design .kc-empty { padding: 25px 0 5px; }
+#kuro-calendar-design .kc-empty p { font-size: 14px; }
+#kuro-calendar-design .kc-empty small { display: block; margin-top: 8px; color: var(--kc-muted); font-size: 12px; line-height: 1.65; }
+#kuro-calendar-design .kc-local { margin-top: 20px; border-top: 1px solid var(--kc-line); font-size: 12px; }
+#kuro-calendar-design .kc-local summary { display: flex; align-items: center; gap: 8px; min-height: 40px; color: var(--kc-muted); }
+#kuro-calendar-design .kc-local summary svg:last-child { margin-left: auto; width: 13px; height: 13px; }
+#kuro-calendar-design .kc-local-count { font-size: 11px; }
+#kuro-calendar-design .kc-task { display: flex; align-items: flex-start; gap: 9px; padding: 5px 0 13px; }
+#kuro-calendar-design .kc-task input { accent-color: var(--kc-accent); margin-top: 4px; }
+#kuro-calendar-design .kc-task small { display: block; color: var(--kc-muted); font-size: 11px; }
+#kuro-calendar-design .kc-task input:checked + span { text-decoration: line-through; color: var(--kc-muted); }
+#kuro-calendar-design .kc-notice { margin-top: 8px; padding: 8px 10px; border-left: 2px solid var(--kc-accent); background: var(--kc-accent-soft); font-size: 12px; }
+#kuro-calendar-design .kc-list-row { display: grid; grid-template-columns: 65px minmax(0, 1fr); width: 100%; text-align: left; gap: 12px; background: transparent; border: 0; border-top: 1px solid var(--kc-line); padding: 15px 6px; }
+#kuro-calendar-design .kc-list-row:hover, #kuro-calendar-design .kc-list-row.kc-list-selected { background: var(--kc-accent-soft); }
+#kuro-calendar-design .kc-list-date { display: flex; flex-direction: column; color: var(--kc-muted); font-size: 11px; }
+#kuro-calendar-design .kc-list-date strong { color: var(--kc-text); font-size: 17px; font-weight: 500; }
+#kuro-calendar-design .kc-list-content { min-width: 0; }
+#kuro-calendar-design .kc-list-content strong { display: block; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+#kuro-calendar-design .kc-list-content small { display: block; color: var(--kc-muted); font-size: 11px; margin-top: 5px; }
+#kuro-calendar-design .kc-list-empty { padding: 30px 10px; color: var(--kc-muted); }
+#kuro-calendar-design .kc-form { display: flex; flex-direction: column; gap: 12px; }
+#kuro-calendar-design .kc-form-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#kuro-calendar-design .kc-form-head h3 { font-size: 15px; font-weight: 500; }
+#kuro-calendar-design .kc-field { display: flex; flex-direction: column; gap: 5px; font-size: 11px; color: var(--kc-muted); min-width: 0; }
+#kuro-calendar-design .kc-field input { width: 100%; min-width: 0; padding: 7px 8px; min-height: 36px; color: var(--kc-text); background: var(--kc-bg); border: 1px solid var(--kc-line); border-radius: 4px; font-size: 13px; }
+#kuro-calendar-design .kc-two-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#kuro-calendar-design .kc-form-check { display: flex; align-items: center; gap: 7px; font-size: 12px; }
+#kuro-calendar-design .kc-form-check input { accent-color: var(--kc-accent); }
+#kuro-calendar-design .kc-form-note { color: var(--kc-muted); font-size: 11px; }
+#kuro-calendar-design .kc-form-error { color: var(--kc-danger); font-size: 12px; }
+#kuro-calendar-design .kc-remove-confirm { margin-top: 12px; background: var(--kc-soft); border-radius: 4px; padding: 9px; font-size: 11px; }
+#kuro-calendar-design .kc-remove-confirm .kc-detail-actions { margin-top: 8px; }
+#kuro-calendar-design .kc-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+@media (max-width: 880px) {
+  #kuro-calendar-design .kc-main { padding: 20px 18px 12px; }
+  #kuro-calendar-design .kc-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  #kuro-calendar-design .kc-day-panel { border-left: 0; border-top: 1px solid var(--kc-line); padding: 17px 0 0; }
+  #kuro-calendar-design .kc-event-detail { max-width: 100%; }
+  #kuro-calendar-design .kc-day { min-height: 94px; }
+  #kuro-calendar-design .kc-day-heading { padding-bottom: 7px; }
+  #kuro-calendar-design .kc-day-count { padding-bottom: 10px; }
+  #kuro-calendar-design .kc-form { max-width: 440px; }
+}
+@media (max-width: 580px) {
+  #kuro-calendar-design .kc-window { grid-template-columns: minmax(0, 1fr); }
+  #kuro-calendar-design .kc-rail { display: none; }
+  #kuro-calendar-design .kc-main { padding: 15px 12px 10px; }
+  #kuro-calendar-design .kc-heading { margin-bottom: 17px; gap: 7px 11px; padding-right: 70px; }
+  #kuro-calendar-design h1 { font-size: 19px; }
+  #kuro-calendar-design .kc-month-controls { width: 100%; gap: 9px; }
+  #kuro-calendar-design h2 { font-size: 18px; }
+  #kuro-calendar-design .kc-arrows { margin-left: auto; }
+  #kuro-calendar-design .kc-view-controls { width: 100%; justify-content: space-between; }
+  #kuro-calendar-design .kc-toolbar { gap: 12px; }
+  #kuro-calendar-design .kc-sync-time { display: none; }
+  #kuro-calendar-design .kc-sync summary > svg { margin-left: auto; }
+  #kuro-calendar-design .kc-day { min-height: 82px; padding: 3px 2px; }
+  #kuro-calendar-design .kc-date { min-width: 25px; height: 27px; font-size: 11px; margin-bottom: 4px; }
+  #kuro-calendar-design .kc-mini-event { padding: 3px 2px; font-size: 11px; border-left-width: 1px; }
+  #kuro-calendar-design .kc-mini-title { display: none; }
+  #kuro-calendar-design .kc-bands { top: 35px; }
+  #kuro-calendar-design .kc-band { padding: 2px 5px; }
+  #kuro-calendar-design .kc-calendar-foot { font-size: 11px; }
+  #kuro-calendar-design .kc-field input { font-size: 16px; }
+  #kuro-calendar-design .kc-settings-panel { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  #kuro-calendar-design .kc-icon-button, #kuro-calendar-design .kc-button, #kuro-calendar-design .kc-view-switch button { min-width: 40px; min-height: 44px; }
+  #kuro-calendar-design .kc-sync summary, #kuro-calendar-design .kc-local summary, #kuro-calendar-design .kc-text-button { min-height: 44px; }
+  #kuro-calendar-design .kc-date { height: 34px; width: 100%; border-radius: 5px; }
+  #kuro-calendar-design .kc-mini-event { min-height: 38px; justify-content: center; }
+  #kuro-calendar-design .kc-bands { top: 44px; }
+  #kuro-calendar-design .kc-band { height: 34px; }
+  #kuro-calendar-design .kc-has-band .kc-day-events { padding-top: 38px; }
+  #kuro-calendar-design .kc-day { min-height: 94px; }
+}
+</style>
+<script>
+(function () {
+  'use strict';
+  var root = document.getElementById('kuro-calendar-design');
+  if (!root) return;
+  var today = '2026-12-09';
+  var month = new Date(Date.UTC(2026, 11, 1));
+  var selectedDay = '2026-12-12';
+  var selectedEvent = 'reservation';
+  var view = 'month';
+  var editing = null;
+  var removePending = null;
+  var sequence = 0;
+  var weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  var events = [
+    { id: 'reservation', date: '2026-12-12', startTime: '13:00', endTime: '14:00', title: '餐廳訂位（排版示例）', shortTitle: '餐廳訂位', source: 'Gmail 自動加入', location: '示例餐廳', readOnly: true, allDay: false },
+    { id: 'home', date: '2026-12-13', startTime: '12:00', endTime: '13:00', title: '家人聚餐（示例）', shortTitle: '家人聚餐（示例）', source: 'Google Calendar', allDay: false },
+    { id: 'japan', date: '2026-12-30', endExclusive: '2027-01-06', title: '跨月旅行（示例）', shortTitle: '跨月旅行（示例）', source: '跨日排版示例', allDay: true, location: '日本' }
+  ];
+  var grid = root.querySelector('#kc-month-grid');
+  var list = root.querySelector('#kc-month-list');
+  var panel = root.querySelector('#kc-day-panel');
+  function iso(d) { return d.toISOString().slice(0, 10); }
+  function dateOf(s) { return new Date(s + 'T00:00:00Z'); }
+  function addDays(s, n) { var d = dateOf(s); d.setUTCDate(d.getUTCDate() + n); return iso(d); }
+  function shortDate(s) { var d = dateOf(s); return (d.getUTCMonth() + 1) + '/' + d.getUTCDate(); }
+  function longDate(s) { var d = dateOf(s); return (d.getUTCMonth() + 1) + ' 月 ' + d.getUTCDate() + ' 日'; }
+  function escapeText(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); }
+  function icon(name) { return '<i data-lucide="' + name + '" aria-hidden="true"></i>'; }
+  function refreshIcons() { if (typeof lucide !== 'undefined') lucide.createIcons({ attrs: { width: 16, height: 16 } }); }
+  function onDay(e, d) { return e.allDay ? d >= e.date && d < e.endExclusive : e.date === d; }
+  function dayEvents(d) { return events.filter(function (e) { return onDay(e, d); }).sort(function (a, b) { return Number(b.allDay) - Number(a.allDay) || (a.startTime || '').localeCompare(b.startTime || ''); }); }
+  function timeLabel(e) { return e.allDay ? shortDate(e.date) + '–' + shortDate(addDays(e.endExclusive, -1)) + ' · 全天' : e.startTime + '–' + e.endTime; }
+  function notify(message) { var el = root.querySelector('#kc-notice'); el.textContent = message; el.hidden = false; }
+  function announce() { root.querySelector('#kc-announcement').textContent = '已選擇 ' + longDate(selectedDay) + '，已載入 ' + dayEvents(selectedDay).length + ' 筆行程。'; }
+  function revealPanel() { if (window.matchMedia('(max-width: 880px)').matches) panel.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); }
+  function renderMonth() {
+    var first = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth(), 1));
+    var last = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 0));
+    var start = addDays(iso(first), -first.getUTCDay());
+    var total = Math.ceil((first.getUTCDay() + last.getUTCDate()) / 7) * 7;
+    var html = '';
+    for (var row = 0; row < total / 7; row++) {
+      var weekStart = addDays(start, row * 7);
+      var weekEnd = addDays(weekStart, 7);
+      var bands = events.filter(function (e) { return e.allDay && e.date < weekEnd && e.endExclusive > weekStart; });
+      html += '<div class="kc-week' + (bands.length ? ' kc-has-band' : '') + '">';
+      for (var col = 0; col < 7; col++) {
+        var day = addDays(weekStart, col);
+        var d = dateOf(day);
+        var items = dayEvents(day);
+        var timed = items.filter(function (e) { return !e.allDay; });
+        var cls = 'kc-day cursor-interaction' + (col === 0 || col === 6 ? ' kc-weekend' : '') + (d.getUTCMonth() !== month.getUTCMonth() ? ' kc-outside' : '') + (day === selectedDay ? ' kc-selected' : '');
+        html += '<div class="' + cls + '" data-day="' + day + '"><button type="button" class="kc-date cursor-interaction' + (day === today ? ' kc-today-date' : '') + '" data-select-day="' + day + '" aria-pressed="' + (day === selectedDay) + '" aria-label="' + longDate(day) + ' ' + weekdays[d.getUTCDay()] + '，已載入 ' + items.length + ' 筆行程' + (day === today ? '，今天' : '') + '">' + d.getUTCDate() + '</button><div class="kc-day-events"' + (bands.length > 1 ? ' style="padding-top:' + (bands.length * 27) + 'px"' : '') + '>';
+        timed.slice(0, 2).forEach(function (e) {
+          html += '<button type="button" class="kc-mini-event cursor-interaction" data-event="' + e.id + '" data-event-day="' + day + '" data-tooltip="' + escapeText(e.title + ' ' + timeLabel(e)) + '" aria-label="' + escapeText(e.title + '，' + timeLabel(e)) + '"><span class="kc-mini-time">' + e.startTime + '</span><span class="kc-mini-title">' + escapeText(e.shortTitle || e.title) + '</span></button>';
+        });
+        if (timed.length > 2) html += '<button type="button" class="kc-more cursor-interaction" data-select-day="' + day + '">還有 ' + (timed.length - 2) + ' 筆</button>';
+        html += '</div></div>';
+      }
+      if (bands.length) {
+        html += '<div class="kc-bands">';
+        bands.forEach(function (e, lane) {
+          var segmentStart = e.date > weekStart ? e.date : weekStart;
+          var segmentEnd = e.endExclusive < weekEnd ? e.endExclusive : weekEnd;
+          var startCol = Math.round((dateOf(segmentStart) - dateOf(weekStart)) / 86400000) + 1;
+          var span = Math.round((dateOf(segmentEnd) - dateOf(segmentStart)) / 86400000);
+          var continued = e.date < weekStart;
+          html += '<button type="button" class="kc-band cursor-interaction' + (continued ? ' kc-continues-left' : '') + (e.endExclusive > weekEnd ? ' kc-continues-right' : '') + '" style="grid-column:' + startCol + ' / span ' + span + ';grid-row:' + (lane + 1) + '" data-event="' + e.id + '" data-event-day="' + segmentStart + '" data-tooltip="' + escapeText(e.title + ' · ' + timeLabel(e)) + '" aria-label="' + escapeText(e.title + '，' + timeLabel(e)) + '">' + escapeText(e.title) + ' · ' + (continued ? '續至 ' + shortDate(addDays(e.endExclusive, -1)) : shortDate(e.date) + '–' + shortDate(addDays(e.endExclusive, -1))) + '</button>';
+        });
+        html += '</div>';
+      }
+      html += '</div>';
+    }
+    grid.innerHTML = html;
+  }
+  function renderList() {
+    var start = iso(month);
+    var end = iso(new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1)));
+    var rows = events.filter(function (e) { return e.date < end && (e.allDay ? e.endExclusive > start : e.date >= start); }).sort(function (a, b) { return a.date.localeCompare(b.date) || (a.startTime || '').localeCompare(b.startTime || ''); });
+    list.innerHTML = rows.length ? rows.map(function (e) {
+      var d = e.date < start ? start : e.date;
+      return '<button type="button" class="kc-list-row cursor-interaction' + (selectedEvent === e.id ? ' kc-list-selected' : '') + '" data-event="' + e.id + '" data-event-day="' + d + '"><span class="kc-list-date"><strong>' + shortDate(d) + '</strong><span>' + weekdays[dateOf(d).getUTCDay()] + '</span></span><span class="kc-list-content"><strong>' + escapeText(e.title) + '</strong><small>' + escapeText(timeLabel(e)) + ' · ' + escapeText(e.source) + '</small></span></button>';
+    }).join('') : '<p class="kc-list-empty">這個月尚未載入行程，仍待同步確認。</p>';
+  }
+  function renderPanel() {
+    if (editing) { renderForm(); return; }
+    var items = dayEvents(selectedDay);
+    var html = '<div class="kc-day-heading"><h3>' + longDate(selectedDay) + '</h3><span>' + weekdays[dateOf(selectedDay).getUTCDay()] + '</span></div><p class="kc-day-count">已載入 ' + items.length + ' 筆行程' + (selectedDay === today ? ' · 今天' : '') + '</p>';
+    if (!items.length) html += '<div class="kc-empty"><p>這天尚未載入行程</p><small>同步完成後，才能確認是否還有其他安排。</small></div>';
+    items.forEach(function (e) {
+      html += '<article class="kc-event-detail" data-detail-id="' + e.id + '"><div class="kc-detail-time">' + icon('clock-3') + '<span>' + escapeText(timeLabel(e)) + '</span></div><h3 class="kc-detail-title">' + escapeText(e.title) + '</h3>';
+      if (e.location) html += '<div class="kc-detail-location">' + icon('map-pin') + '<span>' + escapeText(e.location) + '</span></div>';
+      html += '<div class="kc-detail-source">' + escapeText(e.source) + ' · 主要日曆</div>';
+      if (e.readOnly) html += '<div class="kc-readonly">' + icon('lock-keyhole') + '<span>標題與時間唯讀，保留原訂位內容。</span></div>';
+      html += '<div class="kc-detail-actions">';
+      if (!e.readOnly) html += '<button type="button" class="kc-button kc-edit-button cursor-interaction" data-edit="' + e.id + '">編輯</button>';
+      html += '<button type="button" class="kc-text-button cursor-interaction" data-remove="' + e.id + '">從日曆移除</button></div>';
+      if (removePending === e.id) html += '<div class="kc-remove-confirm">只會移除此預覽中的行程，不會修改 Google 或取消訂位。<div class="kc-detail-actions"><button type="button" class="kc-button cursor-interaction" data-confirm-remove="' + e.id + '">移除預覽</button><button type="button" class="kc-text-button cursor-interaction" data-action="cancel-remove">取消</button></div></div>';
+      html += '</article>';
+    });
+    html += '<button type="button" class="kc-text-button kc-day-add cursor-interaction" data-action="new">＋ 在這天新增行程</button>';
+    panel.innerHTML = html;
+  }
+  function renderForm() {
+    var e = editing.id ? events.find(function (item) { return item.id === editing.id; }) : null;
+    var date = e ? e.date : selectedDay;
+    var allDay = !!(e && e.allDay);
+    panel.innerHTML = '<form class="kc-form" id="kc-event-form"><div class="kc-form-head"><h3>' + (e ? '編輯行程' : '新增行程') + ' · 預覽</h3><button type="button" class="kc-text-button cursor-interaction" data-action="cancel-edit">取消</button></div><label class="kc-field">行程名稱<input name="title" required maxlength="160" value="' + escapeText(e ? e.title : '') + '" placeholder="例如：晚餐聚會"></label><label class="kc-field">開始日期<input type="date" name="date" required value="' + date + '"></label><label class="kc-form-check"><input type="checkbox" name="allDay"' + (allDay ? ' checked' : '') + '>全天</label><label class="kc-field" id="kc-end-date-field"' + (allDay ? '' : ' hidden') + '>結束日期（含當日）<input type="date" name="endDate" value="' + (allDay ? addDays(e.endExclusive, -1) : date) + '"></label><div class="kc-two-fields" id="kc-time-fields"' + (allDay ? ' hidden' : '') + '><label class="kc-field">開始時間<input type="time" name="startTime" value="' + (e && !allDay ? e.startTime : '10:00') + '"></label><label class="kc-field">結束時間<input type="time" name="endTime" value="' + (e && !allDay ? e.endTime : '11:00') + '"></label></div><p class="kc-form-note">只保留在這份預覽，不會寫入 Google。</p><p class="kc-form-error" id="kc-form-error" role="alert" hidden></p><button type="submit" class="kc-button kc-primary cursor-interaction">儲存預覽</button></form>';
+  }
+  function render() {
+    root.querySelector('#kc-month-title').textContent = month.getUTCFullYear() + ' 年 ' + (month.getUTCMonth() + 1) + ' 月';
+    root.querySelector('[data-action="view-month"]').setAttribute('aria-pressed', String(view === 'month'));
+    root.querySelector('[data-action="view-list"]').setAttribute('aria-pressed', String(view === 'list'));
+    grid.hidden = view !== 'month';
+    list.hidden = view !== 'list';
+    root.querySelector('.kc-weekdays').hidden = view !== 'month';
+    renderMonth(); renderList(); renderPanel(); refreshIcons();
+  }
+  function select(day, eventId) { selectedDay = day; selectedEvent = eventId || null; editing = null; removePending = null; render(); announce(); }
+  root.addEventListener('click', function (event) {
+    var button = event.target.closest('button');
+    if (!button || !root.contains(button)) {
+      var cell = event.target.closest('[data-day]');
+      if (cell) select(cell.dataset.day);
+      return;
+    }
+    if (button.dataset.selectDay) { var showMore = button.classList.contains('kc-more'); select(button.dataset.selectDay); if (showMore) revealPanel(); return; }
+    if (button.dataset.event) { select(button.dataset.eventDay, button.dataset.event); revealPanel(); return; }
+    if (button.dataset.edit) { editing = { id: button.dataset.edit }; renderPanel(); refreshIcons(); return; }
+    if (button.dataset.remove) { removePending = button.dataset.remove; renderPanel(); refreshIcons(); return; }
+    if (button.dataset.confirmRemove) {
+      events = events.filter(function (e) { return e.id !== button.dataset.confirmRemove; }); removePending = null; render(); notify('已從預覽移除，Google 行程與原訂位未變更。'); return;
+    }
+    var action = button.dataset.action;
+    if (action === 'previous' || action === 'next') {
+      month = new Date(Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + (action === 'next' ? 1 : -1), 1));
+      selectedDay = iso(month); selectedEvent = null; editing = null; removePending = null; render(); announce();
+    } else if (action === 'today') { month = new Date(Date.UTC(2026, 11, 1)); select(today); }
+    else if (action === 'view-month' || action === 'view-list') { view = action === 'view-month' ? 'month' : 'list'; render(); }
+    else if (action === 'new') { editing = {}; removePending = null; renderPanel(); revealPanel(); panel.querySelector('input[name="title"]').focus({ preventScroll: true }); }
+    else if (action === 'cancel-edit') { editing = null; renderPanel(); refreshIcons(); }
+    else if (action === 'cancel-remove') { removePending = null; renderPanel(); refreshIcons(); }
+    else if (action === 'settings') { var settings = root.querySelector('#kc-settings-panel'); settings.hidden = !settings.hidden; button.setAttribute('aria-expanded', String(!settings.hidden)); }
+    else if (action === 'sync-preview') { notify('這是同步操作的預覽入口，尚未向 Google 發送請求。'); }
+    else if (action === 'transfer-preview') { notify('正式版本會在這裡選取待移轉行程；這份預覽不會移轉資料。'); }
+  });
+  root.addEventListener('change', function (event) {
+    if (event.target.name === 'allDay') { root.querySelector('#kc-end-date-field').hidden = !event.target.checked; root.querySelector('#kc-time-fields').hidden = event.target.checked; }
+    if (event.target.id === 'kc-demo-task') root.querySelector('.kc-local-count').textContent = event.target.checked ? '已完成' : '1';
+    if (event.target.id === 'kc-reminder-preview') notify('行程提醒已' + (event.target.checked ? '啟用' : '停用') + '（僅預覽）。');
+  });
+  root.addEventListener('submit', function (event) {
+    if (event.target.id !== 'kc-event-form') return;
+    event.preventDefault();
+    var form = event.target;
+    var data = new FormData(form);
+    var allDay = data.has('allDay');
+    var date = String(data.get('date'));
+    var endDate = String(data.get('endDate'));
+    var title = String(data.get('title')).trim();
+    var error = !title ? '請填寫行程名稱。' : allDay && !endDate ? '請填寫結束日期。' : allDay && endDate < date ? '結束日期不能早於開始日期。' : !allDay && (!data.get('startTime') || !data.get('endTime')) ? '請填寫開始與結束時間。' : !allDay && String(data.get('endTime')) <= String(data.get('startTime')) ? '結束時間需要晚於開始時間。' : '';
+    if (error) { var errorNode = root.querySelector('#kc-form-error'); errorNode.textContent = error; errorNode.hidden = false; return; }
+    var id = editing.id || 'preview-' + (++sequence);
+    var item = { id: id, date: date, title: title, shortTitle: title, allDay: allDay, source: '預覽新增', startTime: allDay ? null : String(data.get('startTime')), endTime: allDay ? null : String(data.get('endTime')), endExclusive: allDay ? addDays(endDate, 1) : null };
+    var oldIndex = events.findIndex(function (e) { return e.id === id; });
+    if (oldIndex >= 0) { item.source = events[oldIndex].source; item.location = events[oldIndex].location; events[oldIndex] = item; } else events.push(item);
+    var d = dateOf(date); month = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1));
+    select(date, id); notify('已儲存到預覽，未寫入 Google Calendar。');
+  });
+  render();
+})();
+</script>

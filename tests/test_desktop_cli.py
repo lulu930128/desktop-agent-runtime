@@ -115,6 +115,8 @@ class Preferences(unittest.TestCase):
         c.cfg.tts_host, c.cfg.tts_port = "localhost", 3
         c.cfg.logs_dir, c.cfg.llm_url = self.root, "fixture"
         c.current_run_id = None
+        c.core_runtime = Mock()
+        c.core_runtime.child_environment.return_value = {"KURO_CORE_INSTANCE":"test-session"}
         old = c.proc_llm = Mock()
         old.popen.poll.return_value = None
         c.proc_tts = c.proc_bridge = None
@@ -128,6 +130,7 @@ class Preferences(unittest.TestCase):
                 patch("kuro_launcher.qt_controller.start_llm") as spawn:
             self.assertTrue(c.ensure_profile_running()["ok"])
         old.stop.assert_called_once()
+        self.assertEqual(spawn.call_args.kwargs["core_environment"], c.core_runtime.child_environment.return_value)
         self.assertIs(c.proc_llm, spawn.return_value)
         self.assertEqual(c.lifecycle.phase, "ready")
         c.launch_pet_electron.assert_not_called()

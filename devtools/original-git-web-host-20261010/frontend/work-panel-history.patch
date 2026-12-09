@@ -123,6 +123,15 @@
          const timeValue = formatDateLabel(message.timestamp, true);
          if (timeValue) content.appendChild(createElement("div", "message-time", timeValue));
          row.appendChild(content);
+@@ -1188,7 +1248,7 @@
+     const primary = createElement("div", "today-primary");
+     primary.appendChild(this.renderPriorityBlock());
++    frame.appendChild(this.schedules.root);
+     frame.appendChild(primary);
+-    frame.appendChild(this.schedules.root);
+     frame.appendChild(this.renderSourcesBlock());
+     root.appendChild(frame);
+     this.renderDetail();
 @@ -1549,6 +1609,44 @@
        group.appendChild(empty);
        return group;

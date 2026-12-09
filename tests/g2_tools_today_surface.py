@@ -240,7 +240,7 @@ def main():
         check('native-default-no',len(result['confirmations'])==expected_confirmations and all(c['defaultNo'] for c in result['confirmations']))
         capture('today.png')
         if args.refinement:
-            check('priority-before-folded-diagnostics',js("const h=document.querySelector('.today-frame>header'),s=h.nextElementSibling,p=s.nextElementSibling,d=p.nextElementSibling; return s.hasAttribute('data-owner-source-strip') && p.classList.contains('today-primary') && d.hasAttribute('data-owner-source-overview') && !d.open;"))
+            check('priority-before-folded-diagnostics',js("const h=document.querySelector('.today-frame>header'),s=h.nextElementSibling,c=s.nextElementSibling,p=c.nextElementSibling,d=p.nextElementSibling; return s.hasAttribute('data-owner-source-strip') && c.id==='local-schedule' && p.classList.contains('today-primary') && d.hasAttribute('data-owner-source-overview') && !d.open;"))
             check('raw-times-retained',js("return [...document.querySelectorAll('.owner-source-detail')].every(n=>n.querySelector('pre').textContent.includes('receivedAt') && n.querySelector('.owner-source-time').textContent.length>0);"))
             from PySide6.QtCore import Qt
             from PySide6.QtTest import QTest

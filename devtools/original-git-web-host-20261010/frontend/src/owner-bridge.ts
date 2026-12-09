@@ -50,7 +50,7 @@ export class OwnerTransport {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         done(failure("bridge_timeout_no_retry", !method.startsWith("get") && method !== "hello"));
-      }, method === "applyProfile" ? 100000 : this.timeout);
+      }, method === "applyProfile" ? 100000 : method === "schedule" && payload.action === "calendar" ? 95000 : this.timeout);
       this.pending.set(id, {expected, method, done, timer});
       this.port.submit(JSON.stringify({contract, id, expected, method, payload}));
     });

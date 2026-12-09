@@ -56,7 +56,13 @@ class CoreRuntimeTests(unittest.TestCase):
             self.assertFalse((root / "inherited.json").exists())
 
     def test_config_is_scoped_and_disabled_rollback_does_not_start(self):
-        cfg = load_config(ROOT/"kuro_launcher.settings.yaml")
+        # Exercise disabled defaults independently of the installed opt-ins.
+        config = ROOT/"kuro_launcher.settings.yaml"
+        data = yaml.safe_load(config.read_text(encoding="utf-8-sig"))
+        for source in ("study","mail"):
+            data["core"]["integrations"][source]["enabled"] = False
+        with patch("kuro_launcher.config._read_yaml",return_value=data):
+            cfg = load_config(config)
         self.assertEqual(cfg.core_db_path, ROOT/"local_state/core/work.sqlite3")
         self.assertEqual(cfg.core_timezone,"Asia/Taipei")
         self.assertFalse(cfg.core_study_enabled)
@@ -94,7 +100,7 @@ class CoreRuntimeTests(unittest.TestCase):
                 self.assertEqual(status["pid"],proc.pid)
                 self.assertEqual(status["contract"],"kuro.core.api.v1")
                 self.assertEqual(status["capabilities"]["schedule"]["contract"],"kuro.core.schedule.v1")
-                self.assertEqual(status["capabilities"]["schedule"]["schema"],3)
+                self.assertEqual(status["capabilities"]["schedule"]["schema"],5)
                 study = runtime.request("/v1/integrations/study")
                 self.assertEqual(study["contract"],"kuro.core.integration.study.v1")
                 self.assertEqual(study["item"]["availability"],"missing")
@@ -236,6 +242,7 @@ class CoreRuntimeTests(unittest.TestCase):
         import launcher_qt  # Configure the existing vendored runtime import path.
         from kuro_launcher.qt_controller import QtLauncherController
         controller = QtLauncherController.__new__(QtLauncherController)
+        controller.lifecycle = SimpleNamespace()
         controller.stop_profile = Mock(side_effect=RuntimeError("profile failure"))
         controller.core_runtime = Mock()
         with self.assertRaises(RuntimeError):

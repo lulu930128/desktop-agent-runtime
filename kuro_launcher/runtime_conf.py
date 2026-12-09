@@ -90,6 +90,11 @@ def build_runtime_conf(
     translator_cfg["deeplx"]["deeplx_api_endpoint"] = bridge_translate_url
 
     character_cfg = merged.setdefault("character_config", {})
+    # Apply after the role replaces the base list. Respect disabled MCP profiles.
+    agent = character_cfg.get("agent_config", {}).get("agent_settings", {}).get("basic_memory_agent", {})
+    servers = agent.get("mcp_enabled_servers")
+    if agent.get("use_mcpp") and servers and "kuro-schedule" not in servers:
+        agent["mcp_enabled_servers"] = [*servers, "kuro-schedule"]
     tts_cfg = character_cfg.get("tts_config")
     if isinstance(tts_cfg, dict):
         gsv_cfg = tts_cfg.get("gpt_sovits_tts")

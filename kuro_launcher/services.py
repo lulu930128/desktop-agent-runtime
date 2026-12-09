@@ -341,11 +341,22 @@ def start_tts(
     return proc
 
 
-def start_llm(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str) -> ManagedProc:
+CORE_KEYS = ("KURO_CORE_URL", "KURO_CORE_TOKEN", "KURO_CORE_INSTANCE")
+
+
+def llm_core_environment(env, handoff):
+    for key in CORE_KEYS:
+        env.pop(key, None)
+    if handoff and all(handoff.get(key) for key in CORE_KEYS):
+        env.update({key: handoff[key] for key in CORE_KEYS})
+
+
+def start_llm(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str, core_environment=None) -> ManagedProc:
     python_llm = _env_python(cfg.env_llm)
     cmd = [python_llm, ".\\run_server.py"]
 
     env = os.environ.copy()
+    llm_core_environment(env, core_environment)
     from .tool_review import VERIFY_ENV, launcher_verifier
     env[VERIFY_ENV] = launcher_verifier()
     env["OPEN_LLM_VTUBER_CONFIG"] = str(cfg.runtime_conf_path)
