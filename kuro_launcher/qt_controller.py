@@ -1293,7 +1293,10 @@ class QtLauncherController:
 
     def update_tool_policy(self, payload, client_uid=None):
         # Only called through the Qt broker after native confirmation.
-        return self._tool_policy_settings().update(payload, confirmed=True, inventory=self._tool_inventory(client_uid))
+        settings = self._tool_policy_settings()
+        saved = settings.update(payload, confirmed=True, inventory=self._tool_inventory(client_uid))
+        current = settings.read(self._tool_inventory(client_uid))
+        return {**current, "persisted": saved["persisted"], "saved_digest": saved["digest"]}
 
     def read_companion_diagnostics(self) -> dict:
         return self.lifecycle.snapshot()
@@ -1461,6 +1464,8 @@ class QtLauncherController:
 
     def toggle_bridge(self) -> None:
         with self.lifecycle.lock:
+            if getattr(self.lifecycle, "closing", False):
+                raise RuntimeError("owner_stopping")
             if self._stop_bridge_impl():
                 self.log(f"[{log_ts()}] 已停止自有 Bridge。")
                 return
@@ -1471,6 +1476,8 @@ class QtLauncherController:
 
     def restart_bridge(self) -> None:
         with self.lifecycle.lock:
+            if getattr(self.lifecycle, "closing", False):
+                raise RuntimeError("owner_stopping")
             stopped = self._stop_bridge_impl()
             if not stopped and port_is_open(self.cfg.bridge_host, self.cfg.bridge_port):
                 raise RuntimeError("Bridge listener is unverified; restart requires an owned process.")
@@ -1555,6 +1562,23 @@ class QtLauncherController:
         return self.lifecycle.start(lambda: self._start_profile_impl(
             desired_history_uid=desired_history_uid, force_new_history=force_new_history), automatic=_automatic)
 
+    def ensure_profile_running(self) -> dict:
+        """Recheck under the same lock as recovery, including late listener startup."""
+        with self.lifecycle.lock:
+            if self.lifecycle.closing:
+                raise RuntimeError("owner_stopping")
+            if port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
+                child = self.proc_llm.popen if self.proc_llm else None
+                if (not child or child.poll() is not None or
+                        get_listening_pid_windows(self.cfg.llm_port, self.cfg.llm_host) != child.pid):
+                    raise RuntimeError("unverified_llm_listener")
+                if self.lifecycle.phase == "ready":
+                    if not self.proc_pet_electron or self.proc_pet_electron.poll() is not None:
+                        self.start_preferred_pet()
+                    return {"ok": True, "mode": "already-running"}
+            # A live but non-listening child is cleaned by the normal cold profile path.
+            return self.start_profile()
+
     def retry_runtime(self) -> dict:
         if self.lifecycle.phase == 'ready' and port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
             return {'ok': True, 'mode': 'already-running'}
@@ -1595,8 +1619,7 @@ class QtLauncherController:
         if port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
             if self._try_hot_switch_profile(runtime_conf, char_cfg, character, project):
                 self._preload_profile_voice(character)
-                pet_status = self.launch_pet_electron()
-                self.apply_outfit(wait_for_shell=True)
+                pet_status = self.start_preferred_pet()
                 history_result = self._apply_history_choice_after_start(
                     character,
                     desired_history_uid=desired_history_uid,
@@ -1650,8 +1673,7 @@ class QtLauncherController:
         if not llm_ready:
             raise RuntimeError(llm_message)
         self.log(f"[{log_ts()}] {llm_message}：{self.cfg.llm_url}")
-        pet_status = self.launch_pet_electron()
-        self.apply_outfit(wait_for_shell=True)
+        pet_status = self.start_preferred_pet()
         history_result = self._apply_history_choice_after_start(
             character, desired_history_uid=desired_history_uid, force_new_history=force_new_history,
         )
@@ -1695,6 +1717,8 @@ class QtLauncherController:
         if not _internal:
             self.lifecycle.desired_running = False
         with self.lifecycle.lock:
+            if not _internal:
+                self.lifecycle.desired_running = False
             self._stop_profile_impl(silent=silent, stop_bridge=stop_bridge, stop_pet=stop_pet)
             if not _internal:
                 self.lifecycle.record('stopped')
@@ -1709,23 +1733,13 @@ class QtLauncherController:
         if stop_pet:
             self.stop_pet_electron(silent=silent)
 
-        if self.proc_llm:
-            try:
-                self.proc_llm.stop()
+        for attr, name in (("proc_llm", "LLM"), ("proc_tts", "TTS")):
+            proc = getattr(self, attr)
+            if proc:
+                proc.stop()
+                setattr(self, attr, None)
                 if not silent:
-                    self.log(f"[{log_ts()}] 已停止 LLM。")
-            except Exception:
-                pass
-            self.proc_llm = None
-
-        if self.proc_tts:
-            try:
-                self.proc_tts.stop()
-                if not silent:
-                    self.log(f"[{log_ts()}] 已停止 TTS。")
-            except Exception:
-                pass
-            self.proc_tts = None
+                    self.log(f"[{log_ts()}] 已停止 {name}。")
 
         # A listener is not process ownership. Only held ManagedProc instances
         # above may be stopped; never clear a newly occupied port by PID.
@@ -2159,6 +2173,14 @@ class QtLauncherController:
 
         return self._wait_for_pet_shell_ready_locked(proc, timeout_s=timeout_s)
 
+    def start_preferred_pet(self) -> dict:
+        from .config import pet_enabled
+        if self.lifecycle.closing or not pet_enabled(self.cfg.root / "kuro_launcher.settings.yaml"):
+            return {}
+        status = self.launch_pet_electron()
+        self.apply_outfit(wait_for_shell=True)
+        return status
+
     def launch_pet_electron(self) -> dict:
         with self._pet_lifecycle_lock:
             status = self._ensure_pet_shell_ready_locked()
@@ -2177,41 +2199,13 @@ class QtLauncherController:
         stopped = False
         with self._pet_lifecycle_lock:
             self._reconcile_tracked_pet_process()
-            owned_pids: set[int] = set()
             proc = self.proc_pet_electron
             if proc is not None and proc.poll() is None:
-                owned_pids.add(int(proc.pid))
-
-            try:
-                status = self._read_pet_shell_status(timeout=0.6)
-            except Exception:
-                status = None
-            if status is not None:
-                status_pid = int(status.get("pid"))
-                listener_pid = get_listening_pid_windows(self.cfg.pet_control_port)
-                if listener_pid is None or listener_pid == status_pid:
-                    owned_pids.add(status_pid)
-
-            if not owned_pids and port_is_open(
-                self.cfg.pet_control_host,
-                self.cfg.pet_control_port,
-                0.2,
-            ):
-                self.log(
-                    f"[{log_ts()}] Pet control port 有 listener，但身分未通過驗證；拒絕終止未知程序。"
-                )
-
-            for pid in sorted(owned_pids):
-                try:
-                    taskkill_tree(pid)
-                    stopped = True
-                except Exception:
-                    if proc is not None and int(proc.pid) == pid:
-                        try:
-                            proc.terminate()
-                            stopped = True
-                        except Exception:
-                            pass
+                taskkill_tree(proc.pid)
+                proc.wait(timeout=4)
+                stopped = True
+            elif port_is_open(self.cfg.pet_control_host, self.cfg.pet_control_port, 0.2):
+                self.log(f"[{log_ts()}] Pet control port 有 listener，拒絕終止未知程序。")
             self.proc_pet_electron = None
             self._pet_instance_id = ""
             if getattr(self, "_pet_output", None) is not None:
@@ -2373,6 +2367,8 @@ class QtLauncherController:
                     pass
 
     def close(self) -> None:
+        self.lifecycle.closing = True
+        self.lifecycle.desired_running = False
         try:
             self.stop_profile(silent=True)
         finally:

@@ -187,6 +187,9 @@ class QtRuntimeChatClient(QObject):
             "text": text or "請分析我附上的檔案。",
             **self._conversation_identity(),
         }
+        from .tool_review import active_verifier
+        if active_verifier():
+            payload["review_verifier"] = active_verifier()
         if images:
             payload["images"] = images
         if files:
@@ -230,6 +233,9 @@ class QtRuntimeChatClient(QObject):
                 for offset in range(0, len(pcm), 8192):
                     samples = [v[0] / 32768.0 for v in struct.iter_unpack("<h", pcm[offset:offset + 8192])]
                     app.send(json.dumps({"type": "mic-audio-data", "audio": samples, **identity}))
+                from .tool_review import active_verifier
+                if active_verifier():
+                    identity["review_verifier"] = active_verifier()
                 app.send(json.dumps({"type": "mic-audio-end", "images": images, **identity}))
                 return True
             except Exception:

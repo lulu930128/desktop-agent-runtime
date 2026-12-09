@@ -20,6 +20,8 @@ import httpx
 from mail_status_handoff import MailStatusWriteError, attempt_time, write_status
 from mail_work_handoff import MailWorkWriteError, write_work
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+from owner_outcome import outcome_tool
 
 
 mcp = FastMCP("kuro-mail")
@@ -1462,7 +1464,8 @@ def _build_daily_brief_payload(
     }
 
 
-@mcp.tool(
+@outcome_tool(mcp, mail=True,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="mail.auth_status",
     description="Check Gmail read-only OAuth setup and token status without exposing token values.",
 )
@@ -1513,7 +1516,7 @@ def mail_auth_status(check_profile: bool = False) -> str:
         return _error_response(exc, error_type="mail_auth_status_failed")
 
 
-@mcp.tool(
+@outcome_tool(mcp, mail=True,
     name="mail.auth_start",
     description=(
         "Start Gmail read-only OAuth. Returns a browser URL. After Google redirects to "
@@ -1567,7 +1570,7 @@ def mail_auth_start(force_consent: bool = True) -> str:
         return _error_response(exc, error_type="mail_auth_start_failed")
 
 
-@mcp.tool(
+@outcome_tool(mcp, mail=True,
     name="mail.auth_finish",
     description="Finish Gmail OAuth using the full redirected URL from the browser address bar.",
 )
@@ -1637,7 +1640,8 @@ def mail_auth_finish(authorization_response: str = "", code: str = "", state: st
         return _error_response(exc, error_type="mail_auth_finish_failed")
 
 
-@mcp.tool(
+@outcome_tool(mcp, mail=True,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="mail.list_unread",
     description="List recent unread Gmail messages using metadata and snippets only. Does not mark mail as read.",
 )
@@ -1664,7 +1668,8 @@ def mail_list_unread(max_results: int = 10, newer_than_days: int = 14, include_s
         return _error_response(exc, error_type="mail_list_unread_failed")
 
 
-@mcp.tool(
+@outcome_tool(mcp, mail=True,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="mail.search_recent",
     description="Search recent Gmail messages with Gmail query syntax. Returns metadata/snippets only.",
 )
@@ -1699,7 +1704,8 @@ def mail_search_recent(
         return _error_response(exc, error_type="mail_search_recent_failed")
 
 
-@mcp.tool(
+@outcome_tool(mcp, mail=True,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="mail.get_message_summary",
     description="Read one Gmail message metadata/snippet by message id. Does not fetch the full body or attachments.",
 )
@@ -1724,7 +1730,8 @@ def mail_get_message_summary(message_id: str) -> str:
         return _error_response(exc, error_type="mail_get_message_summary_failed")
 
 
-@mcp.tool(
+@outcome_tool(mcp, mail=True,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="mail.get_message_detail",
     description=(
         "Fetch one Gmail message body on demand. It lists attachment metadata "
@@ -1741,7 +1748,8 @@ def mail_get_message_detail(message_id: str, max_body_chars: int = 20_000) -> st
         return _error_response(exc, error_type="mail_get_message_detail_failed")
 
 
-@mcp.tool(
+@outcome_tool(mcp, mail=True,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="mail.daily_brief",
     description=(
         "Explicitly fetch a read-only Gmail summary using saved Mail preferences. "
@@ -1757,7 +1765,7 @@ def mail_daily_brief(include_spam_trash: bool = False) -> str:
         return _error_response(exc, error_type="mail_daily_brief_failed")
 
 
-@mcp.tool(
+@outcome_tool(mcp, mail=True,
     name="mail.refresh",
     description=(
         "Fetch a Gmail read-only summary and publish bounded handoffs for Core Today. "

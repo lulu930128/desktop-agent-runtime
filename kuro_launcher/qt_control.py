@@ -1,0 +1,262 @@
+"""Typed local commands on the existing Qt owner and its worker pool."""
+import json
+import math
+import os
+import re
+import time
+
+import win32pipe
+import win32ts
+
+from PySide6.QtCore import QTimer
+from PySide6.QtNetwork import QLocalServer
+
+from .config import pet_enabled, set_pet_enabled
+from .desktop_ipc import ACTIONS, LIMIT, PIPE, SESSION, SETTINGS, frame, record_exit
+from .utils import get_listening_pid_windows, port_is_open, http_get_json
+
+
+def live(proc):
+    return proc.pid if proc is not None and proc.poll() is None else None
+
+
+def bridge_status(cfg, owned):
+    listener = get_listening_pid_windows(cfg.bridge_port, cfg.bridge_host)
+    ownership = "owned" if owned and listener == owned else "unowned"
+    valid = False
+    if listener and (not owned or listener == owned):
+        try:
+            paths = http_get_json(cfg.bridge_url.rstrip("/") + "/openapi.json", timeout=1)["paths"]
+            valid = all("post" in paths[path] for path in ("/translate", "/translate_debug", "/render_spoken"))
+        except Exception:
+            pass
+    return dict(pid=listener, ownership=ownership if listener else "unknown", contract=valid)
+
+
+def observe(c):
+    life, cfg = c.lifecycle, c.cfg
+    result = dict(desired=dict(running=life.desired_running and not life.closing,
+                               pet=pet_enabled(SETTINGS)),
+                  phase=life.phase, restartRequired=life.revision != life.disk_revision,
+                  voice=life.voice.get("state", "unknown"), inference="unknown", playback="unknown")
+    if not life.lock.acquire(blocking=False):
+        return dict(result, state="starting" if life.phase == "starting" else "unknown",
+                    reason="lifecycle_busy")
+    try:
+        pids = owned_pids(c)
+    finally:
+        life.lock.release()
+    # Never hold the lifecycle lock over network probes. A status poll must not
+    # make an unrelated UI start coalesce with a read. Discard a racing sample.
+    checks = {}
+    checks["llm"] = bool(pids["llm"] and get_listening_pid_windows(cfg.llm_port, cfg.llm_host) == pids["llm"])
+    result["bridge"] = bridge_status(cfg, pids["bridge"])
+    checks["bridge"] = result["bridge"]["contract"]
+    if cfg.core_enabled:
+        try:
+            c.core_runtime.ready()
+            checks["core"] = True
+        except Exception:
+            checks["core"] = False
+    pet = "stopped"
+    if pids["pet"] or port_is_open(cfg.pet_control_host, cfg.pet_control_port, .2):
+        try:
+            status = c._read_pet_shell_status()
+            renderer = status.get("renderer") or {}
+            pet = ("ready" if pids["pet"] and renderer.get("available") is True
+                   and renderer.get("wsConnected") is True else "degraded")
+        except Exception:
+            pet = "unknown"
+    checks["pet"] = pet == ("ready" if result["desired"]["pet"] else "stopped")
+    if not life.lock.acquire(blocking=False):
+        return dict(result, reason="lifecycle_busy")
+    try:
+        if pids != owned_pids(c) or result["phase"] != life.phase or result["desired"]["pet"] != pet_enabled(SETTINGS):
+            return dict(result, reason="observation_changed")
+        return dict(result, pids=pids, checks=checks, pet=pet)
+    finally:
+        life.lock.release()
+
+
+def owned_pids(c):
+    pids = {name: live(proc.popen if proc else None) for name, proc in
+            (("llm", c.proc_llm), ("bridge", c.proc_bridge), ("core", c.core_runtime.proc),
+             ("tts", c.proc_tts))}
+    pids.update(pet=live(c.proc_pet_electron), mail=live(c.mail_poller_runtime.proc))
+    return pids
+
+
+def classify(snapshot, profile_connected, starting, closing):
+    if closing:
+        return "degraded", "owner_stopping"
+    if starting or snapshot["phase"] == "starting":
+        return "starting", "profile_starting"
+    if snapshot["phase"] == "failed":
+        return "failed", "profile_failed"
+    if "checks" not in snapshot:
+        return "unknown", snapshot["reason"]
+    snapshot["checks"]["profile"] = profile_connected and snapshot["phase"] == "ready"
+    missing = [k for k, ok in snapshot["checks"].items() if not ok]
+    if missing:
+        return "degraded", "unverified_" + "_".join(missing)
+    return "ready", "verified"
+
+
+class DesktopControl:
+    def __init__(self, window):
+        self.w = window
+        self.c = window.controller
+        self.worker = window.work_web_candidate.owner_port.run_worker
+        self.stopping = self.closed = False
+        self.last = None
+        self.server = QLocalServer(window)
+        self.server.setSocketOptions(QLocalServer.UserAccessOption)
+        self.server.newConnection.connect(self.accept)
+        if not self.server.listen(PIPE):
+            raise RuntimeError("desktop_control_unavailable")
+
+    def accept(self):
+        while self.server.hasPendingConnections():
+            sock = self.server.nextPendingConnection()
+            try:
+                peer = win32pipe.GetNamedPipeClientProcessId(int(sock.socketDescriptor()))
+                if win32ts.ProcessIdToSessionId(peer) != SESSION:
+                    raise ValueError
+            except Exception:
+                sock.abort()
+                sock.deleteLater()
+                continue
+            sock.setReadBufferSize(LIMIT + 1)
+            sock.disconnected.connect(sock.deleteLater)
+            timer = QTimer(sock)
+            timer.setSingleShot(True)
+            timer.timeout.connect(sock.abort)
+            timer.start(5000)
+            sock.readyRead.connect(lambda s=sock, t=timer: self.read(s, t))
+            self.read(sock, timer)
+
+    def read(self, sock, timer):
+        if not timer.isActive():
+            return
+        if sock.bytesAvailable() > LIMIT:
+            sock.abort()
+            return
+        if not sock.canReadLine():
+            return
+        timer.stop()
+        try:
+            req = json.loads(bytes(sock.readLine()))
+            if (set(req) != {"v", "action", "id", "deadline"} or req["v"] != 1
+                    or req["action"] not in ACTIONS or not re.fullmatch("[0-9a-f]{32}", req["id"])
+                    or not math.isfinite(req["deadline"]) or time.monotonic() >= req["deadline"]):
+                raise ValueError
+        except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            sock.abort()
+            return
+
+        def reply(result):
+            payload = dict(result, v=1, id=req["id"], pid=os.getpid(), session=SESSION,
+                           boot=self.c.lifecycle.boot_id, revision=self.c.lifecycle.revision,
+                           hwnd=int(self.w.winId()), visible=self.w.isVisible() and not self.w.isMinimized(),
+                           last=self.last)
+            try:
+                sock.write(frame(payload))
+                sock.flush()
+                QTimer.singleShot(5000, sock, sock.abort)
+            except RuntimeError:
+                pass  # A disconnected client cannot cancel an accepted stop.
+
+        action = req["action"]
+        if action == "status":
+            self.worker(lambda: observe(self.c), lambda value: self.report(value, reply))
+            return
+        if self.stopping or (self.c.lifecycle.closing and action != "stop"):
+            reply(dict(error="owner_stopping"))
+            return
+        self.last = dict(id=req["id"], action=action, result="accepted")
+
+        def done(result):
+            if self.last["id"] == req["id"]:
+                self.last["result"] = result.get("error", "scheduled" if result.get("scheduled") else "applied")
+            reply(result)
+
+        if action == "stop":
+            self.stop(done, sock)
+        elif action in ("show", "hide"):
+            (self.w.reveal if action == "show" else self.w.hide)()
+            done({})
+        elif action == "start":
+            self.ensure_profile()
+            done({"scheduled": True})
+        else:
+            self.worker(lambda: self.change_pet(action == "pet-start", req["deadline"]), done)
+
+    def ensure_profile(self):
+        life = self.c.lifecycle
+        self.w._remote_started = True
+        if "start-profile" in self.w._lifecycle_tasks or life.phase == "starting":
+            return
+        self.w.chat_auto_connect_paused = False
+        self.w._run_task("start-profile", self.c.ensure_profile_running)
+
+    def change_pet(self, enabled, deadline):
+        c = self.c
+        with c.lifecycle.lock:
+            if c.lifecycle.closing or time.monotonic() >= deadline:
+                return dict(error="expired_or_stopping")
+            set_pet_enabled(SETTINGS, enabled)
+            if enabled:
+                if not live(c.proc_pet_electron):
+                    c.start_preferred_pet()
+            else:
+                c.stop_pet_electron()
+        return {}
+
+    def report(self, value, reply):
+        if "phase" not in value:
+            reply(dict(error="observation_failed"))
+            return
+        chat = self.w.chat_client
+        character = self.c.selected_character()
+        project = self.c.selected_project()
+        value["chat"] = dict(connected=bool(chat.connected), handshake=bool(chat.history_ready),
+                             characterMatch=bool(character and chat.conf_uid == character.conf_uid),
+                             projectMatch=bool(project and chat.active_project_id == project.project_id))
+        connected = all(value["chat"].values())
+        state, reason = classify(value, connected, "start-profile" in self.w._lifecycle_tasks,
+                                 self.c.lifecycle.closing)
+        reply(dict(value, state=state, reason=reason))
+
+    def stop(self, done, sock=None):
+        if self.stopping:
+            done(dict(error="stop_pending"))
+            return
+        self.stopping = self.c.lifecycle.closing = True
+        self.c.lifecycle.desired_running = False
+
+        def close():
+            with self.c.lifecycle.lock:
+                tracked = record_exit(self.c, (self.last or {}).get("id"))
+                self.c.close()
+            return dict(cleaned=True, tracked=tracked)
+
+        def finish(result):
+            if not result.get("cleaned"):
+                self.stopping = False
+                self.c.log("Desktop cleanup failed. Retained owned handles for retry.")
+                done(dict(error="cleanup_failed"))
+                return
+            self.closed = True
+            done(result)
+            # Let the caller consume the cleanup receipt before destroying the pipe.
+            # A lost caller must not strand a cleaned owner.
+            try:
+                if sock is not None and sock.isOpen():
+                    sock.disconnected.connect(self.w.quit_application)
+                    QTimer.singleShot(5000, self.w, self.w.quit_application)
+                    return
+            except RuntimeError:
+                pass
+            self.w.quit_application()
+
+        self.worker(close, finish)

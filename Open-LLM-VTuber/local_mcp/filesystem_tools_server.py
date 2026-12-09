@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Iterable
 
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -344,6 +345,7 @@ def search_files(
 
 
 @mcp.tool(
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="search_past_conversations",
     description=(
         "Search raw snippets from previous chat histories for the same character. "

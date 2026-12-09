@@ -13,6 +13,8 @@ from zoneinfo import ZoneInfo
 
 from bs4 import BeautifulSoup
 from mcp.server.fastmcp import FastMCP
+from mcp.types import ToolAnnotations
+from owner_outcome import Failure, outcome_tool
 
 from web_fetch import BRAVE_ENDPOINT, FetchBlocked, bounded_research, budget, fetch_text, safe_error, validate_url
 from web_evidence import canonical_url, evidence_appendix, extract_snapshot, utc_now
@@ -787,7 +789,8 @@ async def _fetch_snapshot(url: str, max_chars: int = 1400) -> dict[str, Any]:
         return {"url": url, "domain": _domain(url), "error": safe_error(exc), "fetched_at": None}
 
 
-@mcp.tool(
+@outcome_tool(mcp,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="search_web",
     description="Quick public web search. Good for a fast first pass when you only need titles, snippets, and URLs.",
 )
@@ -795,16 +798,18 @@ async def _fetch_snapshot(url: str, max_chars: int = 1400) -> dict[str, Any]:
 async def search_web(query: str, max_results: int = 5) -> str:
     query = _normalize_whitespace(query)
     if not query:
-        return "Search error: query is empty."
+        return Failure("Search error: query is empty.", "invalid_arguments")
 
     max_results = max(1, min(int(max_results or 5), 10))
     try:
         results = await _search_once(query, max_results)
     except Exception as exc:
-        return f"Search error: {safe_error(exc)}"
+        return Failure(f"Search error: {safe_error(exc)}", "web_source_failed")
 
     if not results:
-        return "Search returned no usable results; partial/provider unavailable." + evidence_appendix([], provider_status=getattr(results, "statuses", []))
+        if any(row.get("status") in ("ok", "zero_results") for row in getattr(results, "statuses", [])):
+            return "Search completed: zero results." + evidence_appendix([], provider_status=getattr(results, "statuses", []))
+        return Failure("Search returned no usable results; partial/provider unavailable." + evidence_appendix([], provider_status=getattr(results, "statuses", [])), "provider_unavailable")
 
     lines = [f"Search results for: {query}"]
     for idx, item in enumerate(results, start=1):
@@ -832,11 +837,11 @@ async def _advanced_search_web_impl(
 ) -> str:
     question = _normalize_whitespace(question)
     if not question:
-        return "Advanced search error: question is empty."
+        return Failure("Advanced search error: question is empty.", "invalid_arguments")
     try:
         SearchQuery(question, 1)
     except FetchBlocked as exc:
-        return f"Advanced search error: {safe_error(exc)}"
+        return Failure(f"Advanced search error: {safe_error(exc)}", "web_source_failed")
 
     depth = _normalize_depth(depth)
     profile = SEARCH_DEPTH_PROFILES[depth]
@@ -866,7 +871,7 @@ async def _advanced_search_web_impl(
         recency_days=recency_days,
     )
     if not queries:
-        return "Advanced search error: failed to build query plan."
+        return Failure("Advanced search error: failed to build query plan.", "web_source_failed")
 
     results_per_query = _clamp_int(
         profile["results_per_query"],
@@ -900,7 +905,9 @@ async def _advanced_search_web_impl(
     )[:max_results]
     if not merged:
         error_text = f" Search errors: {' | '.join(errors)}" if errors else ""
-        return f"Advanced search returned no usable results; partial/provider unavailable.{error_text}" + evidence_appendix([], recency_days=recency_days, provider_status=provider_status)
+        if any(row.get("status") in ("ok", "zero_results") for row in provider_status):
+            return "Search completed: zero results." + evidence_appendix([], provider_status=provider_status)
+        return Failure(f"Advanced search returned no usable results; partial/provider unavailable.{error_text}" + evidence_appendix([], recency_days=recency_days, provider_status=provider_status), "provider_unavailable")
 
     evidence_chars = int(profile["evidence_chars"])
     top_pages = [item for item in merged if item.get("url")][:fetch_top_pages]
@@ -1055,7 +1062,8 @@ def _format_advanced_search_output(
     return "\n".join(lines).strip()
 
 
-@mcp.tool(
+@outcome_tool(mcp,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="advanced_search_web",
     description=(
         "Advanced public web research. Builds a query plan, searches multiple variants, "
@@ -1088,7 +1096,8 @@ async def advanced_search_web(
     )
 
 
-@mcp.tool(
+@outcome_tool(mcp,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="smart_search_web",
     description=(
         "Smarter multi-step web search for time-sensitive or practical questions. "
@@ -1112,7 +1121,8 @@ async def smart_search_web(
     )
 
 
-@mcp.tool(
+@outcome_tool(mcp,
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="fetch_content",
     description="Fetch a public web page and return cleaned main text content for reading or verification.",
 )
@@ -1120,19 +1130,19 @@ async def smart_search_web(
 async def fetch_content(url: str, max_chars: int = 4000) -> str:
     url = (url or "").strip()
     if not url:
-        return "Fetch error: url is empty."
+        return Failure("Fetch error: url is empty.", "invalid_arguments")
     blocked = _url_block_reason(url)
     if blocked:
         # Do not echo rejected URL userinfo or feed malformed authorities to the
         # evidence formatter. DNS/peer validation still happens at connect time.
-        return f"Fetch error: {blocked}"
+        return Failure(f"Fetch error: {blocked}", blocked)
 
     max_chars = max(500, min(int(max_chars or 4000), 12000))
     snapshot = await _fetch_snapshot(url, max_chars=max_chars)
     appendix = evidence_appendix([{"url": url, "title": snapshot.get("title", ""),
                                   "providers": ["direct_http"], "fetched": snapshot}])
     if snapshot.get("error"):
-        return f"Fetch error: {snapshot['error']}" + appendix
+        return Failure(f"Fetch error: {snapshot['error']}" + appendix, snapshot["error"])
     if not snapshot.get("content"):
         return f"Fetched: {url}\nNo readable text content found." + appendix
 
@@ -1148,6 +1158,7 @@ async def fetch_content(url: str, max_chars: int = 4000) -> str:
 
 
 @mcp.tool(
+    annotations=ToolAnnotations(readOnlyHint=True),
     name="get_current_time",
     description="Get the current local time in a requested IANA timezone.",
 )

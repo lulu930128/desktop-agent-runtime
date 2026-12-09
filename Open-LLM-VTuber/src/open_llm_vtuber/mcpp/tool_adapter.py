@@ -124,7 +124,10 @@ class ToolAdapter:
                         caps = capability if isinstance(capability, dict) else {}
                         self.workspace_scope = {"status": result.status, "mode": data.get("mode"),
                             "write_enabled": caps.get("enabled"), "reason": caps.get("reason") or result.reason_code,
-                            "contract": data.get("toolContractVersion")}
+                            "contract": data.get("toolContractVersion"),
+                            "default_root_access": caps.get("defaultRootAccess"),
+                            "rule_count": len(caps.get("rules") or []),
+                            "policy_digest": caps.get("policyDigest")}
                 except (ValueError, RuntimeError, ConnectionError) as e:
                     logger.error("MC: Failed to get info for server '; payload details omitted.")
                     if (

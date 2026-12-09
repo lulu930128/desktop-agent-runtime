@@ -43,9 +43,43 @@ def schema_validator(schema):
     raise SchemaError("schema_dialect_unsupported")
 
 
+def _map_subschemas(node, visit):
+    # Literal examples, enum members and defaults may themselves look like schemas.
+    result = dict(node)
+    for key, value in node.items():
+        if key in {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"} and isinstance(value, dict):
+            result[key] = {name: visit(child) for name, child in value.items()}
+        elif key in {"allOf", "anyOf", "oneOf", "prefixItems"} and isinstance(value, list):
+            result[key] = [visit(child) for child in value]
+        elif key in {"items", "additionalItems", "contains", "additionalProperties", "unevaluatedProperties",
+                     "unevaluatedItems", "propertyNames", "not", "if", "then", "else", "contentSchema"}:
+            result[key] = visit(value)
+        else:
+            result[key] = deepcopy(value)
+    return result
+
+
+def normalize_schema_types(node):
+    """Deduplicate union members on a validation copy, preserving wire identities."""
+    if isinstance(node, list):
+        return [normalize_schema_types(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    result = _map_subschemas(node, normalize_schema_types)
+    types = node.get("type")
+    if isinstance(types, list) and all(isinstance(t, str) for t in types):
+        unique = list(dict.fromkeys(types))
+        if len(unique) < len(types):
+            result["type"] = unique[0] if len(unique) == 1 else unique
+    return result
+
+
 def resolved_schema(schema: dict, *, require_object=True) -> dict:
     try:
-        if not isinstance(schema, dict) or (require_object and schema.get("type") != "object") or len(serialized(schema)) > MAX_SCHEMA_BYTES:
+        if not isinstance(schema, dict) or len(serialized(schema)) > MAX_SCHEMA_BYTES:
+            raise SchemaError("schema_invalid")
+        schema = normalize_schema_types(schema)
+        if require_object and schema.get("type") != "object":
             raise SchemaError("schema_invalid")
         validator_class = schema_validator(schema)
         validator_class.check_schema(schema)
@@ -80,17 +114,7 @@ def resolved_schema(schema: dict, *, require_object=True) -> dict:
                     return value
                 siblings = {k: v for k, v in node.items() if k != "$ref"}
                 return {"allOf": [value, walk(siblings, depth+1, refs)]} if siblings else value
-            result = {}
-            for key, value in node.items():
-                if key in {"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"}:
-                    result[key] = {name: walk(child, depth+1, refs) for name, child in value.items()}
-                elif key in {"allOf", "anyOf", "oneOf", "prefixItems"}:
-                    result[key] = [walk(child, depth+1, refs) for child in value]
-                elif key in {"items", "contains", "additionalProperties", "unevaluatedProperties", "unevaluatedItems", "propertyNames", "not", "if", "then", "else", "contentSchema"}:
-                    result[key] = walk(value, depth+1, refs)
-                else:
-                    # enum/default/examples are data, even when they contain $ref.
-                    result[key] = deepcopy(value)
+            result = _map_subschemas(node, lambda child: walk(child, depth+1, refs))
             if len(serialized(result)) > MAX_SCHEMA_BYTES:
                 raise SchemaError("schema_too_large")
             return result

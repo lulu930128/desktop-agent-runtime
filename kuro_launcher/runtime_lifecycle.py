@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import threading
 import time
@@ -19,7 +20,11 @@ def source_revision(root: Path) -> str:
         paths.append(config)
     for path in sorted(paths):
         digest.update(path.relative_to(root).as_posix().encode())
-        digest.update(path.read_bytes())
+        data = path.read_bytes()
+        if path == config:
+            # This live preference is read on every launch, including recovery.
+            data = re.sub(rb"(?m)^(?:pet_enabled:[^\n]*\n?)", b"", data.removeprefix(b"\xef\xbb\xbf"))
+        digest.update(data)
     return digest.hexdigest()[:16]
 
 
@@ -30,6 +35,7 @@ class RuntimeLifecycle:
         self.boot_id = uuid.uuid4().hex
         self.revision = source_revision(root)
         self.disk_revision = self.revision
+        self.closing = False
         self.desired_running = False
         self.phase = 'stopped'
         self.reason = ''
@@ -51,6 +57,8 @@ class RuntimeLifecycle:
         if not self.lock.acquire(blocking=False):
             return {'ok': True, 'pending': True, 'mode': 'already-starting'}
         try:
+            if self.closing:
+                raise RuntimeError("owner_stopping")
             if automatic and (not self.desired_running or self.attempts >= 2 or time.monotonic() < self.retry_at):
                 return {'ok': False, 'skipped': True}
             if not automatic:
@@ -65,6 +73,9 @@ class RuntimeLifecycle:
                 self.retry_at = time.monotonic() + (15 if self.attempts == 0 else 60)
                 self.record('failed', str(exc)[:800])
                 raise
+            if self.closing or not self.desired_running:
+                self.desired_running = False
+                return {'ok': False, 'skipped': True}
             self.record('ready')
             # Do not reset the automatic restart budget on short-lived success.
             return result

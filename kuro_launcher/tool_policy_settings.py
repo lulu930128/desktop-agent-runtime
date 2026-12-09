@@ -117,7 +117,8 @@ class ToolPolicySettings:
         return {'contract': CONTRACT, 'default_mode': policy.default_mode, 'tools': records,
                 'services': services, 'inventory_error': inventory.get('error', ''),
                 'catalog': {'toolNames': [r['name'] for r in records], 'groups': dict(GROUPS)},
-                'confirmation_available': False, 'settings_confirmation_required': True,
+                'confirmation_available': bool(inventory.get('confirmation_available')),
+                'settings_confirmation_required': True,
                 'runtime_adoption': ('MATCHED' if inventory.get('policy_digest') == policy.digest else 'UNVERIFIED'),
                 'restart_required': inventory.get('policy_digest') != policy.digest, 'digest': policy.digest}
 

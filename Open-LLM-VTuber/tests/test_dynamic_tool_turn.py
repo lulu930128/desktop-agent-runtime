@@ -95,7 +95,7 @@ class DynamicToolTurnTests(unittest.IsolatedAsyncioTestCase):
         client = AsyncMock()
         executor = ToolExecutor(client, ToolManager(openai, claude, mapping))
         for reason, expected in [("timeout", "timeout"), ("transport_offline", "transport_offline"),
-                                 ("source_auth_denied", "policy_denied")]:
+                                 ("source_auth_denied", "owner_denied")]:
             with self.subTest(reason=reason):
                 client.call_tool.return_value = ToolResult(status="unknown" if reason == "timeout" else "failed",
                     reason_code=reason, is_error=True, result_received=False)

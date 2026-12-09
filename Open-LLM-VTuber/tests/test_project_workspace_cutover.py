@@ -34,9 +34,8 @@ class WorkspaceCutoverTests(unittest.TestCase):
         self.assertEqual(workspace['command'], 'node')
         self.assertEqual(workspace['args'], [r'C:\GPT_MCPtool\project_reading\dist\src\index.js'])
         self.assertNotIn("allowed_tools", workspace)
-        self.assertNotIn("WORKSPACE_MCP_MAX_READ_LINES", workspace["env"])
-        self.assertEqual(workspace['env']['WORKSPACE_MCP_ROOTS'], r'projects=C:\project;mcp_tools=C:\GPT_MCPtool;work=C:\work')
-        self.assertTrue(Path(workspace['env']['WORKSPACE_MCP_WRITE_POLICY']).is_file())
+        self.assertFalse(workspace.get("env"))
+        self.assertTrue(Path(workspace["workspace_owner_settings"]).is_file())
         role = yaml.safe_load((RUNTIME / 'characters/kuro.yaml').read_text(encoding='utf-8'))
         agent = role['character_config']['agent_config']['agent_settings']['basic_memory_agent']
         self.assertTrue(set(servers).issubset(agent['mcp_enabled_servers']))

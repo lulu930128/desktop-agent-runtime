@@ -24,6 +24,14 @@ from .tool_policy_manager import ToolPolicy, ToolPolicyDecision
 from .tool_catalog_manager import normalize_thinking_power
 
 
+def _workspace_operation_id(value):
+    return value.lower() if isinstance(value, str) else None
+
+
+def _workspace_path(value):
+    return value.replace("\\", "/") if isinstance(value, str) else None
+
+
 class ToolExecutor:
     def __init__(
         self,
@@ -34,6 +42,11 @@ class ToolExecutor:
         self._mcp_client = mcp_client
         self._tool_manager = tool_manager
         self._tool_policy = ToolPolicy.load_default()
+        self._disk_digest = self._tool_policy.digest
+        self.reviews = None
+        self._uncertain_writes = {}
+        self._completed_writes = {}
+        self._redacted_windows = {}
         self._turn_lock = asyncio.Lock()
         self._thinking_power = normalize_thinking_power(thinking_power)
 
@@ -43,8 +56,45 @@ class ToolExecutor:
         async with self._turn_lock, self._mcp_client:
             yield
 
+    def _sync_policy(self):
+        current = ToolPolicy.load_default()
+        if current.digest != self._disk_digest:
+            self._tool_policy = current
+            self._disk_digest = current.digest
+
     def inventory(self):
-        return self._tool_manager.inventory(self._tool_policy)
+        self._sync_policy()
+        return dict(self._tool_manager.inventory(self._tool_policy), confirmation_available=self.reviews is not None)
+
+    def _read_write_receipt(self, args, result, selection):
+        """Only a durable Workspace replay for the original operation settles it."""
+        data = result.structured_content
+        oid = _workspace_operation_id(args.get("operation_id"))
+        if (not oid or not result.result_received or result.status == "unknown"
+                or not isinstance(data, dict) or _workspace_operation_id(data.get("operation_id")) != oid
+                or data.get("replayed") is not True or data.get("auditComplete") is False):
+            return
+        matches = [(key, target) for key, (original, target) in self._uncertain_writes.items()
+                   if key[0].startswith("project-workspace::") and original == oid]
+        if len(matches) != 1:
+            return
+        key, target = matches[0]
+        if (data.get("ok") is True and not result.is_error and type(data.get("changed")) is bool
+                and (data.get("root"), _workspace_path(data.get("path"))) == target and all(target)
+                and data.get("applied") is not False):
+            # Keep only the public receipt fields. A new UUID in the recovery
+            # turn must not repeat the operation. Later distinct requests still
+            # go through the normal policy and confirmation path.
+            receipt = json.dumps(project({k: data[k] for k in (
+                "operation_id", "ok", "changed", "replayed", "sha256", "new_sha256"
+            ) if k in data}))
+            self._completed_writes[key, oid] = receipt
+            if selection:
+                selection.recovered[key] = receipt
+        elif not (data.get("ok") is False and data.get("applied") is False
+                  and data.get("retrySafe", True) is True):
+            return
+        del self._uncertain_writes[key]
 
     def parse_tool_call(self, call: Union[Dict[str, Any], ToolCallObject]) -> tuple:
         """Parse tool call from different formats.
@@ -182,7 +232,10 @@ class ToolExecutor:
         """Execute tools and yield status updates."""
         tool_results_for_llm = []
         market_evidence = False
-        advertised = set(selection.names) if selection else set()
+        # Freeze exactly the descriptors sent for this model request. Discovery
+        # in the same batch cannot authorize a new or changed schema.
+        snapshot = selection.advertised if selection else None
+        advertised = set(snapshot if snapshot is not None else selection.names) if selection else set()
 
         logger.info(f"Executing {len(tool_calls)} tool(s) for {caller_mode} caller.")
         for call in tool_calls:
@@ -206,6 +259,7 @@ class ToolExecutor:
                     or f"parse_error_{datetime.datetime.now(datetime.timezone.utc).isoformat()}",
                     "tool_name": tool_name or "Unknown Tool",
                     "status": "error",
+                    "stage": "validation", "may_have_executed": False, "result_received": False,
                     "outcome": "schema_invalid",
                     "reason_code": "invalid_arguments",
                     "content": result_content,
@@ -227,16 +281,31 @@ class ToolExecutor:
                     tool_results_for_llm.append(formatted_result)
                 continue  # Skip execution logic for this call
 
+            self._sync_policy()
             if selection and tool_name in (DISCOVERY, "kuro::" + DISCOVERY):
                 try:
                     discovery = await selection.discover(tool_input, self._tool_policy)
-                    is_error = discovery["status"] != "discovered"
+                    is_error = discovery["status"] not in ("discovered", "partial")
+                    if tool_input.get("refresh") and isinstance(self._mcp_client, MCPClient):
+                        for server in selection.refreshed:
+                            self._mcp_client.invalidate(server)
                 except SchemaError as exc:
                     discovery = {"status": "schema_invalid", "diagnostics": exc.diagnostics}
                     is_error = True
+                reason = discovery["status"]
+                if is_error:
+                    services = discovery.get("services", {})
+                    requested_services = {n.partition("::")[0] for n in discovery.get("unavailable", [])}
+                    if isinstance(tool_input, dict) and tool_input.get("service"):
+                        requested_services = {tool_input["service"]}
+                    if len(requested_services) == 1:
+                        service = services.get(next(iter(requested_services)), {})
+                        reason = service.get("reason") or reason
+                    discovery["reason_code"] = reason
                 summary = json.dumps(discovery, ensure_ascii=False)
                 yield {"type": "tool_call_status", "tool_id": tool_id, "tool_name": DISCOVERY,
-                       "status": "error" if is_error else "completed", "reason_code": discovery["status"],
+                       "status": "error" if is_error else "completed", "reason_code": reason,
+                       "stage": "discovery", "may_have_executed": False, "result_received": False,
                        "call_summary": argument_summary(tool_input),
                            "content": safe_text(summary, limit=2048) if is_error else str(discovery.get("loaded", []))}
                 tool_results_for_llm.append(self.format_tool_result(caller_mode, tool_id, summary, is_error))
@@ -251,17 +320,85 @@ class ToolExecutor:
 
             tool_input = self._apply_thinking_power(tool_name, tool_input)
 
+            info = self._tool_manager.get_tool(tool_name)
+            if selection and info:
+                tool_input = selection.scope.prepare(tool_name, tool_input, info.input_schema)
             policy_decision = self.check_call(tool_name, tool_input, tool_id=tool_id)
-            if selection and tool_name not in advertised:
-                policy_decision = ToolPolicyDecision(False, "blocked", "Load the tool with kuro_discover first.", "tool_not_loaded")
+            stage = "validation" if policy_decision.reason_code in ("invalid_arguments", "schema_changed") else "policy"
+            if not info:
+                stage = "discovery"
+                service = tool_name.partition("::")[0]
+                adapter = self._tool_manager.adapter
+                result = adapter.discovery_results.get(service) if adapter else None
+                if result and not result.complete:
+                    policy_decision = ToolPolicyDecision(False, "blocked", "Service discovery failed.", result.reason)
+            if selection and not selection.scope.allows(tool_name, tool_input):
+                stage = "selection"
+                policy_decision = ToolPolicyDecision(False, "blocked", "Outside the requested sources for this turn.", "turn_source_restricted")
+            if selection and (policy_decision.allowed or policy_decision.reason_code == "confirmation_required") and tool_name not in advertised:
+                stage = "selection"
+                policy_decision = ToolPolicyDecision(False, "blocked", "Load with kuro_discover, then call in the next model request using the returned schema.", "tool_not_loaded")
+            if (snapshot and tool_name in snapshot and info and
+                    (snapshot[tool_name].input_schema != info.input_schema or
+                     snapshot[tool_name].output_schema != info.output_schema or
+                     snapshot[tool_name].read_only != info.read_only)):
+                stage = "validation"
+                policy_decision = ToolPolicyDecision(False, "blocked", "Schema changed. Reload the tool before calling.", "schema_changed")
             # A new request UUID does not make a repeated unknown write safe.
             operation_args = {k: v for k, v in tool_input.items()
                               if k not in {"operationId", "operation_id", "requestId", "request_id",
                                            "idempotencyKey", "idempotency_key"}} if isinstance(tool_input, dict) else tool_input
+            if (tool_name.startswith("project-workspace::") and isinstance(operation_args, dict)
+                    and isinstance(operation_args.get("path"), str)):
+                operation_args["path"] = _workspace_path(operation_args["path"])
             operation = (tool_name, hashlib.sha256(json.dumps(operation_args, sort_keys=True,
                          ensure_ascii=True).encode()).hexdigest())
-            if selection and operation in selection.uncertain:
-                policy_decision = ToolPolicyDecision(False, "blocked", "Outcome unknown. Read the owner's receipt with the original identity.", "result_unknown")
+            approval = None
+            review_id = None
+            args = tool_input if isinstance(tool_input, dict) else {}
+            oid = args.get("operation_id") or args.get("operationId")
+            oid = oid if isinstance(oid, str) else None
+            if tool_name.startswith("project-workspace::"):
+                oid = _workspace_operation_id(oid)
+            if policy_decision.allowed or policy_decision.reason_code == "confirmation_required":
+                prior = self._completed_writes.get((operation, oid))
+                if selection:
+                    prior = prior or selection.recovered.get(operation)
+                if prior:
+                    yield dict(type="tool_call_status", tool_id=tool_id, tool_name=tool_name,
+                               status="completed", stage="readback", outcome="receipt_replayed",
+                               reason_code="receipt_replayed", result_received=True,
+                               may_have_executed=False, content=prior)
+                    tool_results_for_llm.append(self.format_tool_result(caller_mode, tool_id, prior, False))
+                    continue
+                if operation in self._uncertain_writes:
+                    original, _ = self._uncertain_writes[operation]
+                    stage = "readback"
+                    policy_decision = ToolPolicyDecision(False, "blocked",
+                        "Outcome unknown. Read the owner's receipt. Do not resend. Original operation_id="
+                        + safe_text(original or "unavailable"), "result_unknown")
+            reviews = self.reviews
+            if policy_decision.reason_code == "confirmation_required" and reviews and selection and info:
+                checked = self.check_call(tool_name, tool_input, reviewed=True)
+                if not checked.allowed:
+                    policy_decision = checked
+                else:
+                    digest = self._tool_policy.digest
+                    schema = schema_digest(info.input_schema)
+                    identity = reviews.identity()
+                    review_id, decision = await reviews.request(
+                        tool_name, tool_input, project(tool_input, secrets=secret_values(tool_input)),
+                        digest, schema, tool_id)
+                    stage = "confirmation"
+                    if decision == "approved":
+                        approval = (reviews, identity, digest, schema, tool_name,
+                                    hashlib.sha256(json.dumps(tool_input, sort_keys=True).encode()).digest())
+                        policy_decision = checked
+                    else:
+                        policy_decision = ToolPolicyDecision(False, "blocked", "Operation not approved.", decision)
+            if policy_decision.reason_code == "confirmation_required":
+                stage = "confirmation"
+                policy_decision = ToolPolicyDecision(False, "blocked", "Reconnect through the original Qt Launcher or start a paired session.", "confirmation_unavailable")
             if not policy_decision.allowed:
                 logger.warning("Tool call blocked by runtime policy: {}", policy_decision.reason_code)
                 status_update = {
@@ -269,7 +406,8 @@ class ToolExecutor:
                     "tool_id": tool_id,
                     "tool_name": tool_name if self._tool_manager.get_tool(tool_name) else "Unavailable tool",
                     "status": policy_decision.status,
-                    "outcome": ("schema_invalid" if policy_decision.reason_code in ("invalid_arguments", "schema_changed")
+                    "stage": stage, "may_have_executed": False, "result_received": False,
+                    "outcome": (policy_decision.reason_code if stage in ("selection", "discovery", "confirmation") else "schema_invalid" if policy_decision.reason_code in ("invalid_arguments", "schema_changed")
                                 else "result_unknown" if policy_decision.reason_code == "result_unknown" else "policy_denied"),
                     "reason_code": policy_decision.reason_code,
                     "content": policy_decision.reason,
@@ -277,6 +415,8 @@ class ToolExecutor:
                         datetime.timezone.utc
                     ).isoformat(),
                 }
+                if review_id:
+                    reviews.receipts[review_id] = {"status":"blocked","reason_code":policy_decision.reason_code}
                 yield status_update
 
                 formatted_result = self.format_tool_result(
@@ -306,8 +446,10 @@ class ToolExecutor:
                     text_content,
                     metadata,
                     content_items,
-                ) = await self.run_single_tool(tool_name, tool_id, tool_input)
+                ) = await self.run_single_tool(tool_name, tool_id, tool_input, **({"approval":approval} if approval else {}))
             except asyncio.CancelledError:
+                if info and not info.read_only:
+                    self._uncertain_writes[operation] = oid, (args.get("root"), _workspace_path(args.get("path")))
                 yield {"type": "tool_call_status", "tool_id": tool_id, "tool_name": tool_name,
                        "status": "error", "execution_status": "cancelled", "reason_code": "cancelled",
                        "content": "Tool call cancelled; execution outcome may be unknown.",
@@ -315,12 +457,17 @@ class ToolExecutor:
                 raise
 
             # Determine content for status update and LLM result format
-            if metadata.get("uncertain") and selection:
-                # Only the owner's explicit read-only annotation can rule out a write.
-                info = self._tool_manager.get_tool(tool_name)
-                if info and not info.read_only:
-                    selection.uncertain.add(operation)
-            market_evidence |= tool_name.startswith("omi-search::") and not is_error
+            if metadata.get("uncertain") and info and not info.read_only:
+                self._uncertain_writes[operation] = oid, (args.get("root"), _workspace_path(args.get("path")))
+            if "write_receipt" in metadata:
+                self._read_write_receipt(args, metadata["write_receipt"], selection)
+            if selection and selection.evidence and not is_error:
+                receipt = metadata.get("market_receipt")
+                if receipt is not None:
+                    selection.evidence.observe(tool_name, tool_input, receipt)
+                else:
+                    selection.evidence.partial(tool_name, text_content)
+                market_evidence = not selection.evidence.pending
             status_content = safe_text(text_content, limit=2048)
             llm_formatted_content = text_content  # Default to text content for LLM
 
@@ -333,6 +480,10 @@ class ToolExecutor:
                 "tool_id": tool_id,
                 "tool_name": tool_name,
                 "status": "error" if is_error else "completed",
+                "owner_code": metadata.get("owner_code", ""),
+                "stage": metadata.get("stage", "execution"),
+                "may_have_executed": metadata.get("may_have_executed"),
+                "result_received": metadata.get("result_received"),
                 "execution_status": metadata.get("execution_status", "failed" if is_error else "succeeded"),
                 "reason_code": metadata.get("reason_code", ""),
                 "call_summary": argument_summary(tool_input),
@@ -347,7 +498,9 @@ class ToolExecutor:
                 outcome = "result_unknown"
             elif not is_error:
                 outcome = "actual_success"
-            elif reason in ("source_auth_denied", "http_tool_denied"):
+            elif reason == "source_auth_denied":
+                outcome = "owner_denied"
+            elif reason == "http_tool_denied":
                 outcome = "policy_denied"
             elif reason in ("schema_changed", "invalid_arguments", "output_schema_invalid"):
                 outcome = "schema_invalid"
@@ -356,7 +509,7 @@ class ToolExecutor:
             else:
                 outcome = reason or "tool_error"
             status_update["outcome"] = outcome
-            if is_error:
+            if is_error and reason != "text_view_redacted":
                 prefix = f"{outcome} ({reason or 'no_receipt'}). "
                 if isinstance(llm_formatted_content, list):
                     llm_formatted_content = [{"type": "text", "text": prefix}, *llm_formatted_content]
@@ -379,6 +532,10 @@ class ToolExecutor:
                     logger.info('Found live view data for stagehand_navigate; payload details omitted.')
                     status_update["browser_view"] = live_view_data
 
+            if review_id:
+                status_update["review_id"] = review_id
+                reviews.receipts[review_id] = {k:status_update.get(k) for k in
+                    ("status","outcome","reason_code","owner_code","result_received","may_have_executed")}
             yield status_update
 
             # Format result for LLM and add to list
@@ -406,7 +563,8 @@ class ToolExecutor:
         }
         logger.warning("Tool argument schema validation failed: {}", json.dumps(payload, ensure_ascii=True, separators=(",", ":")))
 
-    def check_call(self, tool_name: str, tool_input: Any, *, tool_id: str = "") -> ToolPolicyDecision:
+    def check_call(self, tool_name: str, tool_input: Any, *, tool_id: str = "", reviewed=False) -> ToolPolicyDecision:
+        self._sync_policy()
         info = self._tool_manager.get_tool(tool_name)
         if not info:
             return ToolPolicyDecision(False, "blocked", "Tool is unavailable in this tool snapshot.", "tool_unavailable")
@@ -418,7 +576,7 @@ class ToolExecutor:
             if info.schema_digest and schema_digest(info.input_schema) != info.schema_digest:
                 raise SchemaError("schema_changed")
             tool_input = policy.prepare_arguments(identity, tool_input, info.input_schema)
-            decision = policy.check(identity, tool_input)
+            decision = policy.check(identity, tool_input, reviewed=reviewed)
             if not decision.allowed:
                 return ToolPolicyDecision(False, decision.status,
                                           decision.reason + policy.argument_hint(identity), decision.reason_code)
@@ -432,7 +590,7 @@ class ToolExecutor:
         return decision
 
     async def run_single_tool(
-        self, tool_name: str, tool_id: str, tool_input: Any
+        self, tool_name: str, tool_id: str, tool_input: Any, *, approval=None
     ) -> tuple[bool, str, Dict[str, Any], List[Dict[str, Any]]]:
         """Run a single tool using MCPClient.
 
@@ -452,10 +610,25 @@ class ToolExecutor:
 
         if tool_info:
             identity = tool_info.canonical_id or canonical_id(tool_info.related_server, tool_info.wire_name or legacy_name(tool_name))
-            decision = self.check_call(tool_name, tool_input, tool_id=tool_id)
-            if decision is None or not decision.allowed:
-                text = decision.reason if decision else "Policy unavailable."
-                return True, text, {}, [{"type": "text", "text": text}]
+            def dispatch_guard():
+                self._sync_policy()
+                if approval:
+                    current = (self.reviews, self.reviews.identity() if self.reviews else None,
+                               self._tool_policy.digest, schema_digest(tool_info.input_schema), tool_name,
+                               hashlib.sha256(json.dumps(tool_input, sort_keys=True).encode()).digest())
+                    if approval != current:
+                        return "confirmation_context_changed"
+                check = self.check_call(tool_name, tool_input, tool_id=tool_id, reviewed=bool(approval))
+                return "" if check.allowed else check.reason_code
+
+            decision = self.check_call(tool_name, tool_input, tool_id=tool_id, reviewed=bool(approval))
+            if not decision.allowed:
+                return True, decision.reason, {"reason_code":decision.reason_code, "stage":"validation",
+                                                "may_have_executed":False,"result_received":False}, []
+            denied = dispatch_guard()
+            if denied:
+                return True, denied, {"reason_code":denied, "stage":"policy",
+                                      "result_received":False, "may_have_executed":False}, []
             tool_input = self._tool_policy.prepare_arguments(identity, tool_input, tool_info.input_schema)
 
         if not tool_info:
@@ -470,15 +643,28 @@ class ToolExecutor:
             is_error = True
         else:
             try:
+                text_window = (identity == "project-workspace::read_file" and tool_input.get("format") == "text"
+                               and tool_input.get("delivery") == "inline" and tool_input.get("snapshotId")
+                               and "offset" in tool_input and "length" in tool_input and "maxLines" not in tool_input)
+                wire_args = dict(tool_input, format="binary") if text_window else tool_input
+                if text_window:
+                    checked = self.check_call(identity, wire_args, tool_id=tool_id, reviewed=bool(approval))
+                    if not checked.allowed:
+                        return True, checked.reason, {"reason_code":checked.reason_code, "may_have_executed":False,
+                                                     "result_received":False, "stage":"validation"}, []
                 result_dict = await self._mcp_client.call_tool(
                     server_name=tool_info.related_server,
                     tool_name=tool_info.wire_name or legacy_name(tool_name),
-                    tool_args=tool_input,
+                    tool_args=wire_args,
                     expected_schema_digest=schema_digest(tool_info.input_schema),
                     expected_output_digest=schema_digest(tool_info.output_schema),
+                    **({"dispatch_guard":dispatch_guard, "expected_read_only":tool_info.read_only} if isinstance(self._mcp_client, MCPClient) else {}),
                 )
 
                 if isinstance(result_dict, ToolResult):
+                    if text_window:
+                        result_dict.validate_text_window(tool_input, secrets=secret_values(tool_input),
+                                                         redactions=self._redacted_windows)
                     result_dict.policy_digest = self._tool_policy.digest
                     result_dict.execution_id = tool_id
                     is_error = result_dict.is_error
@@ -487,11 +673,20 @@ class ToolExecutor:
                         secrets=secrets, limit=65536 if legacy_name(identity).startswith("omi.") else 128*1024,
                     )
                     # Raw results remain local to this invocation; legacy consumers get a safe copy.
-                    content_items = project(result_dict.content_items, secrets=secrets)
-                    metadata = {"execution_status": result_dict.status, "reason_code": result_dict.reason_code,
+                    content_items = ([{"type": "text", "text": text_content}] if identity == "project-workspace::read_file"
+                                     else project(result_dict.content_items, secrets=secrets))
+                    metadata = {"owner_code": result_dict.owner_code, "stage": ("owner" if result_dict.result_received else
+                                          "transport" if result_dict.may_have_executed else "pre_dispatch"),
+                                "may_have_executed": result_dict.may_have_executed,
+                                "result_received": result_dict.result_received,
+                                "execution_status": result_dict.status, "reason_code": result_dict.reason_code,
                                 "claude_content": result_dict.claude_content(secrets=secrets, limit=65536 if legacy_name(identity).startswith("omi.") else 128*1024)}
                     metadata["uncertain"] = (not tool_info.read_only and result_dict.may_have_executed and
                         (result_dict.status == "unknown" or result_dict.reason_code in ("result_too_large", "output_schema_invalid")))
+                    if identity == "project-workspace::get_write_operation":
+                        metadata["write_receipt"] = result_dict
+                    if identity.startswith("omi-search::"):
+                        metadata["market_receipt"] = result_dict
                     if identity == "japanese-study::study_get_practice_session" and not is_error:
                         result = result_dict.structured_content
                         session = result.get("session") if isinstance(result, dict) else None
@@ -503,6 +698,11 @@ class ToolExecutor:
                                 "submission_id": session["submission_id"],
                             }
                     if metadata["uncertain"]:
+                        operation_id = tool_input.get("operation_id") or tool_input.get("operationId")
+                        if operation_id and tool_info.related_server == "project-workspace":
+                            recovery = " Use get_write_operation with the original operation_id " + safe_text(str(operation_id))
+                            text_content += recovery
+                            metadata["claude_content"].append({"type":"text", "text":recovery})
                         text_content += " Outcome unknown. Read back with the original operation identity; do not resend."
                         metadata["claude_content"].append({"type": "text", "text": "Read back the original operation before retrying."})
                     if identity == "omi-search::omi_ask":
@@ -534,55 +734,20 @@ class ToolExecutor:
         return is_error, text_content, metadata, content_items
 
     def _apply_thinking_power(self, tool_name: str, tool_input: Any) -> Any:
-        """Clamp web-search tool arguments according to launcher thinking power."""
+        """Apply launcher defaults only to omitted web arguments."""
         tool_name = legacy_name(tool_name)
         if not isinstance(tool_input, dict):
             return tool_input
 
         args = dict(tool_input)
-        power = self._thinking_power
-
-        if tool_name == "search_web":
-            if power == "fast":
-                args["max_results"] = min(_as_int(args.get("max_results"), 3), 3)
-            elif power == "deep":
-                args["max_results"] = min(max(_as_int(args.get("max_results"), 8), 8), 10)
-            else:
-                args["max_results"] = min(_as_int(args.get("max_results"), 5), 5)
-        elif tool_name == "smart_search_web":
-            if power == "fast":
-                args["max_results"] = min(_as_int(args.get("max_results"), 3), 3)
-                args["fetch_top_pages"] = 0
-            elif power == "deep":
-                args["max_results"] = min(max(_as_int(args.get("max_results"), 8), 6), 8)
-                args["fetch_top_pages"] = min(max(_as_int(args.get("fetch_top_pages"), 3), 3), 3)
-            else:
-                args["max_results"] = min(_as_int(args.get("max_results"), 5), 5)
-                args["fetch_top_pages"] = min(_as_int(args.get("fetch_top_pages"), 2), 2)
-        elif tool_name == "advanced_search_web":
-            args["depth"] = power
-            if power == "fast":
-                args["max_results"] = min(_as_int(args.get("max_results"), 4), 4)
-                args["fetch_top_pages"] = min(_as_int(args.get("fetch_top_pages"), 0), 1)
-            elif power == "deep":
-                args["max_results"] = min(max(_as_int(args.get("max_results"), 10), 8), 12)
-                args["fetch_top_pages"] = min(max(_as_int(args.get("fetch_top_pages"), 4), 3), 5)
-            else:
-                args["max_results"] = min(_as_int(args.get("max_results"), 6), 6)
-                args["fetch_top_pages"] = min(_as_int(args.get("fetch_top_pages"), 2), 2)
-        elif tool_name == "fetch_content":
-            if power == "fast":
-                args["max_chars"] = min(_as_int(args.get("max_chars"), 1800), 2000)
-            elif power == "deep":
-                args["max_chars"] = min(max(_as_int(args.get("max_chars"), 10000), 8000), 12000)
-            else:
-                args["max_chars"] = min(_as_int(args.get("max_chars"), 4000), 5000)
-
+        index = {"fast": 0, "normal": 1, "deep": 2}[self._thinking_power]
+        defaults = {
+            "search_web": {"max_results": (3, 5, 8)},
+            "smart_search_web": {"max_results": (3, 5, 8), "fetch_top_pages": (0, 2, 3)},
+            "advanced_search_web": {"depth": ("fast", "normal", "deep"), "max_results": (4, 6, 10),
+                                    "fetch_top_pages": (0, 2, 4)},
+            "fetch_content": {"max_chars": (1800, 4000, 10000)},
+        }
+        for key, values in defaults.get(tool_name, {}).items():
+            args.setdefault(key, values[index])
         return args
-
-
-def _as_int(value: Any, default: int) -> int:
-    try:
-        return int(value)
-    except Exception:
-        return default

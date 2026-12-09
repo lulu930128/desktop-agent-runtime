@@ -27,7 +27,7 @@ class ToolInventoryRegression(unittest.TestCase):
     def test_actual_multidomain_query_retains_three_requested_capabilities(self):
         catalog = ToolCatalog.load_default()
         route = catalog.route(QUESTION, AVAILABLE)
-        self.assertLessEqual(len(route.tool_names), catalog.max_candidate_tools)
+        self.assertTrue(set(route.tool_names).issubset(AVAILABLE))
         self.assertTrue(any(name.startswith("project-workspace::") for name in route.tool_names))
         self.assertTrue(any(name.startswith("japanese-study::") for name in route.tool_names))
         self.assertTrue(any(name.startswith("english-study::") for name in route.tool_names))

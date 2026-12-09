@@ -16,6 +16,9 @@ from .utils.path import validate_file
 
 DEFAULT_CONFIG_PATH = "mcp_servers.json"
 DEFAULT_TIMEOUT_SECONDS = 30
+# Allow the 60s Web research budget and the observed ~90s OMI terminal
+# response to finish. Explicit operator timeouts still take precedence.
+OWNER_TIMEOUT_SECONDS = {"kuro-web": 75, "omi-search": 120}
 
 # These are domain-owned MCP endpoints, never model-supplied network targets.
 HTTP_ENDPOINTS = {
@@ -162,6 +165,7 @@ class ServerRegistry:
                 continue
             if not isinstance(server_details, dict):
                 continue
+            timeout = server_details.get("timeout", OWNER_TIMEOUT_SECONDS.get(server_name))
             transport = server_details.get("transport", "stdio")
             if transport == "streamable_http":
                 try:
@@ -170,7 +174,7 @@ class ServerRegistry:
                         raise ValueError("http_config_fields_denied")
                     server = MCPServer(
                         name=server_name, command="", transport=transport, url=server_details.get("url"),
-                        timeout=_normalize_timeout(server_details.get("timeout")),
+                        timeout=_normalize_timeout(timeout),
                         allowed_tools=server_details.get("allowed_tools"),
                         require_read_only=server_details.get("require_read_only", False),
                     )
@@ -237,7 +241,7 @@ class ServerRegistry:
                 allowed_tools=allowed_tools,
                 require_read_only=server_details.get("require_read_only", False),
                 cwd=server_details.get("cwd", None),
-                timeout=_normalize_timeout(server_details.get("timeout", None)),
+                timeout=_normalize_timeout(timeout),
             )
             logger.debug(f"MCPSR: Loaded server: '{server_name}'.")
 

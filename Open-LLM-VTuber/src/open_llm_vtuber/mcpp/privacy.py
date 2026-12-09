@@ -29,21 +29,21 @@ def secret_values(value, depth=0) -> set[str]:
     return set()
 
 
-def project(value, *, secrets=(), depth=0):
+def project(value, *, secrets=(), depth=0, file_content=False):
     if depth > 32:
         return "[depth limit]"
     if isinstance(value, dict):
         return {str(k): REDACTED if (_KEY.match(str(k)) or ({"code", "state"} <= value.keys() and k in {"code", "state"})) and isinstance(v, str) else
-                project(v, secrets=secrets, depth=depth+1) for k, v in value.items() if k not in {"_meta", "metadata"}}
+                project(v, secrets=secrets, depth=depth+1, file_content=file_content) for k, v in value.items() if file_content or k not in {"_meta", "metadata"}}
     if isinstance(value, (list, tuple)):
-        return [project(v, secrets=secrets, depth=depth+1) for v in value]
+        return [project(v, secrets=secrets, depth=depth+1, file_content=file_content) for v in value]
     if isinstance(value, str):
         try:
             decoded = json.loads(value)
         except (ValueError, TypeError, RecursionError):
             decoded = None
         if isinstance(decoded, (dict, list)):
-            return json.dumps(project(decoded, secrets=secrets, depth=depth+1), ensure_ascii=False)
+            return json.dumps(project(decoded, secrets=secrets, depth=depth+1, file_content=file_content), ensure_ascii=False)
         # A second projection must preserve already-redacted structured blocks.
         # Only exact quoted placeholders are excluded from detection.
         if _TEXT.search(_MASKED_FIELD.sub("", value)):
@@ -55,6 +55,23 @@ def project(value, *, secrets=(), depth=0):
     if value is None or type(value) in (int, float, bool):
         return value
     return "[unsupported content]"
+
+
+def file_text_is_public(text, *, secrets=()):
+    """Preserve source spelling only if the privacy projection removes nothing."""
+    if _TEXT.search(text) or any(secret and secret in text for secret in secrets):
+        return False
+    def unique(pairs):
+        if len(dict(pairs)) != len(pairs):
+            raise ValueError("duplicate JSON key")
+        return dict(pairs)
+    try:
+        value = json.loads(text, object_pairs_hook=unique)
+    except json.JSONDecodeError:
+        return project(text, secrets=secrets) == text
+    except (ValueError, RecursionError):
+        return False
+    return project(value, secrets=secrets, file_content=True) == value
 
 
 def safe_text(value: str, *, limit=128*1024, secrets=()) -> str:

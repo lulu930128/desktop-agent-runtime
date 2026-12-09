@@ -65,7 +65,7 @@ class LifecycleTests(unittest.TestCase):
 
     def test_central_outage_does_not_block_llm_spawn(self):
         c = QtLauncherController.__new__(QtLauncherController)
-        c.cfg = SimpleNamespace(bridge_host='localhost', bridge_port=1188, llm_host='localhost', llm_port=23456,
+        c.cfg = SimpleNamespace(root=ROOT, voice_ids={}, bridge_host='localhost', bridge_port=1188, llm_host='localhost', llm_port=23456,
                                tts_host='localhost', tts_port=18890, tts_mode='central', logs_dir=ROOT / 'launcher_logs')
         c.lifecycle, c.log, c.current_run_id = self.state, Mock(), 'fixture'
         c.cfg.llm_url = 'http://localhost:23456'
@@ -79,7 +79,7 @@ class LifecycleTests(unittest.TestCase):
         c.launch_pet_electron = Mock(return_value={'pid': 123, 'instanceId': 'fixture'})
         c.apply_outfit, c._apply_history_choice_after_start = Mock(), Mock(return_value={'ok': True})
         c.start_desktop_services = Mock()
-        with patch('kuro_launcher.qt_controller.port_is_open', side_effect=[True, False]), patch('kuro_launcher.qt_controller.get_listening_pid_windows', return_value=None), patch('kuro_launcher.qt_controller.start_llm') as llm, patch('kuro_launcher.qt_controller.start_tts') as tts:
+        with patch('kuro_launcher.config.pet_enabled', return_value=True), patch('kuro_launcher.qt_controller.port_is_open', side_effect=[True, False]), patch('kuro_launcher.qt_controller.get_listening_pid_windows', return_value=None), patch('kuro_launcher.qt_controller.start_llm') as llm, patch('kuro_launcher.qt_controller.start_tts') as tts:
             self.assertTrue(c._start_profile_impl()['ok'])
             llm.assert_called_once()
             tts.assert_not_called()

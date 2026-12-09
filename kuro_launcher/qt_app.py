@@ -246,6 +246,10 @@ class KuroQtLauncherWindow(QMainWindow):
                 self.reveal()
 
     def quit_application(self) -> None:
+        control = getattr(self, "desktop_control", None)
+        if control is not None and not control.closed:
+            control.stop(lambda result: None)
+            return
         self.cleanup()
         QApplication.instance().quit()
 
@@ -258,6 +262,7 @@ class KuroQtLauncherWindow(QMainWindow):
 
     def _run_startup_auto_start(self) -> None:
         if self._cleanup_done: return
+        if getattr(self, "_remote_started", False): return
         if not self.controller.selected_character() or not self.controller.selected_project():
             self._append_log(f"[{log_ts()}] startup_profile 自動啟動略過：角色或專案尚未選定。")
             self.reveal()
@@ -309,6 +314,11 @@ class KuroQtLauncherWindow(QMainWindow):
         import subprocess
         import sys
         from .utils import windows_hidden_subprocess_kwargs
+        if getattr(self, "desktop_control", None) is not None:
+            subprocess.Popen([sys.executable, "-m", "kuro_launcher.cli", "restart",
+                              "--expected-boot", self.controller.lifecycle.boot_id],
+                             cwd=self.cfg.root, **windows_hidden_subprocess_kwargs())
+            return
         log_path = self.cfg.logs_dir / 'launcher-relaunch.log'
         with log_path.open('ab') as output:
             subprocess.Popen([sys.executable, str(self.cfg.root / 'kuro_launcher' / 'relaunch.py'), str(os.getpid())],

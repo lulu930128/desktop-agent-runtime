@@ -63,6 +63,7 @@ class PrivacyExecutionTests(unittest.IsolatedAsyncioTestCase):
         messages=[{'role':'user','content':'sentinel'}]
         for cls in (OpenAILLM,ClaudeLLM):
             provider=object.__new__(cls)
+            provider._uses_responses = False
             provider.model, provider.base_url, provider.temperature, provider.support_tools = 'fixture','https://example.invalid',0,True
             provider.system=''
             if cls is OpenAILLM:

@@ -35,7 +35,7 @@ def mode_decision(mode: Any) -> ToolPolicyDecision:
             "unsupported_policy_mode" if mode == "scoped_auto" else "unknown_policy_mode")
     return ToolPolicyDecision(False, "blocked", {
         "policy_disabled": "Disabled by policy.",
-        "confirmation_required": "Confirmation required; no execution queue is available.",
+        "confirmation_required": "Native confirmation is required before dispatch.",
         "unsupported_policy_mode": "Policy mode is not implemented.",
         "unknown_policy_mode": "Unknown policy mode.",
     }[code], code)
@@ -80,7 +80,7 @@ class ToolPolicy:
                 logger.warning("Failed to load tool policy; using fail-closed defaults.")
         return cls({"default_mode": "blocked", "tools": {}})
 
-    def check(self, tool_name: str, tool_args: Any) -> ToolPolicyDecision:
+    def check(self, tool_name: str, tool_args: Any, *, reviewed=False) -> ToolPolicyDecision:
         tool_name = tool_name.strip() if isinstance(tool_name, str) else ""
         args = tool_args
         if not self.valid or not isinstance(args, dict):
@@ -121,6 +121,8 @@ class ToolPolicy:
             decision = ToolPolicyDecision(True, "allowed", "Authorized service; invocation subject to owner policy.", "owner_authorized")
         else:
             decision = mode_decision(tool_cfg.get("mode", self.default_mode))
+        if decision.reason_code == "confirmation_required" and reviewed:
+            decision = ToolPolicyDecision(True, "allowed", "Approved for this invocation.", "confirmed")
         if not decision.allowed:
             return decision
 

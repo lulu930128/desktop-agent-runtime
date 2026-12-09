@@ -476,6 +476,44 @@ runpy.run_path(str(Path(sys.argv[1]) / "web_tools_server.py"), run_name="__main_
 
 
 class BraveStdioEnvironmentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_structured_and_legacy_json_over_stdio(self):
+        from open_llm_vtuber.mcpp.server_registry import ServerRegistry
+        from open_llm_vtuber.mcpp.mcp_client import MCPClient
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            child = root / "owner.py"
+            child.write_text("""
+import sys
+sys.path.insert(0, sys.argv[1])
+import web_tools_server as web
+
+async def search(query, limit):
+    return web.SearchBatch(statuses=[{"provider":"fixture",
+        "status":"zero_results" if query == "empty" else "failed"}])
+
+web._search_once = search
+
+@web.mcp.tool(structured_output=False)
+async def legacy(query: str) -> dict:
+    text = await web.search_web(query)
+    return {"ok":not hasattr(text, "code"), "code":getattr(text, "code", ""), "result":str(text)}
+
+web.mcp.run()
+""", encoding="utf8")
+            registry = root / "registry.json"
+            source = Path(__file__).resolve().parents[1] / "local_mcp"
+            registry.write_text(json.dumps({"mcp_servers":{"kuro-web":{
+                "command":sys.executable, "args":[str(child), str(source)], "cwd":folder}}}), encoding="utf8")
+            async with MCPClient(ServerRegistry(registry)) as client:
+                listed = await client.discover_tools("kuro-web")
+                schemas = {tool.name:tool.outputSchema for tool in listed.tools}
+                self.assertIsNone(schemas["legacy"])
+                self.assertIsNotNone(schemas["search_web"])
+                for name in ("legacy", "search_web"):
+                    for query, code in (("", "invalid_arguments"), ("down", "provider_unavailable"), ("empty", "")):
+                        r = await client.call_tool("kuro-web", name, {"query":query})
+                        self.assertEqual((r.result_received, r.is_error, r.reason_code), (True, bool(code), code))
+
     async def check_child(self, parent_values, *, registry_env, expected_enabled):
         from mcp.client.stdio import get_default_environment
         from open_llm_vtuber.mcpp.server_registry import ServerRegistry
@@ -505,6 +543,11 @@ class BraveStdioEnvironmentTests(unittest.IsolatedAsyncioTestCase):
                     expected = await web.mcp.list_tools()
                     self.assertEqual([t.model_dump(mode="json") for t in discovered.tools],
                                      [t.model_dump(mode="json") for t in expected])
+                    for name, args in (("search_web", {"query":""}), ("fetch_content", {"url":""})):
+                        bad = await client.call_tool("kuro-web", name, args)
+                        self.assertTrue(bad.is_error)
+                        self.assertEqual(bad.reason_code, "invalid_arguments")
+                        self.assertIs(bad.structured_content["ok"], False)
                     result = await client.call_tool("kuro-web", "search_web", {"query": "fixture"})
                     self.assertFalse(result.is_error)
                     text = result.model_text()

@@ -110,6 +110,7 @@ class MailPollerRuntimeTests(unittest.TestCase):
         import launcher_qt
         from kuro_launcher.qt_controller import QtLauncherController
         controller = QtLauncherController.__new__(QtLauncherController)
+        controller.lifecycle = Mock()
         controller.stop_profile = Mock(side_effect=RuntimeError("synthetic"))
         controller.mail_poller_runtime = Mock()
         controller.core_runtime = Mock()

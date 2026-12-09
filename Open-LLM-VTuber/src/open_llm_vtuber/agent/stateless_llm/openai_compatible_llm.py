@@ -39,6 +39,19 @@ def _failure_value(source: Any, key: str) -> Any:
     return source.get(key) if isinstance(source, dict) else getattr(source, key, None)
 
 
+class ProviderFailure(str):
+    """Keep the public text stream compatible while carrying a typed failure."""
+    def __new__(cls, message, code):
+        value = super().__new__(cls, message)
+        value.code = code
+        return value
+
+    def event(self):
+        return dict(type="tool_call_status", tool_name="model", tool_id="model",
+                    status="error", stage="provider", outcome="provider_error",
+                    reason_code=self.code, content=str(self))
+
+
 def _report_responses_failure(category: str, source: Any = None, *,
                               status: Any = None, request_id: Any = None,
                               reason: Any = None) -> str:
@@ -59,8 +72,8 @@ def _report_responses_failure(category: str, source: Any = None, *,
         "api_error": "LLM API 請求失敗", "response.failed": "LLM 回覆失敗",
         "response.incomplete": "LLM 回覆未完成", "error": "LLM 串流失敗",
     }
-    return (f"{labels[category]}（status={fields['status']}, code={fields['code']}, "
-            f"param={fields['param']}, reason={fields['reason']}）。請查看 Log。")
+    return ProviderFailure(f"{labels[category]}（status={fields['status']}, code={fields['code']}, "
+            f"param={fields['param']}, reason={fields['reason']}）。請查看 Log。", category)
 
 
 class AsyncLLM(StatelessLLMInterface):
@@ -347,6 +360,9 @@ class AsyncLLM(StatelessLLMInterface):
             logger.debug('Tool Support; payload details omitted.')
 
             async for chunk in stream:
+                # Usage-only events carry no choice and do not terminate a call.
+                if not chunk.choices:
+                    continue
                 if self.support_tools:
                     has_tool_calls = (
                         hasattr(chunk.choices[0].delta, "tool_calls")
@@ -411,13 +427,8 @@ class AsyncLLM(StatelessLLMInterface):
                         yield complete_tool_calls
                         accumulated_tool_calls = {}  # Reset for potential future tool calls
 
-                # Process regular content chunks
-                if len(chunk.choices) == 0:
-                    logger.info("Empty chunk received")
-                    continue
-                elif chunk.choices[0].delta.content is None:
-                    chunk.choices[0].delta.content = ""
-                yield chunk.choices[0].delta.content
+                if chunk.choices[0].delta.content:
+                    yield chunk.choices[0].delta.content
 
             # If stream ends while still in a tool call, make sure to yield the tool call
             if in_tool_call and accumulated_tool_calls:
@@ -431,26 +442,15 @@ class AsyncLLM(StatelessLLMInterface):
 
                 yield complete_tool_calls
 
-        except APIConnectionError as e:
-            logger.error('Error calling the chat endpoint: Connection error. Failed to connect to the LLM API. \nCheck the configurations and the reachability of the LLM backend. \nSee the logs for details. \nTroubleshooting with documentation: https://open-llm-vtuber.github.io/docs/faq#%E9%81%87%E5%88%B0-error-calling-the-chat-endpoint-%E9%94%99%E8%AF%AF%E6%80%8E%E4%B9%88%E5%8A%9E; payload details omitted.')
-            yield "Error calling the chat endpoint: Connection error. Failed to connect to the LLM API. Check the configurations and the reachability of the LLM backend. See the logs for details. Troubleshooting with documentation: [https://open-llm-vtuber.github.io/docs/faq#%E9%81%87%E5%88%B0-error-calling-the-chat-endpoint-%E9%94%99%E8%AF%AF%E6%80%8E%E4%B9%88%E5%8A%9E]"
-
-        except RateLimitError as e:
-            logger.error('Error calling the chat endpoint: Rate limit exceeded; payload details omitted.')
-            yield "Error calling the chat endpoint: Rate limit exceeded. Please try again later. See the logs for details."
-
-        except APIError as e:
-            if "does not support tools" in str(e):
-                self.support_tools = False
-                logger.warning('does not support tools. Disabling tool support.; payload details omitted.')
+        except APIError as exc:
+            if (available_tools is not NOT_GIVEN and available_tools
+                    and not isinstance(exc, (APIConnectionError, RateLimitError))
+                    and "does not support tools" in str(exc).lower()):
                 yield "__API_NOT_SUPPORT_TOOLS__"
                 return
-            logger.error('LLM API: Error occurred; payload details omitted.')
-            logger.info('Base URL; payload details omitted.')
-            logger.info('Model; payload details omitted.')
-            logger.info('Messages; payload details omitted.')
-            logger.info('temperature; payload details omitted.')
-            yield "Error calling the chat endpoint: Error occurred while generating response. See the logs for details."
+            category = ("connection" if isinstance(exc, APIConnectionError) else
+                        "rate_limit" if isinstance(exc, RateLimitError) else "api_error")
+            yield _report_responses_failure(category, exc, status=getattr(exc, "status_code", None))
 
         finally:
             # make sure the stream is properly closed

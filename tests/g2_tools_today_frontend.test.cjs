@@ -74,3 +74,13 @@ test('new source preferences are process local and cannot store policy',()=>{
   }
   assert.throws(()=>store.setItem('tool_policy','enabled'));
 });
+
+test('tool settings distinguish adoption, native pairing, dispatch and owner refusal',()=>{
+  const {deliveryLabel} = loaded.exports;
+  assert.equal(validToolSettings({...initial, confirmation_available:true}),true);
+  assert.match(deliveryLabel({reason_code:'confirmation_unavailable'}),/未配對.*未送出/);
+  assert.match(deliveryLabel({may_have_executed:false}),/未送出/);
+  assert.match(deliveryLabel({may_have_executed:true}),/可能已送出/);
+  assert.match(deliveryLabel({result_received:true,outcome:'owner_denied'}),/已收到並拒絕/);
+  assert.match(deliveryLabel({outcome:'receipt_replayed',result_received:true}),/未重送/);
+});

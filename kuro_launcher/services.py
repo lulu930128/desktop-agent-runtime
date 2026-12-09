@@ -346,6 +346,8 @@ def start_llm(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str) -> Man
     cmd = [python_llm, ".\\run_server.py"]
 
     env = os.environ.copy()
+    from .tool_review import VERIFY_ENV, launcher_verifier
+    env[VERIFY_ENV] = launcher_verifier()
     env["OPEN_LLM_VTUBER_CONFIG"] = str(cfg.runtime_conf_path)
     env["KURO_LAUNCHER_LOGS_DIR"] = str(Path(logs_root).resolve())
     env["KURO_MEMORY_ROOT"] = str((Path(cfg.open_llm_dir) / "memories").resolve())

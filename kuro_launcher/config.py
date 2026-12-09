@@ -14,7 +14,7 @@ import yaml
 CHAT_SPEECH_CONTRACT = "kuro.chat-speech-settings.v1"
 CHAT_SPEECH_DEFAULTS = {"locale": "ja-JP", "policy": "summary", "route": "dual_lane"}
 CHAT_SPEECH_LOCALES = {"ja-JP": "default", "zh-Hant": "unverified", "en-US": "unverified"}
-_CHAT_SPEECH_LOCK = RLock()
+_SETTINGS_LOCK = RLock()
 
 
 def validate_chat_speech_settings(value: Any) -> dict:
@@ -58,7 +58,7 @@ def update_chat_speech_settings(path: Path, settings: dict, expected_revision: s
     """Change only the existing YAML section; preserve unrelated settings bytes."""
     desired = validate_chat_speech_settings(settings)
     path = Path(path)
-    with _CHAT_SPEECH_LOCK:
+    with _SETTINGS_LOCK:
         raw = path.read_bytes()
         if _chat_speech_snapshot(raw)["revision"] != expected_revision:
             raise ValueError("chat_speech_revision_conflict")
@@ -92,6 +92,46 @@ def update_chat_speech_settings(path: Path, settings: dict, expected_revision: s
         if result["settings"] != desired:
             raise ValueError("chat_speech_readback_unverified")
         return result
+
+
+def pet_enabled(path: Path) -> bool:
+    document = yaml.safe_load(path.read_bytes().decode("utf-8-sig"))
+    value = document.get("pet_enabled", True)
+    if type(value) is not bool:
+        raise ValueError("invalid_pet_enabled")
+    return value
+
+
+def set_pet_enabled(path: Path, enabled: bool) -> None:
+    """An absent override means enabled. Keep unrelated YAML bytes and comments."""
+    with _SETTINGS_LOCK:
+        raw = path.read_bytes()
+        if type(enabled) is not bool:
+            raise ValueError("invalid_pet_enabled")
+        if pet_enabled(path) == enabled:
+            return
+        text = raw.decode("utf-8-sig")
+        newline = "\r\n" if "\r\n" in text else "\n"
+        field = "pet_enabled: false" + newline
+        if enabled and text.startswith(field):
+            text = text[len(field):]
+        elif re.search(r"(?m)^pet_enabled:", text):
+            text = re.sub(r"(?mi)^(pet_enabled:[ \t]*)(true|false)(?=[ \t]*(?:#|\r?$))",
+                          lambda m: m[1] + str(enabled).lower(), text)
+        else:
+            text = field + text
+        data = (b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b"") + text.encode()
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+            temp = Path(handle.name)
+        try:
+            temp.write_bytes(data)
+            if pet_enabled(temp) != enabled or path.read_bytes() != raw:
+                raise ValueError("launcher_config_write_conflict")
+            os.replace(temp, path)
+            if pet_enabled(path) != enabled:
+                raise ValueError("pet_preference_unverified")
+        finally:
+            temp.unlink(missing_ok=True)
 
 
 def _load_core_hubs(core_cfg):

@@ -38,6 +38,20 @@ class AssetBundle:
                 and unquote(parsed.path) in self.assets)
 
 
+def confirm_tool_operation(owner, review):
+    """Only the native Qt owner may approve the exact pending operation."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QMessageBox
+    box = QMessageBox(owner)
+    box.setWindowTitle("確認 Kuro 工具操作")
+    box.setTextFormat(Qt.TextFormat.PlainText)
+    box.setText("是否核准這一次工具操作？取消後不會送往服務。\n"
+                + json.dumps(review, ensure_ascii=False, indent=2))
+    box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+    box.setDefaultButton(QMessageBox.StandardButton.No)
+    return box.exec() == QMessageBox.StandardButton.Yes
+
+
 def register_candidate_scheme():
     """Register in the process before any QCoreApplication, never after startup."""
     from PySide6.QtCore import QCoreApplication
@@ -213,7 +227,13 @@ def _create_host(owner, bundle, *, fixture):
 
         @Slot(dict)
         def receive(self, payload):
-            if not self.broker.closed: self.adapter.receive(payload)
+            if self.broker.closed:
+                return
+            if payload.get("type") == "tool-review":
+                from .tool_review import decide
+                decide(owner.chat_client, payload, self.confirm)
+                return
+            self.adapter.receive(payload)
 
         @Slot(str, bool)
         def state_changed(self, state, connected):
@@ -313,12 +333,14 @@ def _create_host(owner, bundle, *, fixture):
                     box.setText(f"驗證封存並還原至新目錄？\n來源 {payload['archive']}\n目的地 {payload['destination']}")
                 else:
                     box.setText(f"重新核對此對話的衍生索引？\n角色 {payload['expected_conf_uid']}\n對話 {payload['history_uid']}\n專案 {payload['expected_project_id']}")
+            elif method == "toolOperation":
+                return confirm_tool_operation(owner, review)
             elif method == "updateToolPolicy":
                 from .tool_policy_settings import CATALOG
                 label = CATALOG[payload["name"]][0]
                 action = "啟用" if payload["enabled"] else "停用"
                 box.setText(f"{action}工具：{label}\n\n只變更此工具開關，原權限及參數限制不變。\n"
-                            "儲存後目前對話環境尚未採用；由使用者重啟後仍需驗證。\n"
+                            "儲存後會核對目前對話的政策版本。\n"
                             f"\n診斷識別：{payload['name']}\n版本：{payload['expectedDigest']}\n\n僅授權本次設定；不執行工具。")
             else:
                 box.setText(f"{method}\n\n{json.dumps(review, ensure_ascii=False, indent=2)}\n\n僅授權本次內容；逾時不會自動重送。")

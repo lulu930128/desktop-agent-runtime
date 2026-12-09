@@ -1,6 +1,7 @@
 """MCP Client for Open-LLM-Vtuber."""
 
 from contextlib import AsyncExitStack
+from pathlib import Path
 import asyncio
 import hashlib
 import json
@@ -11,7 +12,7 @@ import httpx
 from mcp.shared.exceptions import McpError
 from .types import DiscoveryResult
 from .tool_result import ToolResult, normalize_result, utc_now
-from .tool_schema import SchemaError, schema_digest, resolved_schema, validate_arguments
+from .tool_schema import SchemaError, schema_digest, resolved_schema, validate_arguments, normalize_schema_types
 from typing import Dict, Any, List, Callable
 from loguru import logger
 from datetime import timedelta
@@ -27,6 +28,49 @@ from .server_registry import (
 )
 
 DEFAULT_TIMEOUT = timedelta(seconds=30)
+
+
+def stdio_environment(registry: ServerRegistry, server):
+    """Reload the Workspace tray scope on each spawn. The Owner enforces it."""
+    if server.name != "project-workspace":
+        return server.env
+    config = registry.config.get("mcp_servers", {}).get(server.name, {})
+    if "workspace_owner_settings" not in config:
+        return server.env
+    fields = {
+        "workspaceRoot": "ROOT", "workspaceRoots": "ROOTS",
+        "defaultWorkspaceRoot": "DEFAULT_ROOT", "workspaceRootDenyDirs": "ROOT_DENY_DIRS",
+        "assetScopes": "ASSET_SCOPES", "fileReturnScopes": "FILE_RETURN_SCOPES",
+        "writePolicyPath": "WRITE_POLICY", "writeStateDirectory": "WRITE_STATE_DIR",
+    }
+    try:
+        path = Path(config["workspace_owner_settings"])
+        if server.transport != "stdio" or not path.is_absolute():
+            raise ValueError
+        settings = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(settings, dict) or config.get("env"):
+            raise ValueError
+        # Mirror Set-PrServerEnvironment. Only the multi-root form takes a
+        # default and optional per-root exclusions. Leave journal defaults to Owner.
+        multi = settings.get("workspaceRoots")
+        if multi is not None and not isinstance(multi, str):
+            raise ValueError
+        if multi and multi.strip():
+            del fields["workspaceRoot"]
+        else:
+            for key in ("workspaceRoots", "defaultWorkspaceRoot", "workspaceRootDenyDirs"):
+                del fields[key]
+        if any(settings.get(key) is not None and not isinstance(settings[key], str) for key in fields):
+            raise ValueError
+        # Replace all legacy grants. Never forward HTTP credentials or unrelated settings.
+        env = {"WORKSPACE_MCP_" + suffix: settings[key] for key, suffix in fields.items()
+               if (settings.get(key) or "").strip()}
+        if "workspaceRoots" in fields:
+            env.setdefault("WORKSPACE_MCP_DEFAULT_ROOT", "projects")
+        # With neither root set the stdio Owner supplies its own single-root default.
+        return env
+    except (OSError, ValueError, TypeError):
+        raise ValueError("workspace_owner_settings_invalid") from None
 
 
 def _http_client_factory(server):
@@ -56,7 +100,7 @@ def _http_client_factory(server):
 def _transport_reason(exc):
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403):
         return "source_auth_denied"
-    if isinstance(exc, (asyncio.TimeoutError, httpx.TimeoutException)):
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
         return "timeout"
     if isinstance(exc, (OSError, httpx.TransportError)):
         return "transport_offline"
@@ -74,6 +118,23 @@ class OutputValidationFailure(RuntimeError):
 
 
 class ValidatedClientSession(ClientSession):
+    on_tools_changed = None
+
+    async def list_tools(self, *args, **kwargs):
+        # Forward the installed SDK's pagination API (cursor, or newer params).
+        page = await super().list_tools(*args, **kwargs)
+        # The SDK validates against its own cache. Leave the returned wire page
+        # untouched for inventory, drift detection and per-tool preflight.
+        for tool in page.tools:
+            if tool.outputSchema is not None:
+                self._tool_output_schemas[tool.name] = normalize_schema_types(tool.outputSchema)
+        return page
+
+    async def _received_notification(self, notification):
+        if getattr(notification.root, "method", None) == "notifications/tools/list_changed" and self.on_tools_changed:
+            self.on_tools_changed()
+        await super()._received_notification(notification)
+
     async def _validate_tool_result(self, name, result):
         try:
             await super()._validate_tool_result(name, result)
@@ -98,6 +159,9 @@ class MCPClient:
         self.active_sessions: Dict[str, ClientSession] = {}
         self._list_tools_cache: Dict[str, List[Tool]] = {}  # Cache for list_tools
         self.discovery_results: dict[str, DiscoveryResult] = {}
+        self._verified_sessions = {}
+        self._generation = {}
+        self._discovery_locks = {}
         self.server_instructions: dict[str, str] = {}
         self.last_call_result: ToolResult | None = None
         self._send_text: Callable = send_text
@@ -141,7 +205,8 @@ class MCPClient:
                 )
             elif server.transport == "stdio":
                 server_params = StdioServerParameters(
-                    command=server.command, args=server.args, env=server.env, cwd=server.cwd
+                    command=server.command, args=server.args,
+                    env=stdio_environment(self.server_registery, server), cwd=server.cwd
                 )
                 # Server stderr may reflect credentials; keep it out of launcher logs.
                 error_sink = connection_stack.enter_context(open(os.devnull, "w", encoding="utf-8"))
@@ -155,6 +220,7 @@ class MCPClient:
             session = await connection_stack.enter_async_context(
                 ValidatedClientSession(read, write, read_timeout_seconds=timeout)
             )
+            session.on_tools_changed = lambda: self.invalidate(server_name)
             initialized = await asyncio.wait_for(session.initialize(), timeout.total_seconds())
             if server.transport == "streamable_http" and initialized.serverInfo.name != HTTP_SERVER_NAMES[server_name]:
                 raise ValueError("http_server_identity_mismatch")
@@ -171,10 +237,20 @@ class MCPClient:
             logger.error("MCPC: Connection failed type={} errno={}; raw transport error omitted.", type(e).__name__, getattr(e, "errno", None))
             raise
 
+    def invalidate(self, server_name):
+        self._generation[server_name] = self._generation.get(server_name, 0) + 1
+        self._verified_sessions.pop(server_name, None)
+
     async def discover_tools(self, server_name: str, *, refresh: bool = False) -> DiscoveryResult:
+        async with self._discovery_locks.setdefault(server_name, asyncio.Lock()):
+            return await self._discover_locked(server_name, refresh)
+
+    async def _discover_locked(self, server_name, refresh):
         previous = self.discovery_results.get(server_name)
-        if not refresh and previous and previous.complete and server_name in self.active_sessions:
+        if not refresh and previous and previous.complete and server_name in self.active_sessions and self._verified_sessions.get(server_name) is self.active_sessions[server_name]:
             return previous
+        self._verified_sessions.pop(server_name, None)
+        generation = self._generation.setdefault(server_name, 0)
         result = DiscoveryResult(server_id=server_name, observed_at=utc_now())
         server = self.server_registery.get_server(server_name)
         timeout = (server.timeout or DEFAULT_TIMEOUT).total_seconds() if server else 30
@@ -201,6 +277,10 @@ class MCPClient:
                     result.tools.append(tool)
                 cursor = response.nextCursor
                 if cursor is None:
+                    if generation != self._generation[server_name]:
+                        result.reason = "schema_changed"
+                        break
+                    self._verified_sessions[server_name] = session
                     result.complete = True
                     result.instructions = self.server_instructions.get(server_name, "")
                     result.schema_digest = hashlib.sha256(json.dumps(
@@ -232,7 +312,7 @@ class MCPClient:
         return list(result.tools)
 
     async def call_tool(self, server_name: str, tool_name: str, tool_args: Dict[str, Any],
-                        *, expected_schema_digest: str = "", expected_output_digest: str = "") -> ToolResult:
+                        *, expected_schema_digest: str = "", expected_output_digest: str = "", expected_read_only=False, dispatch_guard=None) -> ToolResult:
         from .tool_identity import canonical_id
         started, monotonic = utc_now(), time.monotonic()
         identity = dict(execution_id=uuid.uuid4().hex, canonical_tool_id=canonical_id(server_name, tool_name),
@@ -244,7 +324,7 @@ class MCPClient:
         sent = False
         try:
             # A fresh session must validate the snapshot from the discovery client.
-            discovery = await self.discover_tools(server_name, refresh=True)
+            discovery = await self.discover_tools(server_name)
             current = next((tool for tool in discovery.tools if tool.name == tool_name), None)
             server = self.server_registery.get_server(server_name)
             allowed = server.allowed_tools if server else []
@@ -255,8 +335,11 @@ class MCPClient:
                       or (server_name in HTTP_READ_TOOLS and not http_tool_is_read_only(server_name, current))
                       or (server and server.require_read_only and (not current.annotations or current.annotations.readOnlyHint is not True)) else
                       "schema_changed" if (expected_schema_digest and schema_digest(current.inputSchema) != expected_schema_digest)
-                      or (expected_output_digest and schema_digest(current.outputSchema) != expected_output_digest) else "")
+                      or (expected_output_digest and schema_digest(current.outputSchema) != expected_output_digest)
+                      or (expected_read_only and not (current.annotations and current.annotations.readOnlyHint is True)) else "")
             if reason:
+                if reason == "schema_changed":
+                    self.invalidate(server_name)
                 return ToolResult(**identity, status="failed", is_error=True, reason_code=reason,
                                   result_received=False, may_have_executed=False, completed_at=utc_now(),
                                   duration_seconds=time.monotonic()-monotonic)
@@ -264,6 +347,13 @@ class MCPClient:
             if current.outputSchema is not None:
                 resolved_schema(current.outputSchema, require_object=False)
             session = await self._ensure_server_running_and_get_session(server_name)
+            if self._verified_sessions.get(server_name) is not session:
+                return ToolResult(**identity, status="failed", is_error=True, reason_code="schema_changed",
+                                  result_received=False, may_have_executed=False)
+            denied = dispatch_guard() if dispatch_guard else ""
+            if denied:
+                return ToolResult(**identity, status="failed", is_error=True, reason_code=denied,
+                                  result_received=False, may_have_executed=False)
             sent = True
             response = await session.call_tool(tool_name, tool_args)
             result = normalize_result(response, **identity)
@@ -288,6 +378,8 @@ class MCPClient:
         except Exception as exc:
             result = ToolResult(**identity, status="unknown" if sent else "failed", is_error=True,
                                 reason_code=_transport_reason(exc) or ("result_unknown" if sent else "transport_offline"), result_received=False, may_have_executed=sent)
+        if not result.result_received or result.reason_code == "output_schema_invalid":
+            self.invalidate(server_name)
         result.completed_at = utc_now()
         result.duration_seconds = time.monotonic() - monotonic
         self.last_call_result = result
@@ -300,6 +392,7 @@ class MCPClient:
             f"MCPC: Closing client instance and {len(self.active_sessions)} active connections..."
         )
         await self.exit_stack.aclose()
+        self._verified_sessions.clear()
         self.active_sessions.clear()
         self._list_tools_cache.clear()  # Clear cache on close
         self.discovery_results.clear()

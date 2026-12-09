@@ -48,7 +48,7 @@ def _acquire_launcher_instance() -> bool:
     handle = kernel32.CreateMutexW(None, False, WINDOWS_INSTANCE_MUTEX_NAME)
     if not handle:
         print("[launcher-qt][WARN] unable to create the launcher instance mutex.", flush=True)
-        return True
+        raise ctypes.WinError(ctypes.get_last_error())
     if ctypes.get_last_error() == WINDOWS_ERROR_ALREADY_EXISTS:
         kernel32.CloseHandle(handle)
         return False
@@ -283,6 +283,9 @@ def main() -> int:
         _close_launcher_activation_event()
         return 1
 
+    if _instance_mutex_handle:
+        from kuro_launcher.qt_control import DesktopControl
+        window.desktop_control = DesktopControl(window)
     _start_activation_timer(window)
 
     app.aboutToQuit.connect(window.cleanup)

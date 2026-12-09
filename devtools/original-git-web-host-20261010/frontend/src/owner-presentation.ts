@@ -478,7 +478,7 @@ export function installAssistantSettings(transport: Pick<OwnerTransport, "call" 
 export function validToolSettings(value: any): boolean {
   return value?.ok === true && value.contract === 'kuro.tool-policy-settings.v1'
     && typeof value.digest === 'string' && /^[a-f0-9]{64}$/.test(value.digest)
-    && ['MATCHED','UNVERIFIED'].includes(value.runtime_adoption) && value.confirmation_available === false
+    && ['MATCHED','UNVERIFIED'].includes(value.runtime_adoption) && typeof value.confirmation_available === 'boolean'
     && Array.isArray(value.catalog?.toolNames) && value.catalog.groups !== null
     && typeof value.catalog.groups === 'object' && !Array.isArray(value.catalog.groups)
     && Array.isArray(value.tools) && (value.tools.length > 0 || !!value.services)
@@ -513,6 +513,17 @@ const element = <K extends keyof HTMLElementTagNameMap>(tag: K, text = '', cls =
 };
 const setCopy = (node: HTMLElement, text: string) => { if (node.textContent !== text) node.textContent = text; };
 
+export function deliveryLabel(event: any): string {
+  if (event.outcome === 'receipt_replayed') return '沿用原操作回執，本次未重送';
+  if (event.reason_code === 'confirmation_unavailable') return '核准連線未配對，操作未送出。請由原啟動器連回或由同一啟動器啟動後端。';
+  if (event.stage === 'provider') return '模型請求失敗';
+  if (event.result_received === true) return event.outcome === 'owner_denied'
+    ? '來源已收到並拒絕操作' : '已收到來源回執';
+  if (event.may_have_executed === false) return '未送出工具操作';
+  if (event.may_have_executed === true) return '可能已送出，尚未收到來源回執';
+  return '';
+}
+
 export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>): () => void {
   let panel: HTMLElement | null = null, snapshot: any = null, busy = false, generation = 0;
   let message = '尚未讀取工具設定。';
@@ -538,7 +549,7 @@ export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>)
       const history = element('details'); history.append(element('summary', '本輪工具呼叫紀錄'));
       for (const event of snapshot.events) {
         history.append(element('h3', event.tool_name),
-          element('p', [event.tool_id, event.outcome || event.status, event.reason_code || event.execution_status].filter(Boolean).join(' · ')),
+          element('p', [deliveryLabel(event), event.stage, event.tool_id, event.outcome || event.status, event.reason_code || event.execution_status, event.owner_code].filter(Boolean).join(' · ')),
           element('p', event.call_summary || '', 'owner-tool-purpose'),
           element('pre', event.content || ''));
       }
@@ -559,7 +570,9 @@ export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>)
         const item = element('div','','owner-tool-row');
         const copy = element('div','','owner-tool-copy'); copy.append(element('h3',row.label),element('p',row.description,'owner-tool-purpose'));
         const policy = !row.enabled ? '已停用' : row.mode === 'confirm'
-          ? '需確認 · 執行流程未就緒' : row.mode === 'read_only'
+          ? (snapshot.confirmation_available === true
+            ? '需由 Qt 逐次核准'
+            : '核准連線尚未配對。請使用原啟動器，或由同一啟動器啟動後端後重新連線。') : row.mode === 'read_only'
           ? '受限唯讀' : row.mode === 'owner' ? '依來源授權' : '政策封鎖';
         copy.append(element('p', [policy, ({read:'讀取',write:'寫入',destructive:'破壞性操作',owner_defined:'來源未標示操作類型'} as Record<string,string>)[row.operation], row.allowed ? '可呼叫' : row.reason_code].filter(Boolean).join(' · '),'owner-tool-policy'));
         const diagnostic = element('details','','owner-diagnostic'); diagnostic.dataset.toolDiagnostic = row.name;
@@ -598,7 +611,13 @@ export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>)
       const value = await transport.call('getTools');
       if (expected !== generation) return;
       snapshot = validToolSettings(value) ? value : null;
-      if (snapshot) { fill(); message = snapshot.preview ? '隔離預覽 · 正式服務清單與隔離呼叫紀錄' : snapshot.runtime_adoption === 'MATCHED' ? '執行中的工具清單與政策版本一致。' : (snapshot.inventory_error || '執行中的政策版本尚待確認。'); }
+      if (snapshot) {
+        fill();
+        message = snapshot.preview ? '隔離預覽 · 正式服務清單與隔離呼叫紀錄'
+          : (snapshot.runtime_adoption === 'MATCHED' ? '執行中的工具政策版本一致。' : (snapshot.inventory_error || '執行中的政策版本尚待確認。'))
+            + (snapshot.confirmation_available ? '目前對話已配對 Qt 原生核准。'
+              : '目前尚未確認 Qt 核准連線。需核准的操作會在配對後才送出。');
+      }
       else message = '工具政策不可用或不符合契約；控制已停用。';
     } catch { snapshot = null; message = '讀取失敗；控制已停用。'; }
     finally { busy = false; sync(); }

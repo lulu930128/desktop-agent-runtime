@@ -10,6 +10,28 @@ Kuro 整合 Qt 主 UI、Live2D 桌寵、角色語音、受控工具與本機記�
 
 *2026-08-24 實際 runtime 畫面，使用設定頁避開私人內容；舊 Electron UI 歷史紀錄，非目前 Qt 介面或版本驗收畫面。*
 
+## 從 Windows 或 Codex Bridge 控制 Kuro
+
+在目前使用者的互動桌面 Session 執行。根目錄的 `kuro.cmd` 會選用 `envs\kuro-llm310`，需要既有 Qt、pywin32 與正式 Web bundle。可從其他目錄以完整路徑呼叫。首次升級若遇 `owner_control_unavailable`，確認舊版身分後從托盤正常結束一次。
+
+```powershell
+.\kuro.cmd status --json
+.\kuro.cmd start --timeout 300
+.\kuro.cmd hide
+.\kuro.cmd show
+.\kuro.cmd pet stop
+.\kuro.cmd pet status --json
+.\kuro.cmd restart
+.\kuro.cmd pet start
+.\kuro.cmd stop
+```
+
+- `start` 使用既有選定 profile。已就緒時保留同一世代。顯示、隱藏只操作主視窗。兩種 status 都讀整體與桌寵狀態，離線時不會啟動。
+- `pet stop` 只停自有桌寵，離線也可停用。Launcher YAML 的頂層 `pet_enabled` 預設為 true，停用後保留 false，明確啟用可移除預設覆寫。`pet start` 必要時會冷啟。一般停止、重啟和 LLM 復原都保留此意圖。
+- `stop` 等待 Qt 與自有程序退出，重複停止回 `already-stopped`。`restart` 驗證舊世代退出後才啟動。中央語音與沿用的翻譯 Bridge 由原 owner 管理。
+- 加 `--json` 取得單行 JSON。退出碼 0 表示目標已驗證或查詢成功，查詢時仍須讀 `state`。1 表示拒絕或失敗，2 是參數錯誤，3 是逾時或無法確認。預設等待 240 秒，可用正數 `--timeout 秒數` 調整。Windows 查詢與已接受的操作可能晚於期限結束。逾時先查 status，對照 operation、last、boot、PID 與實況，勿直接重送。
+- `desired` 是意圖，`checks`、`pids`、`pet`、`visible` 是觀測。ready 要求 profile、Qt 握手、啟用的 Core、翻譯 Bridge 契約與桌寵意圖吻合。語音、實際推論與播放另列。啟動中可能尚無完整欄位。unknown 或缺值都不能當作已停止。診斷見既有 launcher_logs 和[驗收紀錄](docs/agent-runs/kuro-cli-20261209/Acceptance.md)。
+
 ## 可以做什麼
 
 | 需求 | 入口 |

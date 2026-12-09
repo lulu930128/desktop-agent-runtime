@@ -534,7 +534,7 @@ class QtOwnerAdapter:
         elif kind == "tool_call_status":
             tool_id = payload.get("tool_id")
             self.timeline = [row for row in self.timeline if row.get("tool_id") != tool_id]
-            self.timeline.append({key: payload[key] for key in ("tool_id", "tool_name", "status", "timestamp", "execution_status", "reason_code", "outcome", "call_summary", "content") if key in payload})
+            self.timeline.append({key: payload[key] for key in ("tool_id", "tool_name", "status", "timestamp", "execution_status", "reason_code", "outcome", "stage", "may_have_executed", "result_received", "owner_code", "call_summary", "content") if key in payload})
             self.timeline = self.timeline[-120:]
         elif kind in {"full-text", "audio"}:
             status_changed = bool(kind == "audio" and payload.get("speech_status"))

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from loguru import logger
+from .turn_scope import TurnScope, turn_scope, task_clauses, reference_task
 from .tool_identity import legacy_canonical, legacy_name
 
 
@@ -29,6 +30,7 @@ class ToolIntent:
     needs_file_read: bool = False
     has_url: bool = False
     has_path: bool = False
+    scope: TurnScope = TurnScope()
     avoid_tools: bool = False
     confidence: float = 0.0
     reasons: list[str] = field(default_factory=list)
@@ -108,6 +110,7 @@ class ToolCatalog:
                 intent=intent,
             )
 
+        available = {n for n in available if intent.scope.allows(n, {})}
         scored = self._score_categories(text, intent)
         if not scored:
             return ToolRoute(
@@ -560,12 +563,8 @@ def infer_tool_intent(text: str, thinking_power: str = "normal") -> ToolIntent:
         if reason not in reasons:
             reasons.append(reason)
 
-    avoid_tools = bool(
-        re.search(
-            r"(?i)(不用查|不要查|不要搜尋|不用搜尋|不要用工具|不用工具|do not search|no search|without tools)",
-            normalized_text,
-        )
-    )
+    scope = turn_scope(text)
+    avoid_tools = scope.disabled
     has_url = bool(re.search(r"(?i)\b(?:https?://|www\.)\S+", normalized_text))
     has_path = bool(
         re.search(
@@ -591,7 +590,10 @@ def infer_tool_intent(text: str, thinking_power: str = "normal") -> ToolIntent:
     needs_dashboard_update = needs_mail and _looks_like_dashboard_update_request(
         normalized_text
     )
-    needs_market_intelligence = _looks_like_market_intelligence_request(normalized_text)
+    needs_market_intelligence = any(
+        not reference_task(part) and _looks_like_market_intelligence_request(part)
+        for part in task_clauses(text)
+    )
     market_needs_web_enrichment = (
         needs_market_intelligence
         and _looks_like_market_web_enrichment_request(normalized_text)
@@ -656,7 +658,7 @@ def infer_tool_intent(text: str, thinking_power: str = "normal") -> ToolIntent:
         needs_file_read=needs_file_read,
         has_url=has_url,
         has_path=has_path,
-        avoid_tools=avoid_tools,
+        scope=scope, avoid_tools=avoid_tools,
         confidence=confidence,
         reasons=reasons,
     )
@@ -694,6 +696,13 @@ def _looks_like_public_web_request(text: str) -> bool:
         "價格",
         "匯率",
         "股價",
+        "能力狀態",
+        "資料新鮮度",
+        "target.identity",
+        "目標價",
+        "最新收盤",
+        "target price",
+        "price target",
         "天氣",
         "地震",
         "颱風",
@@ -772,6 +781,10 @@ def _looks_like_market_intelligence_request(text: str) -> bool:
         "自選股",
         "股票",
         "股價",
+        "目標價",
+        "最新收盤",
+        "target price",
+        "price target",
         "走勢",
         "籌碼",
         "分點",

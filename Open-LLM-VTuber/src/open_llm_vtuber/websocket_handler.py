@@ -993,6 +993,15 @@ class WebSocketHandler:
         """
         msg_type = data.get("type")
         role = self.client_roles.get(client_uid, "frontend")
+        if msg_type == "tool-review-decision":
+            context = self.client_contexts.get(client_uid)
+            reviews = getattr(getattr(context, "tool_executor", None), "reviews", None)
+            if role == "qt-primary" and reviews:
+                receipt = reviews.resolve(data)
+                if receipt:
+                    await websocket.send_text(json.dumps(dict(type="tool-review-receipt",
+                        review_id=data["review_id"], **receipt)))
+            return
         if role == "launcher-console" and msg_type in {
             *MessageType.CONVERSATION.value, *MessageType.GROUP.value, "interrupt-signal",
         }:
@@ -1060,6 +1069,10 @@ class WebSocketHandler:
 
     async def handle_disconnect(self, client_uid: str) -> None:
         """Handle client disconnection"""
+        context = self.client_contexts.get(client_uid)
+        reviews = getattr(getattr(context, "tool_executor", None), "reviews", None)
+        if reviews:
+            reviews.disconnect()
         for output in self.primary_outputs.values():
             output.disconnect(client_uid)
         self.primary_outputs.pop(client_uid, None)
@@ -1306,6 +1319,20 @@ class WebSocketHandler:
                 identity=({key: data[key] for key in ("client_uid", "conf_uid", "context_id", "history_uid")}
                           if "context_id" in data else None),
             )
+            context = self.client_contexts[client_uid]
+            executor = getattr(context, "tool_executor", None)
+            if executor is not None:
+                from kuro_launcher.tool_review import ToolReviews
+                def identity():
+                    if (self.client_contexts.get(client_uid) is not context or context.tool_executor is not executor
+                            or getattr(context, "qt_profile_switching", False)
+                            or self.client_roles.get(client_uid) != "qt-primary"):
+                        return {}
+                    current = self._history_identity(context)
+                    return dict(client_uid=client_uid, context_id=current["context_id"], conf_uid=current["conf_uid"],
+                                history_uid=context.history_uid or "")
+                executor.reviews = ToolReviews.paired(
+                    executor.reviews, data.get("review_verifier"), identity, websocket.send_text)
             self.primary_outputs[client_uid] = output
         await handle_conversation_trigger(
             msg_type=data.get("type", ""),

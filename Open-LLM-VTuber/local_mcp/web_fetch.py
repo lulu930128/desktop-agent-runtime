@@ -151,7 +151,8 @@ def bounded_research(function):
             with anyio.fail_after(60.0):
                 return await function(*args, **kwargs)
         except (TimeoutError, asyncio.TimeoutError):
-            return "Research partial: operation_timeout; no completeness or freshness claim."
+            from owner_outcome import Failure
+            return Failure("Research partial: operation_timeout; no completeness or freshness claim.", "timeout")
         finally:
             budget.reset(token)
     return wrapped

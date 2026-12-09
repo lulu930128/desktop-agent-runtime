@@ -32,6 +32,7 @@ class ManagedProc:
     def stop(self):
         if self.popen and self.popen.poll() is None:
             taskkill_tree(self.popen.pid)
+            self.popen.wait(timeout=4)
 
 
 def _pump_stream(stream, out_f: TextIO, combined_f: TextIO, prefix: str):

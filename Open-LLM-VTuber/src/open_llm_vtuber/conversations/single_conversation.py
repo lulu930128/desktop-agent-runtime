@@ -386,6 +386,8 @@ def _store_tool_status_event(
             "tool_name": tool_name,
             "status": status,
             "content_preview": content_preview,
+            **{key:output_item[key] for key in ("stage","reason_code","owner_code","outcome",
+                "may_have_executed","result_received","review_id") if key in output_item},
         },
     )
 
