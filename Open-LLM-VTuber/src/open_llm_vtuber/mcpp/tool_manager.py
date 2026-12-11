@@ -1,10 +1,11 @@
 import asyncio
+import json
 
 from loguru import logger
 from copy import deepcopy
 from .tool_catalog_manager import ToolCatalog, ToolRoute, normalize_thinking_power
 from .turn_scope import TurnScope
-from .tool_identity import canonical_id, legacy_canonical
+from .tool_identity import split_identity, canonical_id, legacy_canonical
 from typing import Dict, Any, List, Literal
 
 from .types import FormattedTool
@@ -12,7 +13,9 @@ from .tool_schema import validate_arguments, schema_digest
 
 DISCOVERY = "kuro_discover"
 DISCOVERY_DESCRIPTION = (
-    "Search installed MCP tools by service, name or description. Omit query to browse. "
+    "Search installed MCP tools by service, name, description or input schema. Omit query to browse. "
+    "Queries are literal. If there are no matches, inspect the index and load the relevant schemas. "
+    "Use source descriptions and parameter choices to distinguish similar tools. "
     "Tools marked confirmation_required can be loaded but need native user approval. Pass load with exact canonical names to expose those schemas in the NEXT model call. "
     "Each load replaces the previous selection. Repeat as often as needed. "
     "Set refresh to re-list services after a connection or schema change."
@@ -25,9 +28,8 @@ DISCOVERY_SCHEMA = {"type": "object", "properties": {
 
 class ToolSelection:
     """Provider schemas and unresolved side effects scoped to one interaction loop."""
-    def __init__(self, manager, mode, scope=TurnScope(), evidence=None):
+    def __init__(self, manager, mode, scope=TurnScope()):
         self.scope = scope
-        self.evidence = evidence
         self.manager = manager
         self.mode = mode
         self.names = []
@@ -43,19 +45,21 @@ class ToolSelection:
         else:
             bootstrap = {"type": "function", "function": {**descriptor, "parameters": DISCOVERY_SCHEMA, "strict": False}}
             available = self.manager._tools_by_name_openai
-        visible = [name for name in self.names if name in available and self.scope.allows(name, {})]
+        visible = [name for name in self.names if name in available and split_identity(name)[0] not in self.manager._dirty and self.scope.allows(name, {})]
         self.advertised = {name: self.manager.tools[name] for name in visible}
         return [bootstrap, *(available[name] for name in visible)]
 
     async def discover(self, arguments, policy):
         validate_arguments(DISCOVERY_SCHEMA, arguments)
-        if arguments.get("refresh"):
-            services = [name for name in self.manager.enabled_servers
+        services = [name for name in self.manager.enabled_servers
                         if (not arguments.get("service") or arguments["service"] == name)
                         and (not self.scope.omi_only or name == "omi-search")
                         and (not self.scope.local_only or name in ("project-workspace", "kuro-filesystem", "kuro-web"))]
+        if arguments.get("refresh"):
             await self.manager.refresh(services)
             self.refreshed = services
+        else:
+            await self.manager.refresh_changed(services)
         inventory = self.manager.inventory(policy)
         rows = [r if self.scope.allows(r["name"], {}) else
                 dict(r, allowed=False, reason_code="turn_source_restricted") for r in inventory["tools"]]
@@ -71,7 +75,7 @@ class ToolSelection:
                 # An owner-scoped wire name identifies the same tool as its canonical ID.
                 canonical = canonical_id(service, name) if service and name and "::" not in name else name
                 canonical = self.manager.resolve_tool_name(canonical)
-                if canonical in allowed and (not service or canonical.startswith(service + "::")):
+                if canonical in allowed and (not service or split_identity(canonical)[0] == service):
                     if canonical not in requested:
                         requested.append(canonical)
                 else:
@@ -80,19 +84,44 @@ class ToolSelection:
                 self.names = requested
         query = arguments.get("query", "").casefold().split()
         service = arguments.get("service")
+        # Show source-defined choices before loading a schema. Similar tool
+        # descriptions alone may not distinguish filters or origins.
+        for row in rows:
+            info = self.manager.tools.get(row["name"])
+            row["choices"] = {key: prop["enum"] for key, prop in
+                              (info.input_schema.get("properties", {}) if info else {}).items()
+                              if isinstance(prop, dict) and "enum" in prop}
+
+        def matches_query(row):
+            if not query:
+                return True
+            info = self.manager.tools.get(row["name"])
+            schema = json.dumps(info.input_schema, ensure_ascii=False) if info else ""
+            text = " ".join((row["name"], row["description"], schema)).casefold()
+            return all(word in text for word in query)
+
         matches = [r for r in rows if ("load" not in arguments or query or r["name"] in self.names)
                    and (not service or r["service"] == service)
-                   and all(word in (r["name"] + " " + r["description"]).casefold() for word in query)]
+                   and matches_query(r)]
         owners = {self.manager.tools[n].related_server for n in self.names if n in self.manager.tools}
+        if service and any(r["service"] == service and r["name"] in allowed for r in rows):
+            owners.add(service)
         instructions = {s: result.instructions for s, result in
                         (self.manager.adapter.discovery_results.items() if self.manager.adapter else ())
                         if s in owners and result.instructions}
         status = ("partial" if requested else "unavailable") if unavailable else "discovered"
-        return {"status": status, "services": inventory["services"], "loaded": list(self.names),
+        outputs = {n: self.manager.tools[n].output_schema for n in self.names
+                   if self.manager.tools[n].output_schema is not None}
+        # A literal miss (including translated queries) is not an empty registry.
+        index = []
+        if not matches and (query or unavailable):
+            index = [{"name":r["name"], "description":r["description"], "choices":r["choices"]} for r in rows
+                     if r["name"] in allowed and (not service or r["service"] == service)]
+        return {"available_on_miss": index, "output_schemas": outputs, "status": status, "services": inventory["services"], "loaded": list(self.names),
                 "unavailable": unavailable, "details": [r for r in rows if r["name"] in unavailable],
                 "recovery": "Use loaded schemas on the next call. Browse the service for unavailable names." if unavailable else "",
                 "owner_instructions": instructions,
-                "matches": [{k: r[k] for k in ("name", "operation", "allowed", "reason_code", "description")} for r in matches]}
+                "matches": [{k: r[k] for k in ("name", "operation", "allowed", "reason_code", "description", "choices")} for r in matches]}
 
 
 class ToolManager:
@@ -140,7 +169,8 @@ class ToolManager:
         self.adapter = None
         self.enabled_servers = []
         self._refresh_lock = asyncio.Lock()
-        self._tool_catalog = tool_catalog or ToolCatalog.load_default()
+        self._dirty = {}
+        self._tool_catalog = tool_catalog
         self._thinking_power = normalize_thinking_power(thinking_power)
         self._last_route: ToolRoute | None = None
         self._last_inventory_question = False
@@ -153,6 +183,20 @@ class ToolManager:
         self.adapter = adapter
         self.enabled_servers = list(enabled_servers)
 
+    def invalidate(self, service):
+        if service in self.enabled_servers:
+            self._dirty[service] = object()
+
+    def observe(self, service, result):
+        old = self.adapter.discovery_results.get(service) if self.adapter else None
+        if not old or (old.schema_digest, old.instructions) != (result.schema_digest, result.instructions):
+            self.invalidate(service)
+
+    async def refresh_changed(self, services=None):
+        changed = [s for s in self._dirty if services is None or s in services]
+        if changed:
+            await self.refresh(changed)
+
     async def refresh(self, services=None):
         if self.adapter is None:
             return
@@ -164,6 +208,7 @@ class ToolManager:
             services = self.enabled_servers if services is None else services
             if not services:
                 return
+            pending = dict(self._dirty)
             _, updated = await adapter.get_server_and_tool_info(services)
             # Keep other owners' snapshots when refreshing a single service.
             for service, result in self.adapter.discovery_results.items():
@@ -172,16 +217,18 @@ class ToolManager:
             if "project-workspace" not in services:
                 adapter.workspace_scope = self.adapter.workspace_scope
             adapter.exposure_errors.update({n: reason for n, reason in self.adapter.exposure_errors.items()
-                                            if n.partition("::")[0] not in services})
+                                            if split_identity(n)[0] not in services})
             tools = {n: deepcopy(info) for n, info in self.tools.items() if info.related_server not in services}
             tools.update(updated)
             openai, claude = adapter.format_tools_for_api(tools)
             adapter.schema_errors.update({n: reason for n, reason in self.adapter.schema_errors.items()
-                                          if n.partition("::")[0] not in services})
+                                          if split_identity(n)[0] not in services})
             adapter._last_formatted_tools_dict = tools
             fresh = ToolManager(openai, claude, tools, self._tool_catalog, self._thinking_power)
             fresh.bind_discovery(adapter, self.enabled_servers)
             fresh._refresh_lock = self._refresh_lock
+            fresh._dirty = {k: token for k, token in self._dirty.items()
+                            if k not in services or pending.get(k) is not token}
             self.__dict__.update(fresh.__dict__)
 
     def inventory(self, policy):
@@ -189,14 +236,20 @@ class ToolManager:
         discovered = self.adapter.discovery_results if self.adapter else {}
         for service in self.enabled_servers:
             result = discovered.get(service)
+            if service in self._dirty:
+                services[service] = dict(connected=False, count=None, reason="refresh_required")
+                continue
             services[service] = {"connected": bool(result and result.complete),
                                  "count": len(result.tools) if result and result.complete else None,
                                  "reason": result.reason if result else "not_configured",
-                                 "observed_at": result.observed_at if result else ""}
+                                 "observed_at": result.observed_at if result else "",
+                                 "peer_name": getattr(result, "peer_name", ""),
+                                 "peer_version": getattr(result, "peer_version", ""),
+                                 "schema_digest": getattr(result, "schema_digest", "")}
         if "project-workspace" in services and getattr(self.adapter, "workspace_scope", None):
             services["project-workspace"]["scope"] = dict(self.adapter.workspace_scope)
         for service, result in discovered.items():
-            if not result.complete:
+            if not result.complete or service in self._dirty:
                 continue
             for tool in result.tools:
                 name = canonical_id(service, tool.name)
@@ -209,6 +262,8 @@ class ToolManager:
                 rows.append({"name": name, "service": service, "label": tool.title or (hint.title if hint else None) or tool.name,
                              "description": tool.description or "",
                              "input_schema_sha256": schema_digest(tool.inputSchema),
+                             "output_schema_sha256": schema_digest(tool.outputSchema),
+                             "model_exposed": exposed,
                              "operation": operation, "allowed": exposed and decision.allowed,
                              "reason_code": decision.reason_code if exposed else
                              self.adapter.schema_errors.get(name) or self.adapter.exposure_errors.get(name, "not_model_exposed")})
@@ -259,6 +314,8 @@ class ToolManager:
             )
 
     def get_tool_catalog_prompt(self) -> str:
+        # Legacy catalog API only. Live chat uses ToolSelection.
+        self._tool_catalog = self._tool_catalog or ToolCatalog.load_default()
         return self._tool_catalog.format_prompt_summary(
             list(self.tools.keys()),
             thinking_power=self._thinking_power,
@@ -268,6 +325,8 @@ class ToolManager:
         return self._last_route
 
     def get_last_route_prompt(self) -> str:
+        # Legacy catalog API only. Live chat uses ToolSelection.
+        self._tool_catalog = self._tool_catalog or ToolCatalog.load_default()
         route_prompt = self._tool_catalog.format_route_prompt(self._last_route)
         if not self._last_inventory_question:
             return route_prompt
@@ -298,6 +357,8 @@ class ToolManager:
             "工具" in query or "tools" in query or "tool list" in query
             or "除了omi" in compact or "除了omi呢" in compact
         )
+        # Legacy catalog API only. Live chat uses ToolSelection.
+        self._tool_catalog = self._tool_catalog or ToolCatalog.load_default()
         if not self._tool_catalog.enabled:
             self._last_route = None
             return full_tools

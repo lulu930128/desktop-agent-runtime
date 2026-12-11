@@ -77,6 +77,7 @@ export function isImeSubmit(event: Pick<KeyboardEvent, "key" | "isComposing" | "
 export function installPresentationGuards(transport: OwnerTransport): void {
   installWindowGestures(transport);
   const projectAssistantSettings = installAssistantSettings(transport);
+  const projectPlayback = installPlayback(transport);
   const projectChatSpeechSettings = installChatSpeechSettings(transport);
   const projectToolSettings = installToolSettings(transport);
   const projectSources = installSourceOverview();
@@ -107,6 +108,7 @@ export function installPresentationGuards(transport: OwnerTransport): void {
     for (const node of document.querySelectorAll('[data-runtime-status]')) node.remove();
     projectAssistantSettings();
     projectChatSpeechSettings();
+    projectPlayback();
     projectToolSettings();
     projectSources(data);
     projectAttachments();
@@ -233,6 +235,174 @@ export function installHistoryListGuards(transport: Pick<OwnerTransport, "on">):
     else opening = true;
   }, true);
   return project;
+}
+
+type Playback = {
+  instanceId:string; revision:number; volume:number; restore:number; persisted:boolean;
+  connected:boolean; busy:boolean; confUid:string; preview:string;
+};
+
+export function installPlayback(transport: Pick<OwnerTransport,"call"|"on">): () => void {
+  const panel = document.createElement("section");
+  panel.className = "settings-group playback-settings";
+  function element<K extends keyof HTMLElementTagNameMap>(parent:HTMLElement, tag:K, text="", cls="") {
+    const node = document.createElement(tag);
+    node.className = cls; node.textContent = text; parent.appendChild(node); return node;
+  }
+  const header = element(panel,"div","","settings-group-header");
+  element(header,"h2","語音播放");
+  element(header,"span","所有角色共用");
+  const row = element(panel,"div","","playback-row");
+  const label = element(row,"label","桌寵音量");
+  const slider = element(row,"input");
+  slider.type="range"; slider.id=label.htmlFor="pet-volume"; slider.min="0"; slider.max="100"; slider.step="1";
+  const percent = element(row,"output");
+  percent.htmlFor.add(slider.id);
+  const actions = element(panel,"div","","playback-actions");
+  const mute = element(actions,"button","靜音","quiet-button");
+  const preview = element(actions,"button","試聽目前角色","quiet-button");
+  const retry = element(actions,"button","重新讀取","quiet-button");
+  for (const button of [mute,preview,retry]) button.type="button";
+  const status = element(actions,"span","","playback-status");
+  status.setAttribute("role","status");
+  element(panel,"p","調整時立即生效，放開後自動儲存。只影響桌寵語音。","settings-note");
+  let current:Playback|null=null, volume=50, restore=50;
+  let flight=false, editing=false, dragging=false, keyboard=false, generation=0;
+  let gain:{action:string,volume:number,restore:number,commit:boolean}|null=null;
+  let sampleAction="", samplePending=false, saving=false;
+  let warning="", timer:number|undefined;
+  const playing=()=>current?.preview==="starting" || current?.preview==="playing";
+  const dirty=()=>editing || saving || !!gain;
+  function render() {
+    slider.disabled=mute.disabled=!current;
+    if (slider.valueAsNumber!==volume) slider.value=String(volume);
+    slider.setAttribute("aria-valuetext",volume===0?"已靜音":volume+"%");
+    percent.value=current?volume+"%":"—";
+    mute.textContent=current && volume===0?"恢復 "+restore+"%":"靜音";
+    preview.textContent=playing()?"停止試聽":"試聽目前角色";
+    preview.disabled=!current || samplePending || !!sampleAction || (!playing() &&
+      (!current.connected || current.busy || !["kuro_01","yumi_01"].includes(current.confUid)));
+    retry.hidden=!!current && (current.persisted || dirty());
+    retry.textContent=current?"儲存音量":"重新讀取";
+    const sample=current?.preview;
+    status.textContent=warning || (!current?"正在連接桌寵…":editing?"調整中…":dirty()?"正在儲存…":
+      sample==="failed"?"試聽失敗":sample==="starting"?"準備播放…":
+      playing()?(volume?"試聽中":"試聽中，已靜音"):!current.persisted?"音量尚未儲存":
+      !current.connected?"角色尚未連線":current.busy?"對話中，暫停試聽":volume===0?"已靜音":"音量已套用");
+    status.classList.toggle("is-error",!!warning || sample==="failed");
+  }
+  function poll() {
+    window.clearTimeout(timer);
+    if (panel.isConnected) timer=window.setTimeout(()=>{
+      if (!panel.isConnected) return;
+      if (!dirty() && !flight) void pump(true); else poll();
+    },playing()?350:2000);
+  }
+  function accept(result:any) {
+    if (!result?.ok || !result.instanceId || !Number.isInteger(result.volume) ||
+        !Number.isInteger(result.restore) || !Number.isInteger(result.revision)) return false;
+    if (current && current.instanceId!==result.instanceId) clearInput();
+    current=result;
+    return true;
+  }
+  function clearInput() {
+    gain=null; sampleAction=""; editing=dragging=keyboard=false;
+  }
+  async function pump(read=false) {
+    if (flight || (!read && !gain && !sampleAction)) return;
+    // Coalesce only gain changes. Stop survives a pending save and takes
+    // priority over the next gain. Attach the latest revision at dispatch.
+    const sample=sampleAction==="stop-preview" || !gain ? sampleAction : "";
+    const action=sample?{action:sample}:gain;
+    if (sample) sampleAction=""; else gain=null;
+    const epoch=generation;
+    flight=true; samplePending=!!sample; saving=!!action && !sample;
+    render();
+    try {
+      const result=action && current
+        ? await transport.call("changePlayback",{...action,instanceId:current.instanceId,revision:current.revision})
+        : await transport.call("getPlayback");
+      if (epoch!==generation) return;
+      if (!accept(result)) {
+        const errors:Record<string,string>={
+          "playback-save-failed":"儲存失敗，請再儲存音量。",
+          "preview-unavailable":"試聽無法使用，請確認角色與本機試聽音檔。",
+          "preview-busy":"已有語音播放或對話進行中。",
+          "stale-playback":"音量已在別處變更。"
+        };
+        throw new Error(errors[result?.error] || "無法確認桌寵狀態。");
+      }
+      if (action || !warning || warning==="桌寵未連線，請重新讀取。") warning="";
+    } catch (err) {
+      if (epoch!==generation) return;
+      warning=err instanceof Error?err.message:"無法確認播放狀態。";
+      // Read once after an uncertain write. Never replay the failed action.
+      let actual;
+      if (action) {
+        try { actual=await transport.call("getPlayback"); } catch { actual=null; }
+      }
+      if (epoch!==generation) return;
+      if (!accept(actual)) {
+        current=null; clearInput(); warning="桌寵未連線，請重新讀取。";
+      }
+    } finally {
+      flight=samplePending=saving=false;
+      if (current && !dirty()) { volume=current.volume; restore=current.restore; }
+      render(); poll();
+      if (epoch!==generation) void pump(true);
+      else if (gain || sampleAction) void pump();
+    }
+  }
+  function set(value:number,commit:boolean) {
+    if (!current) return;
+    volume=value;
+    if (volume>0) restore=volume;
+    editing=!commit; warning="";
+    gain={action:"set-playback",volume,restore,commit};
+    render(); void pump();
+  }
+  function finish() {
+    dragging=keyboard=false;
+    if (editing) set(volume,true);
+  }
+  slider.addEventListener("input",()=>set(slider.valueAsNumber,false));
+  slider.addEventListener("pointerdown",event=>{
+    dragging=true;
+    if (event.isTrusted) slider.setPointerCapture(event.pointerId);
+  });
+  slider.addEventListener("keydown",event=>{
+    if (/^(Arrow|Page|Home|End)/.test(event.key)) keyboard=true;
+  });
+  slider.addEventListener("change",()=>{
+    if (!dragging && !keyboard) {
+      if (!editing && slider.valueAsNumber!==volume) set(slider.valueAsNumber,true);
+      else finish();
+    }
+  });
+  for (const name of ["lostpointercapture","keyup","blur"]) slider.addEventListener(name,finish);
+  for (const name of ["pointerup","pointercancel"]) window.addEventListener(name,()=>{
+    if (dragging) finish();
+  },true);
+  mute.addEventListener("click",()=>set(volume===0?restore:0,true));
+  preview.addEventListener("click",()=>{
+    if (!current || preview.disabled) return;
+    sampleAction=playing()?"stop-preview":"preview-voice"; render(); void pump();
+  });
+  retry.addEventListener("click",()=>{
+    if (current && !current.persisted) set(volume,true);
+    else void pump(true);
+  });
+  function reset() {
+    generation++; current=null; clearInput(); warning="";
+    render(); if (panel.isConnected) void pump(true);
+  }
+  transport.on("onIdentityChange",reset);
+  return ()=>{
+    if (document.querySelector(".settings-nav-item.is-active strong")?.textContent!=="語音與感知") return;
+    const content=document.querySelector<HTMLElement>(".settings-content");
+    if (!content || content.firstElementChild===panel) return;
+    content.prepend(panel); render(); void pump(true);
+  };
 }
 
 export function validChatSpeechSettings(value: any): boolean {

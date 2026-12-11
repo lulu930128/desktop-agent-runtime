@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 import re
 
-from .tool_identity import legacy_canonical
+from .tool_identity import split_identity, legacy_canonical
 
 
 def instructions(text):
@@ -34,7 +34,7 @@ class TurnScope:
     cached: bool = False
 
     def allows(self, name, args):
-        owner, _, tool = legacy_canonical(name).partition("::")
+        owner, tool = split_identity(legacy_canonical(name))
         if self.disabled or (self.omi_only and owner != "omi-search"):
             return False
         if self.local_only:
@@ -72,7 +72,7 @@ class TurnScope:
     def prepare(self, name, args, schema):
         if (not self.local_only and name == "kuro-schedule::schedule_list"
                 and (self.no_web or self.cached) and isinstance(args, dict)):
-            args = dict(args, cacheOnly=True)
+            args = {"cacheOnly": True, **args}
         if name.startswith("omi-search::") and (self.cached or self.no_web) and isinstance(args, dict):
             args = dict(args)
             for key, value in (("realtime_policy", "cache_only"), ("refresh_if_missing", False)):

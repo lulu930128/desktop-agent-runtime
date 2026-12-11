@@ -1,0 +1,69 @@
+// A drag changes the live target only. Other shell saves see the last commit.
+function createPlayback(initial, persist, send, sample) {
+  let saved = { ...initial };
+  let target = { ...saved, revision: 0 };
+  let tail = Promise.resolve();
+
+  function status(actual) {
+    const applied = actual?.revision === target.revision && actual.volume === target.volume &&
+      (actual.audioVolume == null || Math.abs(actual.audioVolume - target.volume / 100) < 1e-6);
+    return {
+      ...target, asset: actual?.asset ?? null, applied, persisted: applied && saved.volume === target.volume && saved.restore === target.restore,
+      audioVolume: actual?.audioVolume ?? null, preview: actual?.preview ?? "unavailable",
+      confUid: actual?.confUid ?? "", busy: !!actual?.busy
+    };
+  }
+
+  async function apply(action, data) {
+    if (data.revision !== target.revision) return { ok: false, error: "stale-playback" };
+    if (action === "set-playback") {
+      const { volume, restore, commit } = data;
+      if (!Number.isInteger(volume) || volume < 0 || volume > 100 ||
+          !Number.isInteger(restore) || restore < 1 || restore > 100 || typeof commit !== "boolean")
+        return { ok: false, error: "invalid-volume" };
+      // Publish before awaiting IPC so a concurrent renderer bootstrap gets the new target.
+      target = { volume, restore: volume > 0 ? volume : restore, revision: target.revision + 1 };
+      const actual = await send({ action, ...target });
+      if (!status(actual).applied) return { ok: false, error: "playback-unconfirmed" };
+      if (commit) {
+        const next = { volume, restore: target.restore };
+        try { persist(next); saved = next; }
+        catch { return { ok: false, error: "playback-save-failed" }; }
+      }
+      return { ok: true, playback: status(actual) };
+    }
+    const payload = { action, revision: target.revision };
+    if (action === "preview-voice") {
+      const voice = data.voice;
+      if (!((voice === "kuro" && data.confUid === "kuro_01") || (voice === "yuki" && data.confUid === "yumi_01"))) return { ok: false, error: "preview-unavailable" };
+      payload.confUid = data.confUid;
+      try { payload.audio = sample(voice); }
+      catch { return { ok: false, error: "preview-unavailable" }; }
+    } else if (action !== "stop-preview") return { ok: false, error: "invalid-preview" };
+    const actual = await send(payload);
+    if (actual?.error || !status(actual).applied)
+      return { ok: false, error: actual?.error || "playback-unconfirmed" };
+    if (action === "preview-voice" && !["starting","playing"].includes(actual.preview))
+      return { ok: false, error: "preview-unavailable" };
+    return { ok: true, playback: status(actual) };
+  }
+
+  return {
+    bootstrap: () => ({ ...target }),
+    status,
+    async reconcile(actual) {
+      // Lost IPC or reload during a drag. Only reapply the current gain, never
+      // a save or a sample. The renderer rejects older revisions.
+      if (Number.isSafeInteger(actual?.revision) && actual.revision < target.revision) {
+        actual = await send({ action: "set-playback", ...target });
+      }
+      return status(actual);
+    },
+    command(action, data) {
+      const result = tail.then(() => apply(action, data));
+      tail = result.catch(() => {});
+      return result;
+    }
+  };
+}
+module.exports = { createPlayback };

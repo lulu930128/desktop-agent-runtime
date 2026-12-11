@@ -1,12 +1,13 @@
+from uuid import uuid4
 import json
 import hashlib
 from contextlib import asynccontextmanager
 import datetime
 import asyncio
 from .privacy import argument_summary, project, safe_text, secret_values
-from .tool_identity import canonical_id, legacy_name
+from .tool_identity import split_identity, canonical_id, legacy_name
 from .tool_schema import validate_arguments, SchemaError, schema_digest
-from .tool_result import ToolResult
+from .tool_result import ToolResult, excerpt, evidence_limits
 from loguru import logger
 from typing import (
     Dict,
@@ -21,7 +22,6 @@ from .types import ToolCallObject
 from .mcp_client import MCPClient
 from .tool_manager import ToolManager, ToolSelection, DISCOVERY
 from .tool_policy_manager import ToolPolicy, ToolPolicyDecision
-from .tool_catalog_manager import normalize_thinking_power
 
 
 def _workspace_operation_id(value):
@@ -41,6 +41,9 @@ class ToolExecutor:
     ):
         self._mcp_client = mcp_client
         self._tool_manager = tool_manager
+        if isinstance(mcp_client, MCPClient) and tool_manager is not None:
+            mcp_client.on_invalidate = tool_manager.invalidate
+            mcp_client.on_discovered = tool_manager.observe
         self._tool_policy = ToolPolicy.load_default()
         self._disk_digest = self._tool_policy.digest
         self.reviews = None
@@ -48,7 +51,6 @@ class ToolExecutor:
         self._completed_writes = {}
         self._redacted_windows = {}
         self._turn_lock = asyncio.Lock()
-        self._thinking_power = normalize_thinking_power(thinking_power)
 
     @asynccontextmanager
     async def turn_session(self):
@@ -236,27 +238,32 @@ class ToolExecutor:
                 continue
             server = item.get("mcp_server")
             tool_name = item.get("tool")
-            arguments_str = item.get("arguments")
-            if all([server, tool_name, arguments_str]):
+            if not isinstance(tool_name, str) or not tool_name:
+                continue
+            args = item.get("arguments", {})
+            if isinstance(args, str):
                 try:
-                    args_dict = json.loads(arguments_str)
-                    parsed_tools.append(
-                        {
-                            "name": DISCOVERY if tool_name == DISCOVERY else tool_name if tool_name.startswith(canonical_id(server, "_")[:-1]) else canonical_id(server, tool_name),
-                            "server": server,
-                            "args": args_dict,
-                            "id": f"prompt_tool_{len(parsed_tools)}",
-                        }
-                    )
-                    logger.info("Parsed tool call from prompt JSON.")
-                except json.JSONDecodeError:
-                    logger.error(
-                        "Failed to decode arguments JSON in prompt mode tool call"
-                    )
-                except Exception as e:
-                    logger.error('Error processing prompt mode tool dict; payload details omitted.')
-            else:
-                logger.warning("Skipping invalid tool structure in prompt mode JSON")
+                    args = json.loads(args)
+                except ValueError:
+                    continue
+            if not isinstance(args, dict):
+                continue
+            name = self._tool_manager.resolve_tool_name(tool_name)
+            if tool_name == DISCOVERY:
+                name = DISCOVERY
+            elif server:
+                if not isinstance(server, str):
+                    continue
+                prefix = canonical_id(server, "_")[:-1]
+                if name in self._tool_manager.tools and not name.startswith(prefix):
+                    # A raw name can be shared by owners. Never cross an explicit boundary.
+                    if canonical_id(server, tool_name) not in self._tool_manager.tools:
+                        continue
+                    name = canonical_id(server, tool_name)
+                elif not name.startswith(prefix):
+                    name = canonical_id(server, tool_name)
+            parsed_tools.append({"name": name, "server": server, "args": args,
+                                 "id": "prompt_" + uuid4().hex})
         return parsed_tools
 
     async def execute_tools(
@@ -267,7 +274,6 @@ class ToolExecutor:
     ) -> AsyncIterator[Dict[str, Any]]:
         """Execute tools and yield status updates."""
         tool_results_for_llm = []
-        market_evidence = False
         # Freeze exactly the descriptors sent for this model request. Discovery
         # in the same batch cannot authorize a new or changed schema.
         snapshot = selection.advertised if selection else None
@@ -324,14 +330,14 @@ class ToolExecutor:
                     is_error = discovery["status"] not in ("discovered", "partial")
                     if tool_input.get("refresh") and isinstance(self._mcp_client, MCPClient):
                         for server in selection.refreshed:
-                            self._mcp_client.invalidate(server)
+                            await self._mcp_client.retire(server)
                 except SchemaError as exc:
                     discovery = {"status": "schema_invalid", "diagnostics": exc.diagnostics}
                     is_error = True
                 reason = discovery["status"]
                 if is_error:
                     services = discovery.get("services", {})
-                    requested_services = {n.partition("::")[0] for n in discovery.get("unavailable", [])}
+                    requested_services = {split_identity(n)[0] for n in discovery.get("unavailable", [])}
                     if isinstance(tool_input, dict) and tool_input.get("service"):
                         requested_services = {tool_input["service"]}
                     if len(requested_services) == 1:
@@ -354,7 +360,6 @@ class ToolExecutor:
                     f"Resolved API tool name '{api_tool_name}' to MCP tool '{tool_name}'."
                 )
 
-            tool_input = self._apply_thinking_power(tool_name, tool_input)
 
             info = self._tool_manager.get_tool(tool_name)
             if selection and info:
@@ -363,7 +368,7 @@ class ToolExecutor:
             stage = "validation" if policy_decision.reason_code in ("invalid_arguments", "schema_changed") else "policy"
             if not info:
                 stage = "discovery"
-                service = tool_name.partition("::")[0]
+                service = split_identity(tool_name)[0]
                 adapter = self._tool_manager.adapter
                 result = adapter.discovery_results.get(service) if adapter else None
                 if result and not result.complete:
@@ -415,7 +420,7 @@ class ToolExecutor:
                          ensure_ascii=True).encode()).hexdigest())
             approval = None
             review_id = None
-            oid = args.get("operation_id") or args.get("operationId") or args.get("idempotencyKey")
+            oid = args.get("operation_id") or args.get("operationId") or args.get("idempotencyKey") or args.get("idempotency_key") or args.get("requestId") or args.get("request_id")
             target = (args.get("root"), _workspace_path(args.get("path")))
             if schedule_write:
                 target = hashlib.sha256(json.dumps(wire,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
@@ -438,10 +443,24 @@ class ToolExecutor:
                 if operation in self._uncertain_writes and not (
                         schedule_write and oid and self._uncertain_writes[operation] == (oid,target)):
                     original, _ = self._uncertain_writes[operation]
+                    oid = original
                     stage = "readback"
                     policy_decision = ToolPolicyDecision(False, "blocked",
                         "Outcome unknown. Read the owner's receipt. Do not resend. Original operation_id="
                         + safe_text(original or "unavailable"), "result_unknown")
+            def cancellation(sent):
+                unknown = bool(sent and info and not info.read_only)
+                if unknown:
+                    self._uncertain_writes[operation] = oid, target
+                return dict(type="tool_call_status", tool_id=tool_id, tool_name=tool_name,
+                            status="error", stage="transport" if sent else "pre_dispatch",
+                            execution_status="unknown" if unknown else "cancelled", reason_code="cancelled",
+                            outcome="result_unknown" if unknown else "cancelled",
+                            may_have_executed=sent, result_received=False, receipt_key=list(operation),
+                            operation_id=safe_text(oid) if oid else "",
+                            content="Cancelled after dispatch. Outcome unconfirmed." if sent else "Cancelled before dispatch.",
+                            timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())
+
             reviews = self.reviews
             if policy_decision.reason_code == "confirmation_required" and reviews and selection and info:
                 checked = self.check_call(tool_name, tool_input, reviewed=True)
@@ -451,9 +470,13 @@ class ToolExecutor:
                     digest = self._tool_policy.digest
                     schema = schema_digest(info.input_schema)
                     identity = reviews.identity()
-                    review_id, decision = await reviews.request(
-                        tool_name, tool_input, project(tool_input, secrets=secret_values(tool_input)),
-                        digest, schema, tool_id)
+                    try:
+                        review_id, decision = await reviews.request(
+                            tool_name, tool_input, project(tool_input, secrets=secret_values(tool_input)),
+                            digest, schema, tool_id)
+                    except asyncio.CancelledError:
+                        yield cancellation(False)
+                        raise
                     stage = "confirmation"
                     if decision == "approved":
                         approval = (reviews, identity, digest, schema, tool_name,
@@ -472,6 +495,7 @@ class ToolExecutor:
                     "tool_name": tool_name if self._tool_manager.get_tool(tool_name) else "Unavailable tool",
                     "status": policy_decision.status,
                     "stage": stage, "may_have_executed": False, "result_received": False,
+                    "receipt_key": list(operation), "operation_id": safe_text(oid) if oid else "",
                     "outcome": (policy_decision.reason_code if stage in ("selection", "discovery", "confirmation") else "schema_invalid" if policy_decision.reason_code in ("invalid_arguments", "schema_changed")
                                 else "result_unknown" if policy_decision.reason_code == "result_unknown" else "policy_denied"),
                     "reason_code": policy_decision.reason_code,
@@ -512,30 +536,25 @@ class ToolExecutor:
                     metadata,
                     content_items,
                 ) = await self.run_single_tool(tool_name, tool_id, tool_input, **({"approval":approval} if approval else {}))
-            except asyncio.CancelledError:
-                if info and not info.read_only:
-                    self._uncertain_writes[operation] = oid, target
-                yield {"type": "tool_call_status", "tool_id": tool_id, "tool_name": tool_name,
-                       "status": "error", "execution_status": "cancelled", "reason_code": "cancelled",
-                       "content": "Tool call cancelled; execution outcome may be unknown.",
-                       "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+            except asyncio.CancelledError as exc:
+                result = getattr(exc, "mcp_result", None)
+                event = cancellation(result.may_have_executed if result else True)
+                if review_id:
+                    reviews.receipts[review_id] = {k:event[k] for k in
+                        ("status","outcome","reason_code","operation_id","result_received","may_have_executed")}
+                yield event
                 raise
 
             # Determine content for status update and LLM result format
+            unresolved_before = set(self._uncertain_writes)
             if metadata.get("uncertain") and info and not info.read_only:
                 self._uncertain_writes[operation] = oid, target
             if "schedule_receipt" in metadata:
                 self._schedule_receipt(operation, oid, metadata["schedule_receipt"], selection)
             if "write_receipt" in metadata:
                 self._read_write_receipt(args, metadata["write_receipt"], selection)
-            if selection and selection.evidence and not is_error:
-                receipt = metadata.get("market_receipt")
-                if receipt is not None:
-                    selection.evidence.observe(tool_name, tool_input, receipt)
-                else:
-                    selection.evidence.partial(tool_name, text_content)
-                market_evidence = not selection.evidence.pending
-            status_content = safe_text(text_content, limit=2048)
+            settled = unresolved_before.difference(self._uncertain_writes)
+            status_content = excerpt(text_content, 2048)
             llm_formatted_content = text_content  # Default to text content for LLM
 
             if caller_mode == "Claude" and "claude_content" in metadata:
@@ -554,9 +573,11 @@ class ToolExecutor:
                 "execution_status": metadata.get("execution_status", "failed" if is_error else "succeeded"),
                 "reason_code": metadata.get("reason_code", ""),
                 "call_summary": argument_summary(tool_input),
-                "content": safe_text(status_content, limit=2048)
-                if not is_error
-                else safe_text(f"Error: {text_content}", limit=2048),
+                "content": status_content,
+                "source_fields": metadata.get("source_fields", []),
+                "operation_id": safe_text(oid) if oid else "",
+                "receipt_key": list(operation),
+                "settled": [list(key) for key in settled],
                 "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             }
 
@@ -564,7 +585,7 @@ class ToolExecutor:
             if metadata.get("uncertain"):
                 outcome = "result_unknown"
             elif not is_error:
-                outcome = "actual_success"
+                outcome = "reply_received"
             elif reason == "source_auth_denied":
                 outcome = "owner_denied"
             elif reason == "http_tool_denied":
@@ -585,12 +606,6 @@ class ToolExecutor:
 
             if "practice_readback" in metadata:
                 status_update["practice_readback"] = metadata["practice_readback"]
-
-            if tool_name == "omi-search::omi_ask":
-                from .market_preflight import build_omi_evidence_snapshot
-                evidence = metadata.get("omi_evidence") or build_omi_evidence_snapshot(text_content)
-                if evidence:
-                    status_update["omi_evidence"] = project(evidence)
 
             # Only the allowlisted result metadata is exposed; no arbitrary browser URLs.
             if tool_name == "stagehand_navigate" and not is_error:
@@ -615,7 +630,7 @@ class ToolExecutor:
         logger.info(
             f"Finished executing tools with {len(tool_results_for_llm)} results."
         )
-        yield {"type": "final_tool_results", "results": tool_results_for_llm, "market_evidence": market_evidence}
+        yield {"type": "final_tool_results", "results": tool_results_for_llm}
 
     def _log_schema_error(self, info, tool_id: str, exc: SchemaError, identity: str) -> None:
         if exc.code != "invalid_arguments":
@@ -642,15 +657,17 @@ class ToolExecutor:
         try:
             if info.schema_digest and schema_digest(info.input_schema) != info.schema_digest:
                 raise SchemaError("schema_changed")
-            tool_input = policy.prepare_arguments(identity, tool_input, info.input_schema)
             decision = policy.check(identity, tool_input, reviewed=reviewed)
             if not decision.allowed:
                 return ToolPolicyDecision(False, decision.status,
-                                          decision.reason + policy.argument_hint(identity), decision.reason_code)
+                                          decision.reason, decision.reason_code)
             validate_arguments(info.input_schema, tool_input)
+            denied = policy.check_defaults(identity, tool_input, info.input_schema)
+            if denied:
+                return denied
         except SchemaError as exc:
             self._log_schema_error(info, tool_id, exc, identity)
-            hint = policy.argument_hint(identity) if exc.code == "invalid_arguments" else ""
+            hint = ""
             if exc.code == "invalid_arguments":
                 hint = " " + json.dumps(list(exc.diagnostics), separators=(",", ":")) + hint
             return ToolPolicyDecision(False, "blocked", exc.code + hint, exc.code)
@@ -696,7 +713,6 @@ class ToolExecutor:
             if denied:
                 return True, denied, {"reason_code":denied, "stage":"policy",
                                       "result_received":False, "may_have_executed":False}, []
-            tool_input = self._tool_policy.prepare_arguments(identity, tool_input, tool_info.input_schema)
 
         if not tool_info:
             logger.error("Tool unavailable in ToolManager.")
@@ -737,7 +753,7 @@ class ToolExecutor:
                     is_error = result_dict.is_error
                     secrets = secret_values(tool_input)
                     text_content = result_dict.model_text(
-                        secrets=secrets, limit=65536 if legacy_name(identity).startswith("omi.") else 128*1024,
+                        secrets=secrets, limit=128*1024,
                     )
                     # Raw results remain local to this invocation; legacy consumers get a safe copy.
                     content_items = ([{"type": "text", "text": text_content}] if identity == "project-workspace::read_file"
@@ -747,15 +763,16 @@ class ToolExecutor:
                                 "may_have_executed": result_dict.may_have_executed,
                                 "result_received": result_dict.result_received,
                                 "execution_status": result_dict.status, "reason_code": result_dict.reason_code,
-                                "claude_content": result_dict.claude_content(secrets=secrets, limit=65536 if legacy_name(identity).startswith("omi.") else 128*1024)}
+                                "claude_content": result_dict.claude_content(secrets=secrets, limit=128*1024)}
+                    if identity != "project-workspace::read_file":
+                        metadata["source_fields"] = evidence_limits(
+                            [result_dict.structured_content, *result_dict.text_blocks], secrets=secrets)
                     metadata["uncertain"] = (not tool_info.read_only and result_dict.may_have_executed and
                         (result_dict.status == "unknown" or result_dict.reason_code in ("result_too_large", "output_schema_invalid")))
                     if identity in ("kuro-schedule::calendar_withdraw","kuro-schedule::calendar_receipt","kuro-schedule::google_write","kuro-schedule::local_schedule_write"):
                         metadata["schedule_receipt"] = result_dict
                     if identity == "project-workspace::get_write_operation":
                         metadata["write_receipt"] = result_dict
-                    if identity.startswith("omi-search::"):
-                        metadata["market_receipt"] = result_dict
                     if identity == "japanese-study::study_get_practice_session" and not is_error:
                         result = result_dict.structured_content
                         session = result.get("session") if isinstance(result, dict) else None
@@ -772,12 +789,15 @@ class ToolExecutor:
                             recovery = " Use get_write_operation with the original operation_id " + safe_text(str(operation_id))
                             text_content += recovery
                             metadata["claude_content"].append({"type":"text", "text":recovery})
+                        else:
+                            original = next((tool_input[k] for k in ("operation_id", "operationId", "requestId",
+                                "request_id", "idempotencyKey", "idempotency_key") if tool_input.get(k)), None)
+                            if isinstance(original, str):
+                                recovery = " Original operation reference: " + safe_text(original, secrets=secrets)
+                                text_content += recovery
+                                metadata["claude_content"].append({"type":"text","text":recovery})
                         text_content += " Outcome unknown. Read back with the original operation identity; do not resend."
                         metadata["claude_content"].append({"type": "text", "text": "Read back the original operation before retrying."})
-                    if identity == "omi-search::omi_ask":
-                        from .market_preflight import build_omi_evidence_snapshot
-                        source_text = json.dumps(project(result_dict.structured_content, secrets=secrets), ensure_ascii=False) if result_dict.structured_content is not None else text_content
-                        metadata["omi_evidence"] = build_omi_evidence_snapshot(source_text)
                     return is_error, text_content, metadata, content_items
                 # Compatibility is limited to the old internal result envelope.
                 metadata = {}
@@ -801,22 +821,3 @@ class ToolExecutor:
                 is_error = True
 
         return is_error, text_content, metadata, content_items
-
-    def _apply_thinking_power(self, tool_name: str, tool_input: Any) -> Any:
-        """Apply launcher defaults only to omitted web arguments."""
-        tool_name = legacy_name(tool_name)
-        if not isinstance(tool_input, dict):
-            return tool_input
-
-        args = dict(tool_input)
-        index = {"fast": 0, "normal": 1, "deep": 2}[self._thinking_power]
-        defaults = {
-            "search_web": {"max_results": (3, 5, 8)},
-            "smart_search_web": {"max_results": (3, 5, 8), "fetch_top_pages": (0, 2, 3)},
-            "advanced_search_web": {"depth": ("fast", "normal", "deep"), "max_results": (4, 6, 10),
-                                    "fetch_top_pages": (0, 2, 4)},
-            "fetch_content": {"max_chars": (1800, 4000, 10000)},
-        }
-        for key, values in defaults.get(tool_name, {}).items():
-            args.setdefault(key, values[index])
-        return args

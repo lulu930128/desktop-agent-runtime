@@ -176,7 +176,7 @@ class Tools(Fixture, unittest.TestCase):
         await call("local_schedule_write", new)
         self.assertEqual(len(self.view()["items"]), 4)
         listing = await call("schedule_list", dict(start="2026-12-09", end="2026-12-15", timezone="UTC"))
-        self.assertEqual(listing["outcome"], "actual_success")
+        self.assertEqual(listing["outcome"], "reply_received")
         self.assertIn("local", client.last_call_result.model_text())
         self.assertEqual(len(client.last_call_result.structured_content["items"]), 4)
 
@@ -306,7 +306,7 @@ class Tools(Fixture, unittest.TestCase):
                     idempotencyKey=str(uuid.uuid4()),
                 ),
             )
-            self.assertEqual(result["outcome"], "actual_success")
+            self.assertEqual(result["outcome"], "reply_received")
             self.assertEqual(
                 next(x for x in self.view()["items"] if x["item"]["title"] == "tracked")["state"], state
             )

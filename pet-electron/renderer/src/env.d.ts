@@ -7,6 +7,7 @@ declare global {
     kuroPetElectron: {
       getInitialConfig: () => {
         baseUrl: string;
+        playback?: { volume: number; revision: number };
         presentation?: { modelUrl: string; confUid: string; confName: string; scaleWidth: number } | null;
         wsUrl: string;
         zoomScale: number;
@@ -114,6 +115,9 @@ declare global {
         }) => void
       ) => () => void;
     };
+    __kuroPetPlayback?: (command?: {
+      action: string; revision: number; volume: number; confUid: string; audio: string;
+    }) => Record<string, unknown>;
     __kuroPetRendererState?: Record<string, unknown>;
     __kuroPetApplyBackendConfig?: (
       baseUrl: string,

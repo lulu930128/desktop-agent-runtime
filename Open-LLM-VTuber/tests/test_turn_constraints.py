@@ -84,97 +84,13 @@ class TurnConstraints(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(infer_tool_intent(text).needs_market_intelligence)
         self.assertTrue(infer_tool_intent("查字典 stock，另外查 2330 股價").needs_market_intelligence)
 
-    def test_market_receipts(self):
-        from open_llm_vtuber.mcpp.market_turn import MarketTurn
-        from open_llm_vtuber.mcpp.tool_result import ToolResult
-
-        turn = MarketTurn("查字典 stock，另外查 2330 股價")
-        turn.partial("english-study::lookup", "庫存")
-        self.assertIn("庫存", turn.missing("missing"))
-
-        def observe(symbol, capability, status):
-            data = {
-                "contract_version": "omi.decision.v4",
-                "target": {"id": symbol},
-                "execution": {"selection": {"required": [capability]}},
-                "evidence": {
-                    "data": {capability: {"as_of": "2026-01-01"}},
-                    "quality": {"capabilities": {capability: {"status": status}}},
-                },
-            }
-            turn.observe(
-                "omi-search::omi_ask", {"target": {"id": symbol}}, ToolResult(structured_content=data)
-            )
-
-        observe("2330", "diagnostics.health", "ready")
-        observe("2454", "quote.snapshot", "ready")
-        observe("2330", "quote.snapshot", "missing")
-        self.assertTrue(turn.pending)
-        observe("2330", "quote.snapshot", "partial")
-        self.assertFalse(turn.pending)
-
-    def test_official_close_is_context_only_for_other_questions(self):
-        from datetime import date
-        from open_llm_vtuber.mcpp.market_turn import MarketTurn
-        from open_llm_vtuber.mcpp.tool_result import ToolResult
-
-        for ready in (False, True):
-            data = dict(
-                contract_version="omi.decision.v4",
-                target={"market": "TW", "id": "2330"},
-                data_available=True,
-                quality_status="ready",
-                status={"readiness": {"answer_ready": ready}},
-                execution={"selection": {"required": ["target.identity", "quote.official_close"]}},
-                evidence={
-                    "data": {"quote.official_close": {"price": "123.45", "trade_date": "2026-12-07"}},
-                    "quality": {
-                        "capabilities": {
-                            "quote.official_close": {
-                                "facts_usable": True,
-                                "status": "latest_completed_session",
-                            }
-                        }
-                    },
-                },
-            )
-            for question, missing in [
-                ("2330 最新收盤", False),
-                ("2330 今天的股價", True),
-                ("2330 今年分析師目標價", True),
-                ("2454 最新收盤", True),
-            ]:
-                turn = MarketTurn(question, requested_on=date(2026, 12, 8))
-                turn.observe(
-                    "omi-search::omi_ask", {"target": data["target"]}, ToolResult(structured_content=data)
-                )
-                self.assertEqual(bool(turn.pending), missing, question)
-                self.assertIn("2026-12-07", turn.missing("limited"))
-
-    def test_diagnostics_are_evidence_only_for_the_requested_capability(self):
-        from open_llm_vtuber.mcpp.market_turn import MarketTurn
-        from open_llm_vtuber.mcpp.tool_result import ToolResult
-
-        for question, cap in (
-            ("查 OMI 能力狀態", "diagnostics.capabilities"),
-            ("查台股資料新鮮度", "data.freshness"),
-            ("查標的身分 target.identity", "target.identity"),
-        ):
-            data = dict(
-                contract_version="omi.decision.v4",
-                data_available=True,
-                quality_status="partial",
-                target={"id": "2330"},
-                execution={"selection": {"required": [cap]}},
-                evidence={"data": {cap: {"status": "partial"}}},
-            )
-            for query, missing in ((question, False), ("2330 股價", True)):
-                turn = MarketTurn(query)
-                self.assertTrue(turn.pending)
-                turn.observe(
-                    "omi-search::omi_read_capability_status", {}, ToolResult(structured_content=data)
-                )
-                self.assertEqual(bool(turn.pending), missing)
+    def test_source_scope_does_not_replace_explicit_false(self):
+        from open_llm_vtuber.mcpp.turn_scope import turn_scope
+        scope = turn_scope("不用上網")
+        key = "kuro-schedule::schedule_list"
+        value = scope.prepare(key, {"cacheOnly":False}, {})
+        self.assertEqual(value, {"cacheOnly":False})
+        self.assertFalse(scope.allows(key,value))
 
     async def test_transport_precedes_selection(self):
         manager = ToolManager()
@@ -210,7 +126,7 @@ class TurnConstraints(unittest.IsolatedAsyncioTestCase):
         agent.prompt_mode_flag = False
         for market in (True, False):
             events = [
-                x async for x in agent._openai_tool_interaction_loop([], [{}], require_tool_evidence=market)
+                x async for x in agent._openai_tool_interaction_loop([], [{}])
             ]
             self.assertIn("429", "".join(x for x in events if isinstance(x, str)))
             self.assertTrue(any(isinstance(x, dict) and x.get("reason_code") == "rate_limit" for x in events))

@@ -93,7 +93,7 @@ class QtOwnerAdapter:
     def chat_state(self):
         identity = self.identity()
         return {"ok": True, "aiState": self.state, "wsConnected": self.chat.connected,
-            "confUid": self.chat.conf_uid, "confName": self.chat.conf_name,
+            "confUid": self.chat.conf_uid, "confName": getattr(self.chat, "character_name", "") or self.chat.conf_name,
             "currentHistoryUid": self.chat.current_history_uid,
             "currentHistoryTitle": self.chat.current_history_title,
             "latestUserText": self.latest_user, "latestAssistantText": self.latest_assistant,
@@ -250,11 +250,11 @@ class QtOwnerAdapter:
                 return error(str(exc))
             except Exception:
                 # No exception text / private payload / paths pass into HTML.
-                return error("owner_failed_or_offline", unknown=method in {"applyProfile", "memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"})
+                return error("owner_failed_or_offline", unknown=method in {"applyProfile", "memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "changePlayback"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"})
         def complete(result):
             if self.closed or not active(): return
             if expected != self.identity() and method != "applyProfile":
-                done(error("context_changed_during_operation", unknown=method in {"memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"}))
+                done(error("context_changed_during_operation", unknown=method in {"memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "changePlayback"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"}))
                 return
             if method == "applyProfile" and result.get("ok"):
                 c = self.controller
@@ -324,6 +324,10 @@ class QtOwnerAdapter:
         if method == "getData": return today_projection(c.read_today())
         if method in {"refreshMail", "getMailMessage"}: return error("mail_canonical_contract_unavailable")
         if method == "getAssistantSettings": return {"ok": True, **c.read_assistant_settings()}
+        if method == "getPlayback":
+            return c.pet_playback()
+        if method == "changePlayback":
+            return c.pet_playback(p, actor=context["effective"]["actor"])
         if method == "getChatSpeechSettings": return {"ok": True, **c.read_chat_speech_settings()}
         if method == "updateChatSpeechSettings":
             return {"ok": True, **c.update_chat_speech_settings(p["settings"], p["expectedRevision"])}
@@ -334,7 +338,7 @@ class QtOwnerAdapter:
                     "events": context["chat"].get("timeline", [])}
         if method == "updateToolPolicy": return {"ok": True, **c.update_tool_policy(p, context["identity"].get("client"))}
         if method == "getProfile":
-            return {"ok": True, "characters": [{"id": row.conf_uid, "name": row.conf_name} for row in c.character_records.values()],
+            return {"ok": True, "characters": [{"id": row.conf_uid, "name": getattr(row, "character_name", "") or row.conf_name} for row in c.character_records.values()],
                 "projects": [{"id": row.project_id, "name": row.display_name} for row in c.project_records.values()],
                 "models": list(c.cfg.openai_models), "thinking_options": ["fast", "normal", "deep"],
                 "outfits": [{"id": "normal", "name": "Normal"}, {"id": "hoodie", "name": "Hoodie"}],
@@ -345,12 +349,31 @@ class QtOwnerAdapter:
         if method == "applyProfile":
             lock = getattr(getattr(c, "lifecycle", None), "lock", None)
             if lock is not None and not lock.acquire(blocking=False): return error("lifecycle_busy")
+            previous = None
             try:
+                if getattr(c, "_profile_effect", "") == "unknown" and not c.reconcile_profile_effect():
+                    return error("profile_effect_unknown", unknown=True)
+                previous = (c.selected_character_key, c.selected_project_key, c.llm_model, c.thinking_power)
+                lifecycle = getattr(c, "lifecycle", None)
+                if lifecycle:
+                    health = (lifecycle.phase, lifecycle.reason, lifecycle.desired_running,
+                              lifecycle.attempts, lifecycle.retry_at)
+                c._profile_effect = "unchanged"
                 c.set_selected_character(p["_character_key"])
                 c.set_selected_project(p["_project_key"])
                 c.set_llm_model(p["model"])
                 c.set_thinking_power(p["thinking_power"])
                 result = c.start_profile()
+                if not result.get("ok") or result.get("pending"):
+                    raise RuntimeError("profile_effect_unknown")
+            except Exception:
+                if previous is None:
+                    raise
+                if c._profile_effect == "unknown":
+                    c._selection_before = (previous, health)
+                elif c._profile_effect == "unchanged":
+                    c.restore_selection(previous, health)
+                raise
             finally:
                 if lock is not None: lock.release()
             if not isinstance(result, dict) or result.get("ok") is not True or result.get("pending"):
@@ -364,7 +387,7 @@ class QtOwnerAdapter:
             scoped = {"project_id":project} if hasattr(c,"_memory_project") else {}
             rows = c.read_memory_records(strict=True,**scoped)
             formation = c.memory_formation(character.conf_uid,context["effective"]["project"]) if hasattr(c,"memory_formation") else None
-            return {"ok": True, "character_id": character.conf_uid, "character_name": character.conf_name,
+            return {"ok": True, "character_id": character.conf_uid, "character_name": getattr(character, "character_name", "") or character.conf_name,
                 "formation": formation if isinstance(formation,dict) else None,
                 "processing": c.memory_processing_status(character.conf_uid, project) if hasattr(c,"memory_processing_status") else None,
                 "identity": context["identity"], "memories": [{"id": r.entry_id, "content": r.content,

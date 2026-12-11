@@ -437,9 +437,7 @@ class SearchTests(unittest.IsolatedAsyncioTestCase):
             route = catalog.route("search public web sources", list(raw), thinking_power=power)
             self.assertTrue(route.tool_names)
             self.assertTrue(set(route.tool_names).issubset(raw))
-            executor._thinking_power = power
-            shaped = executor._apply_thinking_power("kuro-web::advanced_search_web", {"question": "fixture"})
-            self.assertEqual(shaped["depth"], power)
+        self.assertEqual([c.kwargs["tool_args"] for c in client.call_tool.await_args_list], list(arguments.values()))
         self.assertEqual(client.call_tool.await_count, 5)
 
 

@@ -39,6 +39,10 @@ class DynamicToolTurnTests(unittest.IsolatedAsyncioTestCase):
         offered = []
         async def completion(messages, system, tools):
             index = len(offered)
+            self.assertIn("FIRST_PERSONA", system)
+            self.assertIn("Tool execution evidence", system)
+            self.assertNotIn("NEXT_PERSONA", system)
+            agent._system = "NEXT_PERSONA"
             offered.append([t["name"] if mode == "Claude" else t["function"]["name"] for t in tools])
             if index == len(calls):
                 if mode == "Claude":
@@ -56,9 +60,9 @@ class DynamicToolTurnTests(unittest.IsolatedAsyncioTestCase):
 
         agent = BasicMemoryAgent.__new__(BasicMemoryAgent)
         agent._tool_manager, agent._tool_executor = manager, executor
-        agent._system, agent.prompt_mode_flag = "fixture", False
+        agent._system, agent.prompt_mode_flag = "FIRST_PERSONA", False
         agent._llm = SimpleNamespace(chat_completion=completion)
-        agent._compose_tool_system_prompt = lambda *args: "fixture"
+        agent._turn_chat_speech = {"route": "legacy_bridge"}
         agent._add_message = Mock()
         loop = agent._claude_tool_interaction_loop if mode == "Claude" else agent._openai_tool_interaction_loop
         events = [event async for event in loop([], [])]
@@ -66,7 +70,7 @@ class DynamicToolTurnTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(offered[2], [DISCOVERY, wires[write].api_name])
         self.assertEqual(offered[-1], [DISCOVERY, wires[read].api_name])
         outcomes = [e.get("outcome") for e in events if isinstance(e, dict) and e.get("outcome")]
-        self.assertEqual(outcomes, ["schema_invalid", "result_unknown", "result_unknown", "actual_success"])
+        self.assertEqual(outcomes, ["schema_invalid", "result_unknown", "result_unknown", "reply_received"])
         self.assertEqual([c.kwargs["tool_name"] for c in client.call_tool.await_args_list],
                          ["english_record_practice", "english_get_practice_session"])
         self.assertIn("已讀回", events)

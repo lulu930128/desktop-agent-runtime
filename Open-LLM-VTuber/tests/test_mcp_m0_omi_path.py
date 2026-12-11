@@ -1,8 +1,7 @@
 """Actual agent routing, no model/transport or automatic market preflight."""
 import unittest
 from contextlib import ExitStack
-from types import SimpleNamespace
-from open_llm_vtuber.agent.input_types import TextData, TextSource
+from open_llm_vtuber.agent.input_types import BatchInput, TextData, TextSource
 from unittest.mock import AsyncMock, patch
 from open_llm_vtuber.agent.agents import basic_memory_agent as agent_module
 from open_llm_vtuber.mcpp.tool_adapter import ToolAdapter
@@ -23,6 +22,7 @@ class OmiAgentPathTests(unittest.IsolatedAsyncioTestCase):
         agent = object.__new__(agent_module.BasicMemoryAgent)
         agent._tool_manager, agent._tool_executor = manager, ToolExecutor(client, manager)
         agent._memory_conf_uid, agent._memory = "", []
+        agent._system, agent._memory_history_uid = "market fixture", ""
         agent._use_mcpp = True
         agent._tts_preprocessor_config = agent._live2d_model = None
         agent._faster_first_response, agent._segment_method = False, 'regex'
@@ -39,7 +39,12 @@ class OmiAgentPathTests(unittest.IsolatedAsyncioTestCase):
         with ExitStack() as stack:
             for name in ('tts_filter', 'display_processor', 'actions_extractor', 'sentence_divider'):
                 stack.enter_context(patch.object(agent_module, name, lambda *a, **k: lambda fn: fn))
-            events = [event async for event in agent.chat(SimpleNamespace(texts=[TextData(TextSource.INPUT, "TSMC stock market")], metadata={"chat_speech":{"route":"legacy_bridge"}}))]
+            request = BatchInput(
+                texts=[TextData(TextSource.INPUT, "TSMC stock market")],
+                metadata={"chat_speech": {"route": "legacy_bridge"}},
+            )
+            events = [event async for event in agent.chat(request)]
+            self.assertIsNone(request.persona_turn)
         self.assertTrue(events)
         self.assertEqual([row['function']['name'] for row in offered], ['kuro_discover'])
         client.call_tool.assert_not_awaited()

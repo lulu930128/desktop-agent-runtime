@@ -11,6 +11,8 @@ class CharacterRecord:
     avatar: str
     persona_prompt_path: str
     default_project_id: str
+    character_name: str = ""
+    persona_package_path: str = ""
 
 
 @dataclass(frozen=True)

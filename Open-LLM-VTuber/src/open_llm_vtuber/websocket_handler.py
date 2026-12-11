@@ -1,5 +1,6 @@
 from typing import Dict, List, Optional, Callable, TypedDict
 from fastapi import WebSocket, WebSocketDisconnect
+import os
 import asyncio
 import json
 from enum import Enum
@@ -7,6 +8,8 @@ import numpy as np
 from loguru import logger
 
 from .service_context import ServiceContext
+from .config_manager import Config
+from pydantic import ValidationError
 from .chat_group import (
     ChatGroupManager,
     handle_group_operation,
@@ -22,6 +25,7 @@ from .chat_history_manager import (
     get_history_timeline,
     delete_history,
     get_history_list,
+    get_resume_history_uid,
     get_metadata,
     touch_history_opened,
 )
@@ -29,7 +33,6 @@ from .chat_event_manager import read_history_events
 from .config_manager.utils import (
     scan_config_alts_directory,
     scan_bg_directory,
-    validate_config,
 )
 from .conversations.conversation_handler import (
     handle_conversation_trigger,
@@ -232,6 +235,11 @@ class WebSocketHandler:
         self.chat_group_manager = ChatGroupManager()
         self.current_conversation_tasks: Dict[str, Optional[asyncio.Task]] = {}
         self.default_context_cache = default_context_cache
+        self._profile_lock = asyncio.Lock()
+        self._last_switch = {}
+        self._switches_in_flight = set()
+        self._settled_switches = set()
+        self._profile_owner = uuid4().hex
         self.received_data_buffers: Dict[str, np.ndarray] = {}
         self.pending_history_bootstrap: Dict[str, bool] = {}
         self.primary_outputs: Dict[str, PrimaryConversationOutput] = {}
@@ -505,15 +513,9 @@ class WebSocketHandler:
         websocket: WebSocket,
         context: ServiceContext,
     ) -> dict:
-        histories = self._ordered_histories(context.character_config.conf_uid)
-        if histories:
-            history_uid = str(histories[0].get("uid") or "").strip()
-            if history_uid:
-                return await self._push_history_selection(
-                    websocket,
-                    context,
-                    history_uid,
-                )
+        history_uid = get_resume_history_uid(context.character_config.conf_uid)
+        if history_uid:
+            return await self._push_history_selection(websocket, context, history_uid)
 
         return await self._create_history_for_context(websocket, context)
 
@@ -536,6 +538,12 @@ class WebSocketHandler:
             "can_hot_switch": False,
             "scope": "unavailable",
             "reason": "",
+            "default_persona": self.default_context_cache.persona_status(),
+            "backend_pid": os.getpid(),
+            "profile_owner": self._profile_owner,
+            "default_profile_id": getattr(getattr(self.default_context_cache, "config", None), "launcher_profile_id", ""),
+            "switches_in_flight": sorted(self._switches_in_flight),
+            "last_switch": dict(self._last_switch),
             "default_conf_name": self.default_context_cache.character_config.conf_name,
             "default_conf_uid": self.default_context_cache.character_config.conf_uid,
             "default_active_project_id": (
@@ -560,6 +568,14 @@ class WebSocketHandler:
 
         context = self.client_contexts.get(resolved_client_uid)
         if context:
+            payload["profile_id"] = getattr(getattr(context, "config", None), "launcher_profile_id", "")
+            payload["persona"] = context.persona_status()
+            payload["character_name"] = getattr(context.character_config, "character_name", "")
+            payload["live2d_model_name"] = getattr(context.character_config, "live2d_model_name", "")
+            payload["voice_id"] = getattr(getattr(context, "tts_engine", None), "voice_id", "")
+            agent = getattr(context, "agent_engine", None)
+            payload["use_mcpp"] = getattr(agent, "_use_mcpp", None)
+            payload["model"] = getattr(getattr(agent, "_llm", None), "model", None)
             payload["conf_name"] = context.character_config.conf_name
             payload["conf_uid"] = context.character_config.conf_uid
             payload["active_project_id"] = (
@@ -656,40 +672,52 @@ class WebSocketHandler:
         target_client_uid: Optional[str] = None,
         trigger_source: str = "launcher",
     ) -> dict:
-        resolved_client_uid, connected_clients, resolve_error = (
-            self._resolve_launcher_target(target_client_uid)
-        )
-        if resolve_error:
-            raise RuntimeError(resolve_error)
+        async with self._profile_lock:
+            resolved_client_uid, connected_clients, resolve_error = (
+                self._resolve_launcher_target(target_client_uid)
+            )
+            if resolve_error:
+                raise RuntimeError(resolve_error)
 
-        if resolved_client_uid is None:
-            await self.default_context_cache.refresh_system_prompt()
+            if resolved_client_uid is None:
+                await self.default_context_cache.refresh_system_prompt()
+                return {
+                    "ok": True,
+                    "scope": "default",
+                    "target_client_uid": "",
+                    "connected_client_count": len(connected_clients),
+                    "message": f"Default memory prompt refreshed by {trigger_source}.",
+                }
+
+            idle, reason = self._is_client_idle_for_switch(resolved_client_uid)
+            if not idle:
+                raise RuntimeError(reason)
+
+            context = self.client_contexts.get(resolved_client_uid)
+            if not context:
+                raise RuntimeError(
+                    f"Target client {resolved_client_uid} disconnected before memory refresh could complete."
+                )
+
+            default = self.default_context_cache
+            same_profile = (context.character_config == default.character_config
+                            and context.system_config == default.system_config)
+            await context.refresh_system_prompt(matching_default=default if same_profile else None)
             return {
                 "ok": True,
-                "scope": "default",
-                "target_client_uid": "",
+                "scope": "session",
+                "target_client_uid": resolved_client_uid,
                 "connected_client_count": len(connected_clients),
-                "message": f"Default memory prompt refreshed by {trigger_source}.",
+                "message": f"Memory prompt refreshed by {trigger_source}.",
             }
 
-        idle, reason = self._is_client_idle_for_switch(resolved_client_uid)
-        if not idle:
-            raise RuntimeError(reason)
-
-        context = self.client_contexts.get(resolved_client_uid)
-        if not context:
-            raise RuntimeError(
-                f"Target client {resolved_client_uid} disconnected before memory refresh could complete."
-            )
-
-        await context.refresh_system_prompt()
-        return {
-            "ok": True,
-            "scope": "session",
-            "target_client_uid": resolved_client_uid,
-            "connected_client_count": len(connected_clients),
-            "message": f"Memory prompt refreshed by {trigger_source}.",
-        }
+    async def settle_profile_switch(self, request_id: str, owner: str) -> dict:
+        """Serialize a lost response with publication and fence a still-undelivered POST."""
+        if not request_id or owner != self._profile_owner:
+            raise RuntimeError("Profile owner or request identity changed.")
+        async with self._profile_lock:
+            self._settled_switches.add(request_id)
+            return dict(self.get_launcher_status(), settled_request_id=request_id)
 
     async def hot_switch_runtime_config(
         self,
@@ -697,7 +725,29 @@ class WebSocketHandler:
         *,
         target_client_uid: Optional[str] = None,
         trigger_source: str = "launcher",
+        request_id: str = "",
+        owner: str = "",
     ) -> dict:
+        if owner and owner != self._profile_owner:
+            raise RuntimeError("Profile owner changed.")
+        self._switches_in_flight.add(request_id)
+        try:
+            async with self._profile_lock:
+                if request_id in self._settled_switches:
+                    raise RuntimeError("Profile request already settled.")
+                role = runtime_config_data.get("character_config") if isinstance(runtime_config_data, dict) else None
+                self._last_switch = dict(request_id=request_id, state="pending",
+                                         requested_uid=role.get("conf_uid") if isinstance(role, dict) else None)
+                try:
+                    return await self._switch(runtime_config_data, target_client_uid, trigger_source)
+                except BaseException as exc:
+                    if self._last_switch["state"] == "pending":
+                        self._last_switch.update(state="rejected", error=type(exc).__name__)
+                    raise
+        finally:
+            self._switches_in_flight.discard(request_id)
+
+    async def _switch(self, runtime_config_data, target_client_uid, trigger_source):
         if not isinstance(runtime_config_data, dict):
             raise ValueError("runtime_config must be a JSON object.")
 
@@ -712,17 +762,72 @@ class WebSocketHandler:
             if not idle:
                 raise RuntimeError(reason)
 
-        validated_config = validate_config(runtime_config_data)
+        try:
+            validated_config = Config.model_validate(runtime_config_data)
+        except ValidationError as exc:
+            # ValidationError may embed provider credentials or full inline prompts.
+            field = ".".join(map(str, exc.errors()[0]["loc"]))
+            raise ValueError(f"Invalid runtime config field: {field}") from None
 
-        await self.default_context_cache.load_from_config(
-            validated_config.model_copy(deep=True)
-        )
+        default = self.default_context_cache
+        context = self.client_contexts.get(resolved_client_uid)
+        websocket = self.client_connections.get(resolved_client_uid)
+        if resolved_client_uid and (not context or not websocket):
+            raise RuntimeError("Target disconnected before profile switch.")
+        staged = []
+        events = []
+
+        class PendingHistory:
+            async def send_text(self, message):
+                events.append(message)
+
+        if context:
+            context.qt_profile_switching = True
+        try:
+            first = await default.prepare_config(validated_config.model_copy(deep=True))
+            staged.append((default, first))
+            if context:
+                active = await context.prepare_config(validated_config.model_copy(deep=True), shared=first)
+                staged.append((context, active))
+                if self.client_contexts.get(resolved_client_uid) is not context:
+                    raise RuntimeError("Target disconnected during profile switch.")
+                if not self._is_client_idle_for_switch(resolved_client_uid)[0]:
+                    raise RuntimeError("Conversation started during profile preparation.")
+                if active.agent_engine is context.agent_engine and context.history_uid:
+                    history_result = {"history_uid": context.history_uid}
+                else:
+                    history_result = await self._resume_latest_history_or_create(PendingHistory(), active)
+            retired_clients = [owner.mcp_client for owner, candidate in staged
+                               if owner.mcp_client and owner.mcp_client is not candidate.mcp_client]
+            # No await between publications. Neither live agent was mutated during staging.
+            ServiceContext.publish(staged)
+            if context:
+                context.history_uid = active.history_uid
+                context.qt_history_context_id = uuid4().hex
+            self._last_switch.update(state="adopted", content_digest=first.persona.content_digest)
+        except BaseException:
+            for owner, candidate in staged:
+                if candidate.agent_engine is not owner.agent_engine:
+                    await candidate.close()
+            raise
+        finally:
+            if context:
+                context.qt_profile_switching = False
+
+        for retired in retired_clients:
+            try:
+                await retired.aclose()
+            except Exception as exc:
+                logger.warning("Retired profile MCP cleanup failed ({})", type(exc).__name__)
 
         result = {
             "ok": True,
             "scope": "default" if resolved_client_uid is None else "session",
             "target_client_uid": resolved_client_uid,
             "connected_client_count": len(connected_clients),
+            "persona": (context or default).persona_status(),
+            "default_persona": default.persona_status(),
+            "request_id": self._last_switch["request_id"],
             "conf_name": validated_config.character_config.conf_name,
             "conf_uid": validated_config.character_config.conf_uid,
             "active_project_id": validated_config.character_config.active_project_id,
@@ -734,21 +839,8 @@ class WebSocketHandler:
             result["message"] = "Default backend context updated. The next frontend session will use the new character/project."
             return result
 
-        context = self.client_contexts.get(resolved_client_uid)
-        websocket = self.client_connections.get(resolved_client_uid)
-        if not context or not websocket:
-            raise RuntimeError(
-                f"Target client {resolved_client_uid} disconnected before hot switch could complete."
-            )
-
-        context.qt_profile_switching = True
-        context.qt_history_context_id = uuid4().hex
-        try:
-            await context.load_from_config(validated_config.model_copy(deep=True))
-        finally:
-            context.qt_profile_switching = False
-
-        history_result = await self._resume_latest_history_or_create(websocket, context)
+        for event in events:
+            await websocket.send_text(event)
         selected_history_uid = str(history_result.get("history_uid") or "").strip()
         selected_history_title = str(history_result.get("title") or "").strip()
 
@@ -757,9 +849,11 @@ class WebSocketHandler:
                 {
                     "type": "set-model-and-conf",
                     "model_info": context.live2d_model.model_info,
+                    "character_name": getattr(context.character_config, "character_name", ""),
                     "conf_name": context.character_config.conf_name,
                     "conf_uid": context.character_config.conf_uid,
                     "client_uid": resolved_client_uid,
+                    "current_history_uid": selected_history_uid,
                     **self._history_identity(context),
                 }
             )
@@ -841,16 +935,17 @@ class WebSocketHandler:
                 await self._handle_init_config_request(websocket, client_uid, {})
                 return
             self._connecting_roles[client_uid] = role
-            session_service_context = await self._init_service_context(
-                websocket.send_text, client_uid
-            )
+            async with self._profile_lock:
+                session_service_context = await self._init_service_context(
+                    websocket.send_text, client_uid
+                )
 
-            await self._store_client_data(
-                websocket,
-                client_uid,
-                session_service_context,
-                client_role=client_role,
-            )
+                await self._store_client_data(
+                    websocket,
+                    client_uid,
+                    session_service_context,
+                    client_role=client_role,
+                )
 
             await self._send_initial_messages(
                 websocket, client_uid, session_service_context
@@ -904,6 +999,7 @@ class WebSocketHandler:
                 {
                     "type": "set-model-and-conf",
                     "model_info": session_service_context.live2d_model.model_info,
+                    "character_name": getattr(session_service_context.character_config, "character_name", ""),
                     "conf_name": session_service_context.character_config.conf_name,
                     "conf_uid": session_service_context.character_config.conf_uid,
                     "client_uid": client_uid,
@@ -938,6 +1034,7 @@ class WebSocketHandler:
             tts_engine=self.default_context_cache.tts_engine,
             vad_engine=self.default_context_cache.vad_engine,
             agent_engine=self.default_context_cache.agent_engine,
+            adopted=(self.default_context_cache.persona, self.default_context_cache.system_prompt),
             translate_engine=self.default_context_cache.translate_engine,
             mcp_server_registery=self.default_context_cache.mcp_server_registery,
             tool_adapter=self.default_context_cache.tool_adapter,
@@ -1420,6 +1517,7 @@ class WebSocketHandler:
                 {
                     "type": "set-model-and-conf",
                     "model_info": context.live2d_model.model_info,
+                    "character_name": getattr(context.character_config, "character_name", ""),
                     "conf_name": context.character_config.conf_name,
                     "conf_uid": context.character_config.conf_uid,
                     "client_uid": client_uid,

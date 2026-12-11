@@ -132,7 +132,36 @@
      frame.appendChild(this.renderSourcesBlock());
      root.appendChild(frame);
      this.renderDetail();
-@@ -1549,6 +1609,44 @@
+@@ -1397,6 +1457,15 @@
+   private renderSettings(): void {
+     const root = this.viewRoot();
++    // Keep the playback range mounted across periodic state updates. Refresh
++    // the original sensor controls normally, including permission changes.
++    const sensors = root.querySelector("[data-perception-controls]");
++    if (this.settingsSection === "perception" && sensors) {
++      const next = this.settingsPerceptionGroup();
++      next.dataset.perceptionControls = "";
++      sensors.replaceWith(next);
++      return;
++    }
+     root.replaceChildren();
+     const frame = createElement("section", "view-frame settings-frame");
+     const header = createElement("div", "section-heading-row");
+     const heading = createElement("div");
+@@ -1427,7 +1496,11 @@
+     const content = createElement("div", "settings-content");
+     if (this.settingsSection === "assistant") content.appendChild(this.settingsAssistantGroup());
+     else if (this.settingsSection === "conversation") content.append(this.settingsConversationGroup(), this.settingsMemoryGroup());
+-    else if (this.settingsSection === "perception") content.appendChild(this.settingsPerceptionGroup());
++    else if (this.settingsSection === "perception") {
++      const sensors = this.settingsPerceptionGroup();
++      sensors.dataset.perceptionControls = "";
++      content.appendChild(sensors);
++    }
+     else if (this.settingsSection === "tools") content.appendChild(this.settingsToolsGroup());
+     else if (this.settingsSection === "pet") content.appendChild(this.settingsPetGroup());
+     else content.append(this.settingsExperienceGroup(), this.settingsRuntimeGroup(), this.settingsSourceGroup());
+@@ -1549,6 +1622,44 @@
        group.appendChild(empty);
        return group;
      }

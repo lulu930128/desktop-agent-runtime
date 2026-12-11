@@ -23,8 +23,8 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 
 from .server_registry import (
-    ServerRegistry, HTTP_ENDPOINTS, HTTP_SERVER_NAMES, HTTP_READ_TOOLS,
-    validate_http_server, validate_http_endpoint, http_tool_is_read_only, http_arguments_allowed,
+    ServerRegistry, HTTP_READ_TOOLS,
+    validate_http_server, http_tool_is_read_only, http_arguments_allowed,
 )
 
 DEFAULT_TIMEOUT = timedelta(seconds=30)
@@ -85,10 +85,12 @@ def _http_client_factory(server):
     validate_http_server(server)
 
     # Optional operator-provisioned credential. Never accept headers from tool arguments.
+    endpoint = server.url
     workspace_token = os.environ.get("WORKSPACE_MCP_HTTP_TOKEN") if server.name == "project-workspace" else None
 
     async def guard(request):
-        validate_http_endpoint(server.name, str(request.url))
+        if str(request.url) != endpoint:
+            raise ValueError("http_endpoint_denied")
         if request.method not in {"GET", "POST"} or any(
                 key in request.headers for key in ("authorization", "proxy-authorization", "cookie")):
             raise ValueError("http_request_denied")
@@ -133,7 +135,9 @@ class ValidatedClientSession(ClientSession):
         # The SDK validates against its own cache. Leave the returned wire page
         # untouched for inventory, drift detection and per-tool preflight.
         for tool in page.tools:
-            if tool.outputSchema is not None:
+            if tool.outputSchema is None:
+                self._tool_output_schemas[tool.name] = None
+            else:
                 self._tool_output_schemas[tool.name] = normalize_schema_types(tool.outputSchema)
         return page
 
@@ -201,52 +205,99 @@ class MCPClient:
 
         timeout = server.timeout if server.timeout else DEFAULT_TIMEOUT
 
-        connection_stack = AsyncExitStack()
+        # Each SDK transport owns AnyIO cancel scopes. Enter and leave them in
+        # one task so a broken peer cannot cancel the chat or sibling owners.
+        ready = asyncio.get_running_loop().create_future()
+        stop = asyncio.Event()
+
+        async def own():
+            try:
+                async with AsyncExitStack() as stack:
+                    session = await self._connect(server, timeout, stack)
+                    if ready.cancelled():
+                        return
+                    session.close_transport = close
+                    session.stop_transport = stop.set
+                    self.active_sessions[server_name] = session
+                    ready.set_result(session)
+                    await stop.wait()
+            except BaseException as exc:
+                if not ready.done():
+                    ready.set_exception(exc)
+                elif not stop.is_set():
+                    logger.warning("MCP session ended unexpectedly ({})", type(exc).__name__)
+                    if self.active_sessions.get(server_name) is ready.result():
+                        self.invalidate(server_name, disconnect=True)
+                if not isinstance(exc, Exception):
+                    raise
+
+        async def close():
+            stop.set()
+            if not task.cancelled():
+                await task
+
+        task = asyncio.create_task(own(), name=f"mcp-session:{server_name}")
+        self.exit_stack.push_async_callback(close)
         try:
-            if server.transport == "streamable_http":
-                read, write, _ = await connection_stack.enter_async_context(
-                    streamablehttp_client(
-                        server.url, timeout=timeout, sse_read_timeout=timeout + timedelta(seconds=5),
-                        terminate_on_close=False, httpx_client_factory=_http_client_factory(server),
-                    )
-                )
-            elif server.transport == "stdio":
-                server_params = StdioServerParameters(
-                    command=server.command, args=server.args,
-                    env=stdio_environment(self.server_registery, server), cwd=server.cwd
-                )
-                # Server stderr may reflect credentials; keep it out of launcher logs.
-                error_sink = connection_stack.enter_context(open(os.devnull, "w", encoding="utf-8"))
-                stdio_transport = await connection_stack.enter_async_context(
-                    stdio_client(server_params, errlog=error_sink)
-                )
-                read, write = stdio_transport
-            else:
-                raise ValueError("unsupported_transport")
-
-            session = await connection_stack.enter_async_context(
-                ValidatedClientSession(read, write, read_timeout_seconds=timeout)
-            )
-            session.on_tools_changed = lambda: self.invalidate(server_name)
-            initialized = await asyncio.wait_for(session.initialize(), timeout.total_seconds())
-            if server.transport == "streamable_http" and initialized.serverInfo.name != HTTP_SERVER_NAMES[server_name]:
-                raise ValueError("http_server_identity_mismatch")
-
-            self.server_instructions[server_name] = initialized.instructions or ""
-            self.exit_stack.push_async_callback(connection_stack.aclose)
-            self.active_sessions[server_name] = session
-            logger.info(f"MCPC: Successfully connected to server '{server_name}'.")
-            return session
-        except BaseException as e:
-            await connection_stack.aclose()
-            if not isinstance(e, Exception):
-                raise
-            logger.error("MCPC: Connection failed type={} errno={}; raw transport error omitted.", type(e).__name__, getattr(e, "errno", None))
+            return await ready
+        except asyncio.CancelledError:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
             raise
 
-    def invalidate(self, server_name):
+    async def _connect(self, server, timeout, connection_stack):
+        server_name = server.name
+        if server.transport == "streamable_http":
+            read, write, _ = await connection_stack.enter_async_context(
+                streamablehttp_client(
+                    server.url, timeout=timeout, sse_read_timeout=timeout + timedelta(seconds=5),
+                    terminate_on_close=False, httpx_client_factory=_http_client_factory(server),
+                )
+            )
+        elif server.transport == "stdio":
+            server_params = StdioServerParameters(
+                command=server.command, args=server.args,
+                env=stdio_environment(self.server_registery, server), cwd=server.cwd
+            )
+            # Server stderr may reflect credentials; keep it out of launcher logs.
+            error_sink = connection_stack.enter_context(open(os.devnull, "w", encoding="utf-8"))
+            stdio_transport = await connection_stack.enter_async_context(
+                stdio_client(server_params, errlog=error_sink)
+            )
+            read, write = stdio_transport
+        else:
+            raise ValueError("unsupported_transport")
+        session = await connection_stack.enter_async_context(
+            ValidatedClientSession(read, write, read_timeout_seconds=timeout)
+        )
+        session.on_tools_changed = lambda: (self.active_sessions.get(server_name) is session
+                                           and self.invalidate(server_name))
+        initialized = await asyncio.wait_for(session.initialize(), timeout.total_seconds())
+        if server.transport == "streamable_http" and initialized.serverInfo.name != server.expected_name:
+            raise ValueError("http_server_identity_mismatch")
+        session.peer = initialized.serverInfo
+        self.server_instructions[server_name] = initialized.instructions or ""
+        return session
+
+    on_discovered = None
+    on_invalidate = None
+
+    def invalidate(self, server_name, *, notify=True, disconnect=False):
+        if disconnect:
+            session = self.active_sessions.pop(server_name, None)
+            if isinstance(session, ValidatedClientSession):
+                session.stop_transport()
+            self.server_instructions.pop(server_name, None)
+        if notify and self.on_invalidate:
+            self.on_invalidate(server_name)
         self._generation[server_name] = self._generation.get(server_name, 0) + 1
         self._verified_sessions.pop(server_name, None)
+
+    async def retire(self, server_name):
+        session = self.active_sessions.get(server_name)
+        self.invalidate(server_name, notify=False, disconnect=True)
+        if isinstance(session, ValidatedClientSession):
+            await session.close_transport()
 
     async def discover_tools(self, server_name: str, *, refresh: bool = False) -> DiscoveryResult:
         async with self._discovery_locks.setdefault(server_name, asyncio.Lock()):
@@ -289,11 +340,16 @@ class MCPClient:
                         break
                     self._verified_sessions[server_name] = session
                     result.complete = True
+                    if isinstance(session, ValidatedClientSession):
+                        result.peer_name = session.peer.name
+                        result.peer_version = session.peer.version
                     result.instructions = self.server_instructions.get(server_name, "")
                     result.schema_digest = hashlib.sha256(json.dumps(
                         [t.model_dump(mode="json", by_alias=True) for t in sorted(result.tools,key=lambda x:x.name)],
                         sort_keys=True, ensure_ascii=False).encode()).hexdigest()
                     self._list_tools_cache[server_name] = list(result.tools)
+                    if self.on_discovered:
+                        self.on_discovered(server_name, result)
                     break
                 if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
                     raise ValueError("invalid_or_repeated_cursor")
@@ -306,6 +362,8 @@ class MCPClient:
             result.reason = "discovery_timeout"
         except Exception as exc:
             result.reason = _transport_reason(exc) or "discovery_invalid_or_failed"
+        if not result.complete:
+            self.invalidate(server_name, disconnect=True)
         if not result.complete and previous and previous.complete:
             result.cache_observed_at = previous.observed_at
         self.discovery_results[server_name] = result
@@ -345,7 +403,7 @@ class MCPClient:
                       or (expected_output_digest and schema_digest(current.outputSchema) != expected_output_digest)
                       or (expected_read_only and not (current.annotations and current.annotations.readOnlyHint is True)) else "")
             if reason:
-                if reason == "schema_changed":
+                if reason in ("schema_changed", "tool_unavailable"):
                     self.invalidate(server_name)
                 return ToolResult(**identity, status="failed", is_error=True, reason_code=reason,
                                   result_received=False, may_have_executed=False, completed_at=utc_now(),
@@ -364,11 +422,12 @@ class MCPClient:
             sent = True
             response = await session.call_tool(tool_name, tool_args)
             result = normalize_result(response, **identity)
-        except asyncio.CancelledError:
+        except asyncio.CancelledError as cancelled:
             # Preserve caller cancellation; do not issue an automatic retry.
             self.last_call_result = ToolResult(**identity, status="cancelled", is_error=True,
                                               reason_code="cancelled", result_received=False, may_have_executed=sent,
                                               completed_at=utc_now(), duration_seconds=time.monotonic()-monotonic)
+            cancelled.mcp_result = self.last_call_result
             raise
         except OutputValidationFailure as exc:
             result = normalize_result(exc.result, **identity)
@@ -386,7 +445,7 @@ class MCPClient:
             result = ToolResult(**identity, status="unknown" if sent else "failed", is_error=True,
                                 reason_code=_transport_reason(exc) or ("result_unknown" if sent else "transport_offline"), result_received=False, may_have_executed=sent)
         if not result.result_received or result.reason_code == "output_schema_invalid":
-            self.invalidate(server_name)
+            self.invalidate(server_name, disconnect=sent)
         result.completed_at = utc_now()
         result.duration_seconds = time.monotonic() - monotonic
         self.last_call_result = result

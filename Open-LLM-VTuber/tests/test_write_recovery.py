@@ -81,7 +81,7 @@ class Recovery(unittest.IsolatedAsyncioTestCase):
         await self.read(dict(ok=False, replayed=True, applied=False, code="WRITE_FAILED"))
         self.assertEqual(self.client.call_tool.await_count, 2)
         row = await self.run_call(WRITE, dict(self.args, operation_id="fresh"), dict(ok=True))
-        self.assertEqual(row["outcome"], "actual_success")
+        self.assertEqual(row["outcome"], "reply_received")
         self.assertEqual(self.client.call_tool.await_count, 3)
 
     async def test_windows_owner_normalization_is_narrow(self):

@@ -68,6 +68,7 @@ class LifecycleTests(unittest.TestCase):
         c.cfg = SimpleNamespace(root=ROOT, voice_ids={}, bridge_host='localhost', bridge_port=1188, llm_host='localhost', llm_port=23456,
                                tts_host='localhost', tts_port=18890, tts_mode='central', logs_dir=ROOT / 'launcher_logs')
         c.lifecycle, c.log, c.current_run_id = self.state, Mock(), 'fixture'
+        c.core_runtime = Mock()
         c.cfg.llm_url = 'http://localhost:23456'
         character = SimpleNamespace(yaml_path=Path('kuro.yaml'))
         c.selected_character, c.selected_project = Mock(return_value=character), Mock(return_value=object())

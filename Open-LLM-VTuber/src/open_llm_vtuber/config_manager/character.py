@@ -21,6 +21,7 @@ class CharacterConfig(I18nMixin):
     avatar: str = Field(default="", alias="avatar")
     persona_prompt: str = Field(default="", alias="persona_prompt")
     persona_prompt_path: str = Field(default="", alias="persona_prompt_path")
+    persona_package_path: str = ""
     default_project_id: str = Field(default="", alias="default_project_id")
     active_project_id: str = Field(default="", alias="active_project_id")
     active_project_name: str = Field(default="", alias="active_project_name")
@@ -71,6 +72,7 @@ class CharacterConfig(I18nMixin):
             en="External persona prompt file path",
             zh="外部角色 prompt 路徑",
         ),
+        "persona_package_path": Description(en="Persona manifest path", zh="人格包清單路徑"),
         "default_project_id": Description(
             en="Default launcher project for this character",
             zh="角色預設專案 ID",
@@ -125,8 +127,8 @@ class CharacterConfig(I18nMixin):
     def finalize_character_config(self):
         if not self.character_name:
             self.character_name = self.conf_name
-        if not (self.persona_prompt or self.persona_prompt_path):
+        if not (self.persona_package_path.strip() or self.persona_prompt.strip().lstrip("\ufeff").strip() or self.persona_prompt_path.strip()):
             raise ValueError(
-                "Either persona_prompt or persona_prompt_path must be provided."
+                "A persona package, prompt or prompt path must be provided."
             )
         return self

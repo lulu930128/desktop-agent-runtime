@@ -6,6 +6,8 @@ import uuid
 from loguru import logger
 import numpy as np
 
+from ..persona import Persona
+from ..persona.turn import PersonaTurnContext, requested_display_locale
 from .conversation_utils import (
     create_batch_input,
     process_agent_output,
@@ -25,10 +27,6 @@ from ..chat_event_manager import store_history_event
 from ..chat_history_manager import store_message
 from ..mcpp.privacy import project, safe_text
 from ..character_memory_manager import finish_pending_turns, formation_policy_digest
-from ..mcpp.market_preflight import (
-    build_omi_evidence_snapshot,
-    format_omi_evidence_for_history,
-)
 from ..service_context import ServiceContext
 
 # =========================
@@ -254,9 +252,7 @@ def _load_speech_style_prompt(context: "ServiceContext") -> str:
     item = _find_model_dict_item(context)
     if item and item.get("speech_style_prompt_ja"):
         return str(item.get("speech_style_prompt_ja")).strip()
-    for fallback in _load_model_dict_items():
-        if fallback.get("speech_style_prompt_ja"):
-            return str(fallback.get("speech_style_prompt_ja")).strip()
+    logger.debug("No matching legacy speech style; using neutral speech.")
     return ""
 
 
@@ -331,11 +327,26 @@ def _compact_event_text(value: Any, max_len: int = 240) -> str:
     return compact[: max_len - 1].rstrip(" ，、。,.!?！？；;:：") + "…"
 
 
+def _record_speech_status(states, event):
+    for settled in event.get("settled", []):
+        states.pop(tuple(settled), None)
+    name = str(event.get("tool_name") or "")
+    status = str(event.get("execution_status") or event.get("status") or "")
+    if name and status not in {"", "running", "pending"}:
+        key = event.get("tool_id") or name
+        if event.get("outcome") == "result_unknown":
+            key = tuple(event.get("receipt_key", ())) or key
+            status = "unknown"
+        states[key] = (name, status)
+
+
 def _store_tool_status_event(
     *,
     context: ServiceContext,
     output_item: Dict[str, Any],
     skip_history: bool,
+    turn_id: str = "",
+    project_id: str = "",
 ) -> None:
     if skip_history or not context.history_uid:
         return
@@ -345,34 +356,19 @@ def _store_tool_status_event(
         return
 
     tool_name = str(output_item.get("tool_name") or "tool").strip() or "tool"
-    if status == "completed" and tool_name == "omi-search::omi_ask":
-        evidence = output_item.get("omi_evidence") or build_omi_evidence_snapshot(str(output_item.get("content") or ""))
-        if evidence:
-            store_history_event(
-                conf_uid=context.character_config.conf_uid,
-                history_uid=context.history_uid,
-                event_type="omi_evidence",
-                status=status,
-                title="OMI 證據",
-                summary=format_omi_evidence_for_history(evidence, max_len=360),
-                detail=evidence,
-                compact_detail=False,
-            )
-            return
-
     content_preview = _compact_event_text(output_item.get("content"), max_len=180)
-    if status == "completed":
-        summary = f"{tool_name} 已完成"
-    elif status == "error":
-        summary = f"{tool_name} 發生錯誤"
-        if content_preview:
-            summary = f"{summary}：{content_preview}"
-    elif status == "blocked":
-        summary = f"{tool_name} 被限制層擋下"
-        if content_preview:
-            summary = f"{summary}：{content_preview}"
+    if output_item.get("stage") == "discovery":
+        summary = f"{tool_name} 工具探索，尚未執行該查詢"
+    elif output_item.get("outcome") == "result_unknown":
+        summary = f"{tool_name} 結果未確認"
+    elif output_item.get("stage") == "readback":
+        summary = f"{tool_name} 原操作回條"
+    elif output_item.get("may_have_executed") is False:
+        summary = f"{tool_name} 未送出"
+    elif status == "completed":
+        summary = f"{tool_name} 已收到回覆"
     else:
-        summary = f"{tool_name} 狀態：{status}"
+        summary = f"{tool_name} {output_item.get('reason_code') or status}"
 
     store_history_event(
         conf_uid=context.character_config.conf_uid,
@@ -381,13 +377,16 @@ def _store_tool_status_event(
         status=status,
         title=f"工具：{tool_name}",
         summary=summary,
+        compact_detail=False,
         detail={
+            "turn_id": turn_id, "project_id": project_id,
             "tool_id": output_item.get("tool_id"),
             "tool_name": tool_name,
             "status": status,
             "content_preview": content_preview,
             **{key:output_item[key] for key in ("stage","reason_code","owner_code","outcome",
-                "may_have_executed","result_received","review_id") if key in output_item},
+                "may_have_executed","result_received","review_id","execution_status",
+                "source_fields","operation_id","settled","receipt_key") if key in output_item},
         },
     )
 
@@ -463,8 +462,17 @@ async def process_single_conversation(
     pronunciation_entries = _load_tts_pronunciation_entries(context)
     if pronunciation_entries:
         logger.info(f"Loaded {len(pronunciation_entries)} TTS pronunciation entries.")
+    agent = context.agent_engine
+    system = getattr(agent, "_system", "")
+    persona = getattr(context, "persona", None)
+    if not isinstance(persona, Persona):
+        persona = None
+    packaged = persona and persona.source_kind == "package"
+    japanese = persona.expression("ja-JP") if packaged else _load_speech_style_prompt(context)
+    locale = chat_speech["locale"]
+    spoken = persona.expression(locale) if packaged else (japanese if locale == "ja-JP" else "")
     translate_engine_to_use = BridgeSpeechEngine(
-        style_prompt_ja=_load_speech_style_prompt(context),
+        style_prompt_ja=japanese,
         pronunciation_entries=pronunciation_entries,
     )
 
@@ -505,6 +513,11 @@ async def process_single_conversation(
             metadata={**(metadata or {}), "chat_speech": chat_speech, "memory_turn_id": turn_id, "memory_project_id": project_id},
         )
 
+        batch_input.persona_turn = PersonaTurnContext(
+            system, persona, context.character_config.conf_uid, context.history_uid, project_id, turn_id,
+            locale, chat_speech["policy"], chat_speech["route"], spoken,
+            display_locale=requested_display_locale(display_input_text))
+
         # Store user message (check if we should skip storing to history)
         skip_history = metadata and metadata.get("skip_history", False)
         if context.history_uid and not skip_history:
@@ -539,7 +552,7 @@ async def process_single_conversation(
 
         try:
             # agent.chat yields Union[SentenceOutput, Dict[str, Any]]
-            agent_output_stream = context.agent_engine.chat(batch_input)
+            agent_output_stream = agent.chat(batch_input)
 
             async for output_item in agent_output_stream:
                 if isinstance(output_item, dict) and output_item.get("type") == "speech_lane":
@@ -549,14 +562,11 @@ async def process_single_conversation(
                     and output_item.get("type") == "tool_call_status"
                 ):
                     output_item = project(output_item)
-                    name = str(output_item.get("tool_name") or "")
-                    status = str(output_item.get("execution_status") or output_item.get("status") or "")
-                    if name and status not in {"", "running", "pending"}:
-                        speech_tool_status[output_item.get("tool_id") or name] = (name, status)
+                    _record_speech_status(speech_tool_status, output_item)
                     _store_tool_status_event(
                         context=context,
                         output_item=output_item,
-                        skip_history=bool(skip_history),
+                        skip_history=bool(skip_history), turn_id=turn_id, project_id=project_id,
                     )
                     # Handle tool status event: send WebSocket message
                     output_item["name"] = context.character_config.character_name
@@ -626,12 +636,16 @@ async def process_single_conversation(
                 translate_engine=translate_engine_to_use)
             tts_manager.speech_metrics.update(route="legacy_bridge", bridge_requests=translate_engine_to_use.request_count)
         else:
-            if response_complete and settings_available and context.tts_engine is not None and speech_lane is not None:
+            if (response_complete and settings_available and context.tts_engine is not None
+                    and speech_lane is not None and speech_lane.get("state") != "execution_conflict"):
+                evidence = getattr(speech_lane, "execution_evidence", None)
                 from .speech_recovery import recover_speech_lane
                 speech_lane = await recover_speech_lane(
                     speech_lane, display=full_response, settings=chat_speech,
-                    agent=context.agent_engine, metrics=tts_manager.speech_metrics, send=websocket_send,
-                    style=_load_speech_style_prompt(context), evidence=list(speech_tool_status.values()))
+                    agent=agent, metrics=tts_manager.speech_metrics, send=websocket_send,
+                    style=spoken, evidence=list(speech_tool_status.values()))
+                if evidence is not None:
+                    speech_lane = evidence.check_speech(speech_lane)
             await queue_generated_speech(
                 lane=speech_lane if response_complete and settings_available else None,
                 settings=chat_speech, tts_manager=tts_manager, tts_engine=context.tts_engine,
@@ -669,7 +683,10 @@ async def process_single_conversation(
                     detail={"notes": memory_notes},
                 )
                 try:
-                    await context.refresh_system_prompt()
+                    # BasicMemoryAgent retrieves formation data on the next turn.
+                    # Do not silently reload just one session from disk here.
+                    if persona is None:
+                        await context.refresh_system_prompt()
                 except Exception as exc:
                     logger.warning("Saved memory prompt refresh deferred ({})",type(exc).__name__)
             if "formation-deferred" in memory_notes:

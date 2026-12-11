@@ -17,7 +17,7 @@ METHODS = frozenset(("schedule", "getState", "getData", "getChatState", "getChat
     "refreshMail", "getMailMessage", "control", "closeWindow", "minimizeWindow",
     "toggleMaximizeWindow", "getWindowState", "startWindowMove", "startWindowResize",
     "getAssistantSettings", "updateAssistantSettings", "updateToolPolicy",
-    "getChatSpeechSettings", "updateChatSpeechSettings"))
+    "getChatSpeechSettings", "updateChatSpeechSettings", "getPlayback", "changePlayback"))
 WINDOW_EDGES = frozenset(("top", "bottom", "left", "right",
                          "top-left", "top-right", "bottom-left", "bottom-right"))
 IDENTITY_KEYS = {"actor", "history", "context", "client", "revision"}
@@ -87,6 +87,22 @@ def validate(method, p):
         validate_settings(p["settings"])
         if not isinstance(p["expectedRevision"], str) or not re.fullmatch(r"[a-f0-9]{64}", p["expectedRevision"]):
             raise Rejected("assistant_settings_revision_required")
+        return True
+    if method == "changePlayback":
+        fields = {"action", "instanceId", "revision"}
+        if isinstance(p, dict) and p.get("action") == "set-playback":
+            fields.update(("volume", "restore", "commit"))
+        object_fields(p, fields, fields)
+        string(p["instanceId"])
+        if type(p["revision"]) is not int or p["revision"] < 0:
+            raise Rejected("invalid_playback_revision")
+        if p["action"] == "set-playback":
+            if (type(p["volume"]) is not int or not 0 <= p["volume"] <= 100
+                    or type(p["restore"]) is not int or not 1 <= p["restore"] <= 100
+                    or type(p["commit"]) is not bool):
+                raise Rejected("invalid_playback_volume")
+        elif p["action"] not in ("preview-voice", "stop-preview"):
+            raise Rejected("invalid_playback_action")
         return True
     if method == "updateChatSpeechSettings":
         from .config import validate_chat_speech_settings
@@ -281,7 +297,10 @@ class RequestBroker:
             for key in ("actor", "client", "context", "history"): string(request["expected"][key], 300, empty=True)
             if type(request["expected"]["revision"]) is not int or request["expected"]["revision"] < 0: raise Rejected("invalid_revision")
             if request["expected"] != self.adapter.identity(): raise Rejected("stale_context")
-            mutation = validate(request["method"], request["payload"])
+            changes_state = validate(request["method"], request["payload"])
+            # Pet serializes playback with instance/revision checks. Its result
+            # can be read back without fencing unrelated chat mutations.
+            mutation = changes_state and request["method"] != "changePlayback"
             if mutation and (self.mutation_pending or self.uncertain): raise Rejected("busy_or_unknown_result")
             # Validate owner-specific scopes before displaying any confirmation.
             prepared = self.adapter.prepare(request["method"], copy.deepcopy(request["payload"]))
@@ -391,7 +410,8 @@ class RequestBroker:
                 if pending.mutation: self._mark_unknown(pending)
                 abandon = getattr(self.adapter, "abandon", None)
                 if callable(abandon): abandon(pending.request["method"])
-                self.response(pending.request, error("timeout_result_unknown" if pending.mutation else "read_timeout", unknown=pending.mutation))
+                unknown = pending.mutation or pending.request["method"] == "changePlayback"
+                self.response(pending.request, error("timeout_result_unknown" if unknown else "read_timeout", unknown=unknown))
                 if not pending.mutation: self.pending.pop(pending.request["id"], None)
 
     def close(self):

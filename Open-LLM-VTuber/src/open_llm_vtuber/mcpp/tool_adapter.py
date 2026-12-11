@@ -218,7 +218,6 @@ class ToolAdapter:
 
         rejected = []
         self.schema_errors = {}
-        policy = getattr(self, "_tool_policy", None) or ToolPolicy.load_default()
         for tool_name, data_object in sorted(formatted_tools_dict.items()):
             if not isinstance(data_object, FormattedTool):
                 logger.warning("MC: Skipping invalid tool format.")
@@ -229,7 +228,7 @@ class ToolAdapter:
             input_schema = data_object.input_schema
             try:
                 parameters = provider_schema(
-                    policy.llm_schema(tool_name, resolved_schema(input_schema)), self.schema_profile)
+                    resolved_schema(input_schema), self.schema_profile)
                 if data_object.output_schema is not None:
                     resolved_schema(data_object.output_schema, require_object=False)
             except SchemaError as exc:
@@ -241,8 +240,6 @@ class ToolAdapter:
             data_object.schema_profile = self.schema_profile
             data_object.generic_schema = parameters
             tool_description = data_object.description or "No description provided."
-            if tool_name == "omi-search::omi_ask":
-                tool_description = policy.argument_hint(tool_name).strip() + " " + tool_description
             openai_tool_name = _openai_api_tool_name(tool_name, used_openai_tool_names)
             data_object.api_name = openai_tool_name
             if openai_tool_name != tool_name:

@@ -64,13 +64,24 @@ class SelectionLifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.list_tools.await_count, 1)
         self.assertEqual(session.call_tool.await_count, 2)
 
-    def test_explicit(self):
+    async def test_explicit(self):
         for power, name, args in [
             ("normal", "search_web", dict(max_results=9)),
             ("deep", "search_web", dict(max_results=2)),
             ("normal", "fetch_content", dict(max_chars=10000)),
             ("fast", "advanced_search_web", dict(max_results=6, fetch_top_pages=2, depth="deep")),
         ]:
-            executor = ToolExecutor(None, None, power)
-            self.assertEqual(executor._apply_thinking_power(name, args), args)
-            self.assertTrue(executor._apply_thinking_power(name, {}))
+            from open_llm_vtuber.mcpp.types import FormattedTool
+            from open_llm_vtuber.mcpp.tool_manager import ToolManager
+            from open_llm_vtuber.mcpp.tool_policy_manager import ToolPolicy
+            from open_llm_vtuber.mcpp.tool_result import ToolResult
+            key = "kuro-web::"+name
+            client = AsyncMock()
+            client.call_tool.return_value = ToolResult()
+            manager = ToolManager(initial_tools_dict={key:FormattedTool({"type":"object"},"kuro-web",wire_name=name)})
+            executor = ToolExecutor(client, manager, power)
+            executor._tool_policy = ToolPolicy({"tools":{key:{"mode":"read_only"}}})
+            for supplied in (args,{},{"flag":False,"count":0,"items":[]}):
+                events = [row async for row in executor.execute_tools([dict(id="x",name=key,input=supplied)],"OpenAI")]
+                self.assertEqual(events[-2]["status"],"completed")
+                self.assertEqual(client.call_tool.await_args.kwargs["tool_args"],supplied)

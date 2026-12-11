@@ -78,3 +78,7 @@ private/
 mcp_servers.json
 
 .vscode/
+
+# Authored baseline examples only. Runtime JSONL stays private.
+!/prompts/persona/kuro/examples.jsonl
+!/prompts/persona/yuki/examples.jsonl

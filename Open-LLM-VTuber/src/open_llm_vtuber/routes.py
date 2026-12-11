@@ -69,6 +69,14 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
         target_client_uid = payload.get("target_client_uid")
         trigger_source = str(payload.get("trigger_source") or "launcher")
 
+        owner = str(payload.get("profile_owner") or "")
+        if payload.get("action") == "settle":
+            try:
+                return JSONResponse(await ws_handler.settle_profile_switch(
+                    str(payload.get("request_id") or ""), owner))
+            except RuntimeError as exc:
+                return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+
         if runtime_config is None:
             return JSONResponse(
                 {
@@ -82,6 +90,8 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
             result = await ws_handler.hot_switch_runtime_config(
                 runtime_config,
                 target_client_uid=target_client_uid,
+                request_id=str(payload.get("request_id") or ""),
+                owner=owner,
                 trigger_source=trigger_source,
             )
             return JSONResponse(result)
@@ -198,6 +208,7 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
         context = ws_handler.client_contexts.get(uid)
         if not context or not context.tool_manager or not context.tool_executor:
             return JSONResponse({"ok": False, "error": "mcp_unavailable"}, status_code=409)
+        await context.tool_manager.refresh_changed()
         return {"ok": True, "client_uid": uid, **context.tool_executor.inventory()}
 
     @router.post("/launcher/refresh-memory")

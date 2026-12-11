@@ -199,6 +199,55 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
     async def run_turn(self, context, text="中文 and English 日本語"):
         return await process_single_conversation(context, self.send, "fixture", text, session_emoji="fixture")
 
+    async def test_persona_snapshot_survives_replacement_during_speech_recovery(self):
+        from open_llm_vtuber.persona import resolve
+        from open_llm_vtuber.conversations import single_conversation as single
+
+        original = resolve(dict(persona_package_path="prompts/persona/yuki/manifest.yaml"))
+        next_role = resolve(dict(persona_package_path="prompts/persona/kuro/manifest.yaml"))
+        context, llm, _ = self.context([["尚未確認。"], ["{}"]])
+        context.persona = original
+        context.agent_engine.set_system("STATIC_ORIGINAL")
+        original_call = llm.chat_completion
+
+        async def replacing(*args, **kwargs):
+            context.persona = next_role
+            context.agent_engine.set_system("CHANGED")
+            async for chunk in original_call(*args, **kwargs):
+                yield chunk
+
+        llm.chat_completion = replacing
+        with patch.object(single, "BridgeSpeechEngine", wraps=BridgeSpeechEngine) as bridge:
+            self.assertEqual(await self.run_turn(context, "我累了"), "尚未確認。")
+        self.assertEqual(bridge.call_args.kwargs["style_prompt_ja"], original.expression("ja-JP"))
+        self.assertEqual(len(llm.calls), 2)
+        self.assertIsNone(llm.calls[1]["tools"])
+        for call in llm.calls:
+            self.assertIn(original.expression("ja-JP"), call["system"])
+            self.assertNotIn(next_role.expression("ja-JP"), call["system"])
+        self.assertIn("STATIC_ORIGINAL", llm.calls[0]["system"])
+        self.assertIn("留一句給明天", llm.calls[0]["system"])
+        persisted = repr((self.stores.call_args_list, self.memories.call_args_list, context.agent_engine._memory))
+        for sentinel in ("留一句給明天", "STATIC_ORIGINAL", "月ヶ咲", "PersonaTurnContext"):
+            self.assertNotIn(sentinel, persisted)
+        self.assertEqual(self.memories.call_args.args[3]["assistant_text"], "尚未確認。")
+
+    async def test_japanese_display_is_independent_of_traditional_speech(self):
+        from open_llm_vtuber.persona import resolve
+        context, llm, _ = self.context([["まだ確認していません。"], ["還沒確認。"]])
+        context.persona = resolve(dict(persona_package_path="prompts/persona/yuki/manifest.yaml"))
+        settings = dict(CHAT_SPEECH_DEFAULTS, locale="zh-Hant")
+        with patch("kuro_launcher.config.read_chat_speech_settings", return_value={"settings": settings}):
+            await self.run_turn(context, "先用中文。不要用中文，請用日文回答這題文法。")
+            await self.run_turn(context, "不要用日文回答，請用中文解釋日文文法。")
+        first, second = [call["system"] for call in llm.calls]
+        self.assertIn("結果を決めつけずに", first)
+        self.assertIn(context.persona.expression("ja-JP"), first)
+        self.assertIn("Speech style only (zh-Hant)", first)
+        self.assertIn(context.persona.expression("zh-TW"), first)
+        self.assertNotIn("結果を決めつけずに", second)
+        self.assertIn("只說還沒確認", second)
+
     async def test_failed_history_write_preserves_completed_display(self):
         self.stores.side_effect=[{},OSError("fixture unavailable")]
         display="仍可讀取這個回覆。"
@@ -339,9 +388,14 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.stores.call_count, 1)  # User only.
 
     async def test_unsupported_tool_api_does_not_retry_or_change_provider(self):
-        context, llm, _ = self.context([["__API_NOT_SUPPORT_TOOLS__"]], tools=True)
-        self.assertIn("未執行工具", await self.run_turn(context))
-        self.assertEqual(len(llm.calls), 1)
+        context, llm, _ = self.context([["__API_NOT_SUPPORT_TOOLS__"], ["{}"]], tools=True)
+        self.assertIn("不支援工具，未送出這次操作", await self.run_turn(context))
+        # One tool-capable request. The missing speech lane uses only the existing
+        # tool-free renderer and must never retry the operation.
+        self.assertEqual(len(llm.calls), 2)
+        self.assertIsNotNone(llm.calls[0]["tools"])
+        self.assertIsNone(llm.calls[1]["tools"])
+        self.assertIn("Never execute tools", llm.calls[1]["system"])
         self.assertFalse(context.agent_engine.prompt_mode_flag)
         self.tts.async_generate_audio.assert_not_awaited()
 

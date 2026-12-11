@@ -109,6 +109,7 @@ const MIN_PET_WINDOW_HEIGHT = 420;
 let mainWindow = null;
 let appState = cloneDefaultState();
 let statePath = "";
+let playback;
 let hoveredComponents = new Map();
 let componentHoverLeaseAt = new Map();
 let activeWindowDrag = null;
@@ -1213,14 +1214,14 @@ async function executeRenderer(code) {
 }
 
 async function readRendererStatus() {
-  const state = await executeRenderer("window.__kuroPetRendererState || null");
+  const state = await executeRenderer("window.__kuroPetRendererState && ({...window.__kuroPetRendererState, playback:window.__kuroPetPlayback?.()})");
   if (!state || typeof state !== "object") return { available: false };
   // Status is pet-local. Never expose conversation text or history identifiers.
   const keys = ["wsConnected", "aiState", "confName", "baseUrl", "wsUrl", "currentOutfitId",
     "currentOutfitParameterId", "currentOutfitParameterIndex", "currentOutfitValue",
     "currentExpressionId", "currentExpressionLabel", "micEnabled", "micPaused",
     "cameraEnabled", "screenEnabled", "live2dInspectorOverlayEnabled"];
-  return { available: true, petGameMode: appState.petGameMode,
+  return { available: true, petGameMode: appState.petGameMode, playback: await playback.reconcile(state.playback),
     ...Object.fromEntries(keys.filter(key => key in state).map(key => [key, state[key]])) };
 }
 
@@ -1319,6 +1320,13 @@ async function controlFrontendMicrophone(action) {
 
 async function handleControlAction(action, payload = {}) {
   switch (action) {
+    case "set-playback":
+    case "preview-voice":
+    case "stop-preview":
+      if (payload.expectedInstanceId !== APP_INSTANCE_ID) return { ok: false, error: "PET_IDENTITY_MISMATCH" };
+      if (action === "preview-voice" && localPresentation?.confUid !== payload.confUid)
+        return { ok: false, error: "preview-unavailable" };
+      return playback.command(action, payload);
     case "mic-toggle":
       return { ...(await setFrontendInputEnabled("microphone", Boolean(payload.enabled))), action };
     case "mic-start":
@@ -1939,6 +1947,7 @@ function registerIpc() {
     event.returnValue = {
       baseUrl: process.env.KURO_BACKEND_BASE_URL || "http://127.0.0.1:23456",
       presentation: localPresentation,
+      playback: playback.bootstrap(),
       wsUrl: process.env.KURO_BACKEND_WS_URL || "ws://127.0.0.1:23456/client-ws",
       zoomScale: transform.zoomScale,
       petTransformRevision: transform.revision,
@@ -2131,6 +2140,11 @@ if (!singleInstanceLock) {
     });
     statePath = path.join(app.getPath("userData"), "pet-shell-state.json");
     appState = mergeState(loadState(statePath));
+    playback = require("./main-process/playback").createPlayback(appState.playback, next => {
+      saveState(statePath, { ...appState, playback: next });
+      appState.playback = next;
+    }, command => executeRenderer(`window.__kuroPetPlayback?.(${JSON.stringify(command)})`),
+    voice => fs.readFileSync(path.join(repoRoot, "local_state", "voice-preview", voice + ".wav")).toString("base64"));
     latestFrontendState.currentOutfitId = appState.outfit.outfitId;
     latestFrontendState.currentOutfitParameterId = appState.outfit.parameterId;
     latestFrontendState.currentOutfitParameterIndex = appState.outfit.parameterIndex;

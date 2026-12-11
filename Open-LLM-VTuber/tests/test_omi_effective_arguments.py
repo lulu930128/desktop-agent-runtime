@@ -56,82 +56,33 @@ class EffectiveOmiArgumentsTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.policy, self.manager, self.executor, self.client, self.function, self.claude = setup()
         self.args = {"question": QUESTION, "target": {"type": "market", "market": "US"},
-                     "realtime_policy": "cache_only", "mode": "data_only", "refresh_if_missing": False}
+                     "realtime_policy": "cache_only", "mode": "data_only", "refresh_if_missing": False,
+                     "tool_budget":{"max_external_fetches":0}}
 
-    def prepare(self, args):
-        return self.policy.prepare_arguments(IDENTITY, args, SCHEMA)
+    def test_owner_descriptor_preserves_contract_for_both_providers(self):
+        self.assertEqual(self.function["parameters"],provider_schema(SCHEMA))
+        self.assertEqual(self.claude["input_schema"],provider_schema(SCHEMA))
+        self.assertEqual(self.manager.get_tool(IDENTITY).schema_digest,schema_digest(SCHEMA))
 
-    def test_descriptor_projects_policy_and_preserves_canonical_digest(self):
-        info = self.manager.get_tool(IDENTITY)
-        effective = self.function["parameters"]
-        self.assertEqual(info.input_schema, SCHEMA)
-        self.assertEqual(info.schema_digest, schema_digest(SCHEMA))
-        self.assertEqual(info.provider_schema_digest, schema_digest(effective))
-        self.assertNotEqual(info.schema_digest, info.provider_schema_digest)
-        self.assertEqual(effective, self.claude["input_schema"])
-        self.assertFalse(effective["additionalProperties"])
-        self.assertNotIn("market", effective["properties"])
-        props = effective["properties"]
-        for key, allowed in (("mode", ["data_only"]), ("refresh_if_missing", [False])):
-            self.assertEqual(props[key]["enum"], allowed)
-        budget = props["tool_budget"]["properties"]
-        for name, limit in (("max_calls", 5), ("max_external_fetches", 0), ("max_total_seconds", 25)):
-            self.assertEqual((budget[name]["maximum"], budget[name]["default"]), (limit, limit))
-        self.assertEqual(budget["max_external_fetches"]["enum"], [0])
-        self.assertIn("target.market", self.function["description"])
-        self.assertIn("target", props["target"]["description"])
-        self.assertEqual(props["realtime_policy"]["default"], "cache_only")
+    async def test_grant_checks_source_defaults_without_injecting_values(self):
+        omitted = {"question":QUESTION}
+        error, reason, *_ = await self.executor.run_single_tool(IDENTITY,"unsafe",omitted)
+        self.assertTrue(error)
+        self.assertIn("max_external_fetches",reason)
+        self.client.call_tool.assert_not_awaited()
+        self.executor._tool_policy = ToolPolicy({"tools":{},"owner_services":["omi-search"]})
+        for args in (omitted, self.args):
+            self.assertFalse((await self.executor.run_single_tool(IDENTITY,"wire",args))[0])
+            self.assertEqual(self.client.call_tool.await_args.kwargs["tool_args"],args)
 
-    def test_declared_defaults_pass_both_effective_schema_and_policy(self):
-        args = self.prepare(self.args)
-        validate_arguments(SCHEMA, args)
-        validate_arguments(self.function["parameters"], args)
-        self.assertTrue(self.policy.check(IDENTITY, args).allowed)
-        self.assertTrue(self.executor.check_call(IDENTITY, self.args).allowed)
-        self.assertEqual(args["tool_budget"]["max_external_fetches"], 0)
-        self.assertEqual(args["refresh_policy"], {"mode": "off", "before_answer": False})
+    async def test_root_market_rejected_without_repair(self):
+        args = dict(self.args,market="US")
+        error, reason, *_ = await self.executor.run_single_tool(IDENTITY,"wrong",args)
+        self.assertTrue(error)
+        self.assertIn("market",reason)
+        self.client.call_tool.assert_not_awaited()
 
-    def test_original_excess_fetch_budget_remains_denied_with_actionable_feedback(self):
-        args = {**self.args, "tool_budget": {"max_external_fetches": 3}}
-        self.assertEqual(self.prepare(args)["tool_budget"]["max_external_fetches"], 3)
-        decision = self.executor.check_call(IDENTITY, args)
-        self.assertEqual(decision.reason_code, "argument_policy")
-        self.assertIn('"tool_budget.max_external_fetches": 0', decision.reason)
-        with self.assertRaises(SchemaError):
-            validate_arguments(self.function["parameters"], args)
-        corrected = {**args, "tool_budget": {"max_external_fetches": 0}}
-        self.assertTrue(self.executor.check_call(IDENTITY, corrected).allowed)
-
-    async def test_root_market_repair_reaches_mcp_with_canonical_digest(self):
-        original = {"question": QUESTION, "market": "US"}
-        saved = deepcopy(original)
-        self.assertTrue(self.executor.check_call(self.function["name"], original).allowed)
-        error, _, metadata, _ = await self.executor.run_single_tool(self.function["name"], "root-market", original)
-        self.assertFalse(error)
-        self.assertEqual(metadata["execution_status"], "succeeded")
-        sent = self.client.call_tool.call_args.kwargs
-        self.assertEqual((sent["server_name"], sent["tool_name"]), ("omi-search", "omi_ask"))
-        self.assertEqual(sent["tool_args"]["target"], {"type": "market", "market": "US"})
-        self.assertNotIn("market", sent["tool_args"])
-        self.assertEqual(sent["tool_args"]["tool_budget"]["max_external_fetches"], 0)
-        self.assertEqual(sent["expected_schema_digest"], schema_digest(SCHEMA))
-        validate_arguments(SCHEMA, sent["tool_args"])
-        self.assertEqual(original, saved)
-
-    def test_market_alias_is_idempotent_and_only_unambiguous(self):
-        for target in ({}, {"type": "market"}, {"type": "market", "market": "US"}):
-            args = {"question": QUESTION, "market": "US", "target": target}
-            prepared = self.prepare(args)
-            self.assertTrue(self.executor.check_call(IDENTITY, args).allowed)
-            self.assertEqual(self.prepare(prepared), prepared)
-        for args in ({"market": 7}, {"market": ""}, {"market": "US", "target": None},
-                     {"market": "US", "target": {"market": "TW"}},
-                     {"market": "US", "target": {"type": "us_stock", "id": "AAPL"}}):
-            with self.subTest(args=args):
-                self.assertEqual(self.executor.check_call(IDENTITY, {"question": QUESTION, **args}).reason_code,
-                                 "invalid_arguments")
-
-    async def test_unknown_fields_are_rejected_after_known_field_repair(self):
+    async def test_unknown_fields_are_rejected_without_repair(self):
         args = {"question": QUESTION, "market": "US", "unexpected": "PRIVATE"}
         decision = self.executor.check_call(IDENTITY, args)
         self.assertEqual(decision.reason_code, "invalid_arguments")
@@ -166,23 +117,6 @@ class EffectiveOmiArgumentsTests(unittest.IsolatedAsyncioTestCase):
         self.manager.tools[IDENTITY].input_schema.pop("title")
         self.executor._tool_policy = ToolPolicy({"tools": {IDENTITY: {"mode": "deny"}}})
         self.assertEqual(self.executor.check_call(IDENTITY, self.args).reason_code, "policy_disabled")
-
-    def test_projection_uses_current_policy_limits(self):
-        config = deepcopy(self.policy.policy)
-        config["tools"][IDENTITY]["max_numeric_args"]["tool_budget.max_calls"] = 2
-        policy = ToolPolicy(config)
-        effective = policy.llm_schema(IDENTITY, SCHEMA)
-        self.assertEqual(effective["properties"]["tool_budget"]["properties"]["max_calls"]["default"], 2)
-        self.assertEqual(policy.prepare_arguments(IDENTITY, self.args, SCHEMA)["tool_budget"]["max_calls"], 2)
-
-    def test_unrelated_tool_descriptor_and_arguments_unchanged(self):
-        adapter = object.__new__(ToolAdapter)
-        adapter.schema_profile, adapter._tool_policy = "openai_non_strict", self.policy
-        raw = {"other::read": FormattedTool(deepcopy(SCHEMA), "other", canonical_id="other::read", wire_name="read")}
-        tools, _ = adapter.format_tools_for_api(raw)
-        self.assertEqual(tools[0]["function"]["parameters"], provider_schema(SCHEMA))
-        args = {"market": "US", "tool_budget": {"max_external_fetches": 3}}
-        self.assertEqual(self.policy.prepare_arguments("other::read", args, SCHEMA), args)
 
     def test_exact_question_routes_to_omi_and_non_market_does_not(self):
         selected = self.manager.get_formatted_tools("OpenAI", request_text=QUESTION)

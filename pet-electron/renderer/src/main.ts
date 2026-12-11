@@ -214,6 +214,22 @@ reportState({
   live2dInspectorOverlayEnabled: renderer.isInspectorOverlayEnabled()
 });
 client.setPresentationModel(initialConfig.presentation || null);
+client.setPlaybackVolume(initialConfig.playback?.volume ?? 50, initialConfig.playback?.revision ?? 0);
+window.__kuroPetPlayback = command => {
+  if (command?.action === "set-playback") {
+    client.setPlaybackVolume(command.volume, command.revision);
+  } else if (command?.action === "stop-preview") {
+    client.stopPreview();
+  } else if (command?.action === "preview-voice") {
+    const current = client.playbackStatusView();
+    if (!rendererState.wsConnected ||
+        current.revision !== command.revision || current.busy ||
+        !["idle", "interrupted"].includes(rendererState.aiState)) return { error: "preview-busy" };
+    const error = client.previewVoice(command.confUid, command.audio);
+    if (error) return { error };
+  }
+  return { ...client.playbackStatusView(), asset: new URL(import.meta.url).pathname.split("/").pop() };
+};
 client.connect();
 
 const unbindModelPointerControls = bindModelPointerControls(canvas, renderer);

@@ -473,7 +473,47 @@ def delete_history(conf_uid: str, history_uid: str) -> bool:
 
 
 def get_history_list(conf_uid: str, *, strict: bool = False) -> List[dict]:
-    """Get list of histories with their latest messages"""
+    """Get list of histories with their latest messages."""
+    return _history_list(conf_uid, strict=strict)
+
+
+def _history_time(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        # Legacy naive datetimes were written in the machine's local time.
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00")).timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _resume_key(messages, uid):
+    # Read persisted fields before _ensure_metadata_entry invents display defaults.
+    meta = messages[0] if messages and messages[0].get("role") == "metadata" else {}
+    opened = _history_time(meta.get("last_opened_at"))
+    fallback = _history_time(meta.get("updated_at"))
+    if fallback is None:
+        for row in reversed(messages):
+            fallback = _history_time(row.get("timestamp"))
+            if fallback is not None:
+                break
+    if fallback is None:
+        fallback = _history_time(meta.get("created_at"))
+    if fallback is None:
+        date, _, clock = uid.partition("_")
+        fallback = _history_time(date + "T" + clock[:8].replace("-", ":"))
+    return (opened is not None, opened if opened is not None else float("-inf"),
+            fallback if fallback is not None else float("-inf"), uid)
+
+
+def get_resume_history_uid(conf_uid: str) -> str:
+    """Choose only for automatic resume. Keep the public list in update order."""
+    keys = {}
+    histories = _history_list(conf_uid, strict=False, resume_keys=keys)
+    return max((row["uid"] for row in histories), key=keys.get, default="")
+
+
+def _history_list(conf_uid: str, *, strict: bool, resume_keys=None) -> List[dict]:
     if not conf_uid:
         return []
 
@@ -490,6 +530,8 @@ def get_history_list(conf_uid: str, *, strict: bool = False) -> List[dict]:
             try:
                 with open(filepath, "r", encoding="utf-8") as f:
                     messages = json.load(f)
+                    if resume_keys is not None:
+                        resume_keys[history_uid] = _resume_key(messages, history_uid)
                     metadata = _ensure_metadata_entry(messages)
 
                     # Filter out metadata for checking if history is empty

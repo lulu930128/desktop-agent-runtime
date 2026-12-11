@@ -47,3 +47,13 @@ API `available` 表示可接收請求，模型按需載入；`last_inference` �
 舊目錄已移除，不能只把 mode 改成 legacy 就回退。`envs/kuro-tts310`、repo 其他音檔與資料夾不在本次清理範圍。舊 `00_kuro_bootstrap.ps1` 與 `compose.yaml` 不適用目前中央模式，請使用上方中央服務啟動入口，不要用它們重建舊引擎。歷史訓練設定與 manifest 的 source 路徑保留作追溯，並非目前執行路徑。
 
 2026-09-12 清理時，Kuro/Yuki 中央資源與 hash 檢查、桌寵中央語音 5 項測試通過；當次未執行模型推論、未啟停服務。2026-09-13 的合成與播放驗證另見上方修復進度；模型包仍為 staged，人工聽感與完整桌面互動仍待驗收。
+
+## 桌寵音量試聽
+
+設定 → 語音與感知 → 語音播放使用原機 `local_state/voice-preview/{yuki,kuro}.wav`。
+檔案不進版控。新安裝、檔案遺失或聲線更新時，在 Kuro 閒置且中央語音就緒時，
+於專案根目錄執行 `.\envs\kuro-llm310\python.exe -B devtools\prepare_voice_previews.py`。
+此命令透過既有本機合成介面先準備 Yuki（yumi），最後準備 Kuro。
+兩者都讀「このくらいの音量で、大丈夫？」。按試聽只播放已準備的合成檔，
+不即時呼叫服務。試聽中可調音、靜音或停止。0% 仍會正常走完正式語音的播放流程。
+音量與恢復值保存在 Pet 的 pet-shell-state.json，由所有角色共用。

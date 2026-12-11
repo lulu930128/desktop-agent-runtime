@@ -102,8 +102,8 @@ class NativeReview(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await run())["reason_code"], "confirmation_cancelled")
                     self.assertEqual(wire.await_count, 0)
                     button = QMessageBox.StandardButton.Yes
-                    self.assertEqual((await run())["outcome"], "actual_success")
-                    self.assertEqual(executor.reviews.resolve(decisions[-1])["outcome"], "actual_success")
+                    self.assertEqual((await run())["outcome"], "reply_received")
+                    self.assertEqual(executor.reviews.resolve(decisions[-1])["outcome"], "reply_received")
                     self.assertEqual(wire.await_count, 1)
                     for enabled in (False, True):
                         saved = store.update(
@@ -174,7 +174,7 @@ class ReadOnlyRecovery(unittest.IsolatedAsyncioTestCase):
             first = await turn()
         self.assertEqual(first["reason_code"], "timeout")
         self.assertTrue(first["may_have_executed"])
-        self.assertEqual((await turn())["outcome"], "actual_success")
+        self.assertEqual((await turn())["outcome"], "reply_received")
         for name in (
             "kuro-mail::mail.search_recent",
             "kuro-mail::mail.list_unread",

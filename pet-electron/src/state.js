@@ -3,6 +3,7 @@ const path = require("path");
 
 const DEFAULT_STATE = {
   mode: "pet",
+  playback: { volume: 50, restore: 50 },
   forceIgnoreMouse: false,
   petSpanAllDisplays: false,
   petZoomScale: 1,
@@ -128,6 +129,13 @@ function mergeState(candidate) {
 
 
 
+  const volume = candidate.playback?.volume;
+  const restore = candidate.playback?.restore;
+  if (Number.isInteger(volume) && volume >= 0 && volume <= 100) {
+    next.playback.volume = volume;
+    next.playback.restore = volume > 0 ? volume :
+      (Number.isInteger(restore) && restore > 0 && restore <= 100 ? restore : 50);
+  }
   return next;
 }
 
@@ -148,7 +156,13 @@ function loadState(statePath) {
 function saveState(statePath, state) {
   const normalized = mergeState(state);
   fs.mkdirSync(path.dirname(statePath), { recursive: true });
-  fs.writeFileSync(statePath, JSON.stringify(normalized, null, 2), "utf8");
+  const temp = statePath + "." + process.pid + ".tmp";
+  try {
+    fs.writeFileSync(temp, JSON.stringify(normalized, null, 2), "utf8");
+    fs.renameSync(temp, statePath);
+  } finally {
+    if (fs.existsSync(temp)) fs.unlinkSync(temp);
+  }
 }
 
 module.exports = {

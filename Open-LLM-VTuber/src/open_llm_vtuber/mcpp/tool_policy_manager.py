@@ -11,9 +11,8 @@ from typing import Any
 from urllib.parse import urlparse
 
 from loguru import logger
-from .tool_identity import legacy_canonical, legacy_name
-from .server_registry import OWNER_SERVICES, HTTP_READ_TOOLS, http_arguments_allowed
-from .tool_schema import resolved_schema
+from .tool_identity import split_identity, legacy_canonical, legacy_name
+from .server_registry import HTTP_READ_TOOLS, http_arguments_allowed
 
 
 @dataclass(frozen=True)
@@ -51,7 +50,10 @@ class ToolPolicy:
             else {}
         )
         self.web = self.policy.get("web") if isinstance(self.policy.get("web"), dict) else {}
-        self.owner_services = {s for s in OWNER_SERVICES if isinstance(self.policy.get("owner_services"), list) and s in self.policy["owner_services"]}
+        owners = self.policy.get("owner_services", [])
+        # Local and restricted services keep their per-tool permissions.
+        protected = set(HTTP_READ_TOOLS) | {"kuro-web", "kuro-mail", "kuro-schedule", "kuro-filesystem", "omi-market"}
+        self.owner_services = set(owners) - protected if _string_list(owners) else set()
         self.default_mode = self.policy.get("default_mode", "blocked")
         self.valid = isinstance(self.policy.get("tools", {}), dict)
         for section, list_keys, bool_keys in (
@@ -86,7 +88,7 @@ class ToolPolicy:
         if not self.valid or not isinstance(args, dict):
             return ToolPolicyDecision(False, "blocked", "Invalid policy configuration or arguments.", "invalid_policy_config")
         canonical = legacy_canonical(tool_name)
-        server_id, _, wire_name = canonical.partition("::")
+        server_id, wire_name = split_identity(canonical)
         if server_id in HTTP_READ_TOOLS:
             if wire_name not in HTTP_READ_TOOLS[server_id]:
                 return ToolPolicyDecision(False, "blocked", "HTTP tool is outside the public read-only subset.", "http_tool_denied")
@@ -140,86 +142,30 @@ class ToolPolicy:
 
         return decision
 
-    def llm_schema(self, tool_name: str, schema: dict) -> dict:
-        """Narrow OMI's provider descriptor without changing its wire contract."""
-        value = deepcopy(schema)
-        identity = legacy_canonical(tool_name)
-        if identity.partition("::")[0] in self.owner_services or identity != "omi-search::omi_ask" or not self.check(identity, {}).allowed:
-            return value
+    def check_defaults(self, identity, args, schema):
+        """Check declared defaults against grants without sending synthesized arguments."""
         cfg = self.tools.get(identity, self.tools.get(legacy_name(identity), {}))
-        properties = value.get("properties", {})
-        for name, allowed in cfg.get("allow_values", {}).items():
-            node = properties.get(name)
-            if not isinstance(node, dict):
-                continue
-            permitted = [x for x in allowed if "enum" not in node or any(
-                type(x) is type(y) and x == y for y in node["enum"])]
-            node["enum"] = deepcopy(permitted)
-            if len(permitted) == 1:
-                node["default"] = deepcopy(permitted[0])
-                node["description"] = "Kuro read-only policy fixes this argument to the declared value."
-        for path, limit in cfg.get("max_numeric_args", {}).items():
-            node = value
-            for part in path.split("."):
-                node = node.get("properties", {}).get(part, {})
-            if node.get("type") not in {"integer", "number"}:
-                continue
-            node["maximum"] = min(node.get("maximum", limit), limit)
-            if "default" in node:
-                node["default"] = min(node["default"], node["maximum"])
-            if node.get("minimum") == node["maximum"]:
-                node["enum"] = [node["maximum"]]
-            node["description"] = "Kuro policy upper bound; omitted arguments use this default."
-        if "realtime_policy" in properties:
-            properties["realtime_policy"]["default"] = "cache_only"
-        if "refresh_policy" in properties:
-            properties["refresh_policy"]["default"] = {"mode": "off", "before_answer": False}
-            for name, default in (("mode", "off"), ("before_answer", False)):
-                if name in properties["refresh_policy"].get("properties", {}):
-                    properties["refresh_policy"]["properties"][name]["default"] = default
-        if "target" in properties:
-            properties["target"]["description"] = (
-                "For a market overview use {type: market, market: US} (or the requested market). "
-                "market belongs inside target, never at the argument root.")
-        return value
+        if not any(cfg.get(k) for k in ("max_numeric_args", "allow_values", "deny_truthy_args", "deny_values")):
+            return None
+        from .tool_schema import resolved_schema
 
-    def prepare_arguments(self, tool_name: str, args: Any, schema: dict) -> Any:
-        """Supply declared OMI defaults and repair only the known market placement."""
-        identity = legacy_canonical(tool_name)
-        if identity.partition("::")[0] in self.owner_services or identity != "omi-search::omi_ask" or not isinstance(args, dict) or not self.check(identity, {}).allowed:
-            return args
-        effective = self.llm_schema(identity, resolved_schema(schema))
-        properties = effective.get("properties", {})
-        value = deepcopy(args)
-        # Do not infer market intent, overwrite a target, or drop unknown fields.
-        target = value.get("target", {})
-        market = value.get("market")
-        if (isinstance(market, str) and market.strip() and "market" not in properties
-                and "market" in properties.get("target", {}).get("properties", {})
-                and isinstance(target, dict) and target.get("type", "market") == "market"
-                and target.get("market", market) == market):
-            value["target"] = {"type": "market", **target, "market": value.pop("market")}
-        for name in ("contract_version", "mode", "refresh_if_missing", "realtime_policy", "refresh_policy"):
-            if name not in value and "default" in properties.get(name, {}):
-                value[name] = deepcopy(properties[name]["default"])
-        budget_schema = properties.get("tool_budget", {}).get("properties", {})
-        budget = value.get("tool_budget", {})
-        if isinstance(budget, dict) and budget_schema:
-            value["tool_budget"] = {**{k: deepcopy(v["default"]) for k, v in budget_schema.items()
-                                       if "default" in v}, **budget}
-        return value
+        def effective(node, supplied):
+            if not isinstance(supplied, dict):
+                return supplied
+            values = dict(supplied)
+            for key, child in node.get("properties", {}).items():
+                if not isinstance(child, dict):
+                    continue
+                if key in values or "default" in child or "properties" in child:
+                    values[key] = effective(child, values.get(key, child.get("default", {})))
+            return values
 
-    def argument_hint(self, tool_name: str) -> str:
-        if legacy_canonical(tool_name).partition("::")[0] in self.owner_services or legacy_canonical(tool_name) != "omi-search::omi_ask":
-            return ""
-        cfg = self.tools.get("omi-search::omi_ask", self.tools.get(legacy_name(tool_name), {}))
-        return (" Primary entry point for natural-language market questions, including yesterday's US market: "
-                "call omi_ask first, before specialist read tools. Preserve the user's relative-date question "
-                "for OMI to resolve; do not guess a trade_date. "
-                "Use target.type=market and target.market for a market overview; never root market. "
-                "Correct the rejected arguments before retrying. Kuro allowed values: "
-                + json.dumps(cfg.get("allow_values", {}), sort_keys=True)
-                + "; numeric upper bounds: " + json.dumps(cfg.get("max_numeric_args", {}), sort_keys=True) + ".")
+        checked = self._check_argument_rules(identity, cfg, effective(resolved_schema(schema), args))
+        if not checked.allowed:
+            return ToolPolicyDecision(False, "blocked",
+                "A source default conflicts with the configured grant. Supply an allowed value. " + checked.reason,
+                checked.reason_code)
+        return None
 
     def _check_argument_rules(
         self,

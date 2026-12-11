@@ -44,6 +44,7 @@ class QtRuntimeChatClient(QObject):
         self._assistant_text = ""
         self.client_uid = ""
         self.conf_name = ""
+        self.character_name = ""
         self.conf_uid = ""
         self.current_history_uid = ""
         self.current_history_title = ""
@@ -399,12 +400,13 @@ class QtRuntimeChatClient(QObject):
                 self.context_id = str(payload.get("context_id") or "")
                 self.active_project_id = str(payload.get("active_project_id") or "")
                 self.history_protocol = str(payload.get("history_protocol") or "")
-                self.current_history_uid = ""
+                self.current_history_uid = str(payload.get("current_history_uid") or "")
                 self.current_history_title = ""
                 self._assistant_parts = []
                 self._assistant_text = ""
                 self.client_uid = str(payload.get("client_uid") or "")
                 self.conf_name = str(payload.get("conf_name") or "")
+                self.character_name = str(payload.get("character_name") or self.conf_name)
                 self.conf_uid = str(payload.get("conf_uid") or "")
             self.client_changed.emit(self.client_uid, self.conf_name, self.conf_uid)
             return

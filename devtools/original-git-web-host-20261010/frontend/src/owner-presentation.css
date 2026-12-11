@@ -138,3 +138,22 @@
 }
 
 #local-schedule .km-alert { color:var(--warn); }
+
+.playback-settings { min-width:0; }
+.playback-row {
+  display:grid; grid-template-columns:auto minmax(36px,1fr) 5ch;
+  gap:16px; align-items:center; padding:10px 0; font-size:13px;
+}
+.playback-row input[type=range] {
+  width:100%; min-width:0; height:32px; padding:0; margin:0;
+  accent-color:var(--iris); cursor:pointer; touch-action:none;
+}
+.playback-row input:focus-visible { outline:2px solid var(--moon); outline-offset:2px; }
+.playback-row output {
+  color:var(--paper); font:600 16px var(--data-font);
+  text-align:right; font-variant-numeric:tabular-nums;
+}
+.playback-actions { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.playback-actions [hidden] { display:none; }
+.playback-status { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+.playback-status.is-error { color:var(--warn); }

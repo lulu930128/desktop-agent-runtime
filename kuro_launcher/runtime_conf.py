@@ -194,7 +194,21 @@ def build_runtime_conf(
 
 
 def write_runtime_conf(path: Path, data: Dict[str, Any]) -> None:
-    write_yaml_file(path, data)
+    import yaml
+    replace_generated(path, yaml.safe_dump(data, allow_unicode=True, sort_keys=False).encode("utf-8"))
+
+
+def replace_generated(path: Path, content: bytes) -> None:
+    import tempfile
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stage:
+        temp = Path(stage.name)
+    try:
+        temp.write_bytes(content)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def find_active_conf(open_llm_dir: Path, characters_dir: Path | None = None) -> Path:

@@ -34,7 +34,8 @@ from .procs import ManagedProc
 from .project_manager import ProjectDefinition, list_project_definitions
 from .records import CharacterRecord, HistoryRecord, MemoryRecord
 from open_llm_vtuber.character_memory_lifecycle import review_digest
-from .runtime_conf import build_runtime_conf, write_runtime_conf
+from open_llm_vtuber.persona import resolve
+from .runtime_conf import build_runtime_conf, write_runtime_conf, replace_generated
 from .services import probe_tts, start_bridge, start_llm, start_tts, validate_profile_assets
 from .text_helpers import (
     compact_history_text,
@@ -255,6 +256,8 @@ class QtLauncherController:
                 conf_uid=str(cc.get("conf_uid") or ""),
                 live2d_model_name=str(cc.get("live2d_model_name") or ""),
                 avatar=str(cc.get("avatar") or ""),
+                character_name=str(cc.get("character_name") or "").strip(),
+                persona_package_path=str(cc.get("persona_package_path") or ""),
                 persona_prompt_path=str(cc.get("persona_prompt_path") or ""),
                 default_project_id=str(cc.get("default_project_id") or ""),
             )
@@ -1545,11 +1548,12 @@ class QtLauncherController:
         if not self.lifecycle.lock.acquire(blocking=False):
             return self.lifecycle.snapshot()
         try:
+            resolved = self.reconcile_profile_effect()
             self.lifecycle.checked_at = time.time()
             self.lifecycle.disk_revision = source_revision(self.cfg.root)
             if self.cfg.tts_mode == 'central':
                 self._check_voice_capability()
-            if self.lifecycle.desired_running and not self.lifecycle.snapshot()['restartRequired']:
+            if resolved and self.lifecycle.desired_running and not self.lifecycle.snapshot()['restartRequired']:
                 running = port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2)
                 if not running and self.lifecycle.phase != 'starting':
                     if self.lifecycle.phase == 'ready':
@@ -1563,8 +1567,63 @@ class QtLauncherController:
             self.lifecycle.lock.release()
 
     def start_profile(self, *, desired_history_uid: str = '', force_new_history: bool = False, _automatic: bool = False) -> dict:
-        return self.lifecycle.start(lambda: self._start_profile_impl(
-            desired_history_uid=desired_history_uid, force_new_history=force_new_history), automatic=_automatic)
+        def start():
+            if not self.reconcile_profile_effect():
+                raise RuntimeError("profile_effect_unknown")
+            self._profile_effect = "unchanged"
+            self._cold_attempt = False
+            self._generated_before = None
+            try:
+                result = self._start_profile_impl(
+                    desired_history_uid=desired_history_uid, force_new_history=force_new_history)
+                self._profile_effect = "adopted"
+                return result
+            except Exception:
+                if self._profile_effect == "unchanged":
+                    self._restore_generated()
+                raise
+            finally:
+                if self._profile_effect != "unknown":
+                    self._generated_before = None
+
+        return self.lifecycle.start(start, automatic=_automatic)
+
+    def restore_selection(self, previous, health):
+        (self.selected_character_key, self.selected_project_key, self.llm_model, self.thinking_power) = previous
+        if (health[0] == "ready" and not self.lifecycle.closing
+                and not getattr(self, "_cold_attempt", False)):
+            phase, reason, self.lifecycle.desired_running, self.lifecycle.attempts, self.lifecycle.retry_at = health
+            self.lifecycle.record(phase, reason)
+
+    def reconcile_profile_effect(self):
+        if getattr(self, "_profile_effect", "") != "unknown":
+            return True
+        effect = self._read_switch_effect()
+        if effect == "unknown":
+            return False
+        if effect == "unchanged":
+            self._restore_generated()
+            if getattr(self, "_selection_before", None):
+                self.restore_selection(*self._selection_before)
+        elif not self.lifecycle.closing:
+            if getattr(self, "_cold_attempt", False):
+                self.start_preferred_pet()
+            self.lifecycle.record("ready")
+        self._profile_effect = effect
+        self._selection_before = self._generated_before = None
+        return True
+
+    def _restore_generated(self):
+        if self._generated_before is None:
+            return
+        path, previous, run_id, written = self._generated_before
+        if path.read_bytes() != written:
+            raise RuntimeError("Generated profile changed concurrently. Recovery needs review.")
+        if previous is None:
+            path.unlink()
+        else:
+            replace_generated(path, previous)
+        self.current_run_id = run_id
 
     def ensure_profile_running(self) -> dict:
         """Recheck under the same lock as recovery, including late listener startup."""
@@ -1622,6 +1681,7 @@ class QtLauncherController:
 
         if port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
             if self._try_hot_switch_profile(runtime_conf, char_cfg, character, project):
+                self._profile_effect = "adopted"
                 self._preload_profile_voice(character)
                 pet_status = self.start_preferred_pet()
                 history_result = self._apply_history_choice_after_start(
@@ -1641,8 +1701,11 @@ class QtLauncherController:
                 if history_result.get("warning"):
                     result["warning"] = history_result["warning"]
                 return result
+            if getattr(self, "_profile_effect", "") == "unknown":
+                raise RuntimeError("profile_effect_unknown")
             raise RuntimeError("LLM 已在執行但無法熱切換；請先停止 profile 再重新啟動。")
 
+        self._cold_attempt = True
         previous_llm_pid = get_listening_pid_windows(self.cfg.llm_port)
         # The Work Panel is an independent presentation surface. Keep it alive
         # while TTS/LLM are restarted so backend readiness cannot make the UI
@@ -1671,12 +1734,18 @@ class QtLauncherController:
             core_environment=self.core_runtime.child_environment(),
             run_id=self.current_run_id or "manual",
         )
+        self._pending_switch = (runtime_conf.get("launcher_profile_id"), char_cfg.get("conf_uid"),
+                                char_cfg.get("active_project_id", ""), None, self.proc_llm.popen)
+        self._profile_effect = "unknown"
         llm_ready, llm_message = self._wait_for_service_ready(
             "LLM", self.cfg.llm_host, self.cfg.llm_port, self.proc_llm,
             timeout_s=35.0, previous_pid=previous_llm_pid,
         )
         if not llm_ready:
-            raise RuntimeError(llm_message)
+            self._profile_effect = self._read_switch_effect()
+            if self._profile_effect != "adopted":
+                raise RuntimeError(llm_message)
+        self._profile_effect = "adopted"
         self.log(f"[{log_ts()}] {llm_message}：{self.cfg.llm_url}")
         pet_status = self.start_preferred_pet()
         history_result = self._apply_history_choice_after_start(
@@ -1793,7 +1862,12 @@ class QtLauncherController:
                 voice_id=(dict(self.cfg.voice_ids).get(character.yaml_path.stem, "")
                           if self.cfg.tts_mode == "central" else ""),
             )
-            write_runtime_conf(self.cfg.runtime_conf_path, runtime_conf)
+            resolve(char_cfg, root=self.cfg.open_llm_dir)
+            runtime_conf["launcher_profile_id"] = uuid.uuid4().hex
+            path = self.cfg.runtime_conf_path
+            previous = path.read_bytes() if path.exists() else None
+            write_runtime_conf(path, runtime_conf)
+            self._generated_before = (path, previous, self.current_run_id, path.read_bytes())
             conf_uid = str(char_cfg.get("conf_uid") or "").strip()
             ts = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
             self.current_run_id = f"{ts}_{conf_uid or character.yaml_path.stem}"
@@ -1831,6 +1905,8 @@ class QtLauncherController:
                 return False
 
         payload = {
+            "request_id": runtime_conf["launcher_profile_id"],
+            "profile_owner": status.get("profile_owner", ""),
             "runtime_config": runtime_conf,
             "target_client_uid": status.get("target_client_uid"),
             "trigger_source": "launcher-qt",
@@ -1842,11 +1918,70 @@ class QtLauncherController:
                 timeout=20.0,
             )
         except Exception as exc:
-            self.log(f"[{log_ts()}] 熱切換請求失敗：{exc}")
-            return False
+            self.log(f"[{log_ts()}] 熱切換未收到成功回執 ({type(exc).__name__})")
+            self._profile_effect = "unknown"
+            self._pending_switch = (payload["request_id"], char_cfg["conf_uid"],
+                                    char_cfg.get("active_project_id", ""), status, None)
+            self._profile_effect = self._read_switch_effect()
+            return self._profile_effect == "adopted"
 
+        if result.get("ok") is not True:
+            return False
         self.log(f"[{log_ts()}] {result.get('message') or '熱切換完成。'}")
         return True
+
+    def _read_switch_effect(self):
+        request, uid, project, before, child = self._pending_switch
+        if child is not None and child.poll() is not None:
+            # A late listener from a different owner cannot prove this child adopted.
+            if not port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
+                return "unchanged"
+        try:
+            status = http_get_json(f"{self.cfg.llm_url}/launcher/status", timeout=5.0)
+        except Exception:
+            return "unknown"
+        receipt = status.get("last_switch") or {}
+        correlated = receipt.get("request_id") == request
+        if status.get("switches_in_flight") or (correlated and receipt.get("state") == "pending"):
+            return "unknown"
+        if correlated and receipt.get("state") == "rejected":
+            return "unchanged"
+        if child is not None and status.get("backend_pid") != child.pid:
+            return "unknown"
+
+        def identity(snapshot, prefix):
+            return (snapshot.get(prefix + "profile_id"), snapshot.get(prefix + "conf_uid"),
+                    snapshot.get(prefix + "active_project_id"),
+                    (snapshot.get(prefix + "persona") or {}).get("content_digest"))
+
+        effective = identity(status, "default_")
+        if status.get("target_client_uid") and identity(status, "") != effective:
+            return "unknown"
+        generation, actor, active_project, version = effective
+        if (actor, active_project) == (uid, project) and version:
+            if generation == request or (correlated and receipt.get("state") == "adopted"
+                                         and receipt.get("content_digest") == version):
+                return "adopted"
+        # An idle GET can overtake a delayed POST. Settle only the original ID
+        # under the backend publication lock, then compare the returned generation.
+        old_owner = (before or {}).get("profile_owner")
+        owner = status.get("profile_owner")
+        if (old_owner and owner and generation and version and status.get("switches_in_flight") == []
+                and effective == identity(before, "default_")):
+            if owner != old_owner:
+                # The original POST is bound to its old owner and cannot apply here.
+                return "unchanged"
+            try:
+                settled = http_post_json(f"{self.cfg.llm_url}/launcher/switch-profile",
+                                         {"action": "settle", "request_id": request,
+                                          "profile_owner": owner}, timeout=5.0)
+            except Exception:
+                return "unknown"
+            if (settled.get("settled_request_id") == request and settled.get("profile_owner") == owner
+                    and identity(settled, "default_") == effective
+                    and (not settled.get("target_client_uid") or identity(settled, "") == effective)):
+                return "unchanged"
+        return "unknown"
 
     def _should_restart_tts_for_switch(self, status: dict, char_cfg: Dict[str, object]) -> bool:
         if getattr(self.cfg, "tts_mode", "legacy") == "central":
@@ -2242,6 +2377,50 @@ class QtLauncherController:
         except Exception as exc:
             self.log(f"[{log_ts()}] 切換服裝失敗：{exc}")
             raise RuntimeError(f"切換服裝失敗：{exc}") from exc
+
+    def pet_playback(self, change=None, *, actor="") -> dict:
+        """Return only acknowledged Pet settings. A submitted command alone proves nothing."""
+        try:
+            if change is None:
+                reply = http_get_json(self.pet_control_endpoint("/status"), timeout=1.5)
+                instance = reply.get("instanceId")
+            else:
+                body = dict(change)
+                instance = body.pop("instanceId")
+                body["expectedInstanceId"] = instance
+                if body["action"] == "preview-voice":
+                    live = http_get_json(self.llm_launcher_endpoint("/launcher/status"), timeout=2)
+                    voice = dict(self.cfg.voice_ids).get(live.get("conf_name"))
+                    if (not actor or actor != live.get("conf_uid") or voice != live.get("voice_id")
+                            or voice not in ("kuro", "yuki")):
+                        return {"ok": False, "error": "preview-unavailable"}
+                    if live.get("reason") != "idle" or live.get("switches_in_flight"):
+                        return {"ok": False, "error": "preview-busy"}
+                    body.update(confUid=actor, voice=voice)
+                reply = http_post_json(self.pet_control_endpoint("/command"), body, timeout=5)
+                if reply.get("ok") is not True:
+                    reason = reply.get("result", {}).get("error")
+                    return {"ok": False, "error": reason if reason in (
+                        "preview-unavailable", "preview-busy", "playback-save-failed",
+                        "stale-playback") else "playback-unconfirmed"}
+            renderer = reply.get("renderer", {})
+            value = renderer.get("playback", {})
+            if (reply.get("ok") is not True or not instance or not renderer.get("available")
+                    or value.get("applied") is not True):
+                return {"ok": False, "error": "playback-unconfirmed"}
+            if change is not None and change["action"] == "preview-voice":
+                if value.get("confUid") != actor or value.get("preview") not in ("starting", "playing", "ended"):
+                    return {"ok": False, "error": "preview-unavailable"}
+            if change is not None and change["action"] == "set-playback":
+                if (value["volume"] != change["volume"] or value["revision"] != change["revision"] + 1
+                        or value["restore"] != (change["volume"] or change["restore"])
+                        or (change["commit"] and value["persisted"] is not True)):
+                    return {"ok": False, "error": "playback-unconfirmed"}
+            return dict(ok=True, instanceId=instance, connected=bool(renderer.get("wsConnected")),
+                        **{key: value[key] for key in ("volume", "restore", "revision", "persisted",
+                                                       "preview", "busy", "confUid", "audioVolume")})
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+            return {"ok": False, "error": "playback-unconfirmed"}
 
     def run_pet_command(self, action: str, payload: Optional[dict] = None) -> dict:
         body = {"action": action}

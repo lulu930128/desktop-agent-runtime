@@ -163,11 +163,13 @@ class ToolResult:
         blocks = []
         for item in self.content_items:
             if item.get("type") == "text":
-                blocks.append(safe_text(item.get("text", ""), secrets=secrets, limit=MAX_RESULT_BYTES))
+                blocks.append(project(item.get("text", ""), secrets=secrets))
             elif item.get("type") in {"resource", "resource_link"}:
                 view = project(item, secrets=secrets)
                 if isinstance(view.get("resource"), dict) and "blob" in view["resource"]:
                     view["resource"]["blob"] = "[binary resource omitted; URI retained]"
+                if item.get("type") == "resource_link":
+                    blocks.append("Resource reference only. Contents have not been read.")
                 blocks.append(json.dumps(view, ensure_ascii=False))
             else:
                 blocks.append(f"[MCP {item.get('type', 'unknown')} content; media not rendered in text mode]")
@@ -177,20 +179,20 @@ class ToolResult:
                 blocks.append(structured)
         if self.status != "succeeded":
             blocks.insert(0, f"Tool execution {self.status}: {self.reason_code or 'tool_error'}.")
-        text = safe_text('\n'.join(blocks), secrets=secrets, limit=MAX_RESULT_BYTES)
-        if len(text.encode()) > limit:
-            # Preserve source-supplied limitations before truncating long prose.
-            limits = evidence_limits([self.structured_content, *self.text_blocks], secrets=secrets)
-            if limits:
-                text = "Source limitations: " + json.dumps(limits, ensure_ascii=False) + "\n" + text
-        return safe_text(text, limit=limit, secrets=secrets)
+        text = "\n".join(blocks)
+        if len(text.encode()) <= limit:
+            return text
+        limits = evidence_limits([self.structured_content, *self.text_blocks], secrets=secrets)
+        prefix = ("Source fields (selected): " + json.dumps(limits, ensure_ascii=False)
+                  + "\n") if limits else ""
+        return excerpt(excerpt(prefix, limit // 2) + text, limit)
 
     def status_text(self) -> str:
         return f"Tool execution {self.status}. {self.reason_code}".strip()
 
     def claude_content(self, *, limit=128*1024, secrets=()) -> list[dict]:
         text = self.model_text(limit=limit, secrets=secrets)
-        if (self.server_id == "project-workspace" and self.wire_name == "read_file") or "[truncated; evidence incomplete]" in text:
+        if (self.server_id == "project-workspace" and self.wire_name == "read_file") or self.reason_code == "result_too_large" or "[truncated; evidence incomplete]" in text:
             return [{"type": "text", "text": text}]
         blocks = []
         if self.status != "succeeded":
@@ -212,9 +214,9 @@ def normalize_result(response, **identity) -> ToolResult:
     size = len(json.dumps(raw, ensure_ascii=False).encode())
     structured = raw.get("structuredContent")
     owner = identity.get("server_id")
-    if size > MAX_RESULT_BYTES and not (owner == "project-workspace" and identity.get("wire_name") == "read_file"
-                                        and isinstance(structured, dict) and structured.get("snapshotId")):
-        return ToolResult(**identity, status="failed", is_error=True, reason_code="result_too_large")
+    oversized = size > MAX_RESULT_BYTES and not (
+        owner == "project-workspace" and identity.get("wire_name") == "read_file"
+        and isinstance(structured, dict) and structured.get("snapshotId"))
     data = structured if isinstance(structured, dict) else {}
     text = data.get("result") or next((x.get("text") for x in raw.get("content", []) if x.get("type") == "text"), "")
     if isinstance(text, str) and owner in ("kuro-mail", "project-workspace", "kuro-web", "kuro-schedule") and "ok" not in data:
@@ -231,13 +233,16 @@ def normalize_result(response, **identity) -> ToolResult:
     details = error if isinstance(error, dict) else {}
     code = details.get("code") or data.get("code") or data.get("error_type") or error
     code = code if isinstance(code, str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,79}", code) else ""
-    is_error = bool(raw.get("isError") or data.get("ok") is False or data.get("applied") == "unknown")
+    # Compatibility with owners that historically returned errors in a successful envelope.
+    legacy = owner in {"project-workspace", "kuro-web", "kuro-mail", "kuro-schedule",
+                       "japanese-study", "english-study", "listening-audio", "personal-asset-os", "omi-search"}
+    is_error = bool(raw.get("isError") or (legacy and data.get("ok") is False))
     if owner == "kuro-web" and isinstance(text, str) and "ok" not in data:
         if text.startswith(("Search error:", "Advanced search error:", "Fetch error:", "Research partial:",
                             "Search returned no usable results", "Advanced search returned no usable results")):
             is_error = True
             code = "invalid_arguments" if "is empty." in text else "web_source_failed"
-    unknown = code == "OPERATION_OUTCOME_UNKNOWN" or data.get("applied") == "unknown"
+    unknown = legacy and (code == "OPERATION_OUTCOME_UNKNOWN" or data.get("applied") == "unknown")
     is_error |= unknown
     reason = "tool_error" if is_error else ""
     if unknown:
@@ -249,6 +254,8 @@ def normalize_result(response, **identity) -> ToolResult:
         reason, unknown = "timeout", True
     elif is_error and owner in ("kuro-web", "kuro-mail", "kuro-schedule") and code:
         reason = code
+    if oversized and not is_error:
+        is_error, reason = True, "result_too_large"
     return ToolResult(**identity, status="unknown" if unknown else "failed" if is_error else "succeeded", is_error=is_error,
                       content_items=raw.get("content", []), structured_content=raw.get("structuredContent"),
                       private_metadata=raw.get("_meta", {}), owner_code=code if is_error else "", reason_code=reason)
@@ -270,7 +277,7 @@ def failure_notice(event):
     elif event.get("result_received") and code == "source_auth_denied":
         label = "服務已收到請求並拒絕授權"
     elif event.get("result_received"):
-        label = "服務已回覆，操作未成功"
+        label = "已收到服務回覆，請依回條核對錯誤與已完成部分"
     elif event.get("may_have_executed") is False:
         label = "未送出工具操作"
     elif event.get("may_have_executed"):
@@ -291,28 +298,44 @@ def _same_json(text, value):
         return False
 
 
+def excerpt(text: str, limit: int) -> str:
+    """Bound already projected text in UTF-8 and retain both ends."""
+    raw = text.encode()
+    if len(raw) <= limit:
+        return text
+    marker = b"\n[truncated; evidence incomplete]\n"
+    if limit <= len(marker):
+        return marker[:limit].decode()
+    tail = (limit - len(marker)) // 2
+    return (raw[:limit-len(marker)-tail].decode(errors="ignore") + marker.decode()
+            + (raw[-tail:].decode(errors="ignore") if tail else ""))
+
+
 def evidence_limits(values, *, secrets=()) -> list:
-    """A bounded projection of source fields, without inferring domain truth."""
-    found = []
-    keys = {"status", "freshness", "data_freshness", "missing", "warnings", "limitations", "provider_failure", "error", "reason_code"}
-    def walk(value, depth=0):
-        if depth > 12 or len(found) >= 24:
-            return
-        if isinstance(value, str):
-            try:
-                value = json.loads(value)
-            except (ValueError, TypeError, RecursionError):
-                return
+    """Surface source fields near either end without interpreting them as success."""
+    from collections import deque
+    first, last = [], deque(maxlen=12)
+    keys = {"status", "freshness", "data_freshness", "missing", "warnings", "limitations",
+            "provider_failure", "error", "reason_code", "cursor", "next_cursor", "nextCursor",
+            "has_more", "operation_id", "operationId", "as_of", "version", "partial"}
+
+    def walk(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if len(found) >= 24:
-                    break
                 if key in keys:
-                    found.append({key: safe_text(json.dumps(project(child, secrets=secrets), ensure_ascii=False), limit=256)})
-                else:
-                    walk(child, depth+1)
+                    item = {key: excerpt(json.dumps(child, ensure_ascii=False), 512)}
+                    (first if len(first) < 12 else last).append(item)
+                walk(child)
         elif isinstance(value, list):
-            for child in value[:128]:
-                walk(child, depth+1)
-    walk(values)
-    return found
+            for child in value:
+                walk(child)
+        elif isinstance(value, str) and value.lstrip().startswith(("{", "[")):
+            try:
+                decoded = json.loads(value)
+            except (ValueError, RecursionError):
+                return
+            walk(decoded)
+
+    for value in values:
+        walk(project(value, secrets=secrets))
+    return first + list(last)

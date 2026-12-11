@@ -18,6 +18,8 @@ def _bootstrap_base_dir() -> Path:
 
 BASE_DIR = _bootstrap_base_dir()
 OPEN_LLM_SRC = BASE_DIR / "Open-LLM-VTuber" / "src"
+if str(OPEN_LLM_SRC.parent) not in sys.path:
+    sys.path.append(str(OPEN_LLM_SRC.parent))  # Shared legacy prompts loader.
 if OPEN_LLM_SRC.exists() and str(OPEN_LLM_SRC) not in sys.path:
     sys.path.insert(0, str(OPEN_LLM_SRC))
 

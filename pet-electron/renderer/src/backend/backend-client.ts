@@ -21,6 +21,7 @@ export class BackendClient {
 
   public setPresentationModel(value: { modelUrl: string; confUid: string; confName: string; scaleWidth: number } | null): void {
     if (!value || !value.modelUrl.startsWith('kuro-model://local/')) return;
+    if (this.presentation?.confUid !== value.confUid) this.stopPreview();
     this.presentation = value;
     this.loadPresentationModel(value.modelUrl, value.scaleWidth);
   }
@@ -36,6 +37,66 @@ export class BackendClient {
   private renderer: PetLive2DRenderer;
   private protocolAdapter: BackendProtocolAdapter;
   private currentAudio: HTMLAudioElement | null;
+  private volume = 50;
+  private volumeRevision = 0;
+  private previewAudio: HTMLAudioElement | null = null;
+  private previewState = "idle";
+  private previewTimeout: number | null = null;
+  private conversationActive = false;
+
+  public setPlaybackVolume(volume: number, revision: number): void {
+    if (!Number.isInteger(volume) || volume < 0 || volume > 100 ||
+        !Number.isSafeInteger(revision) || revision < this.volumeRevision) return;
+    this.volume = volume;
+    this.volumeRevision = revision;
+    if (this.currentAudio) this.currentAudio.volume = volume / 100;
+    if (this.previewAudio) this.previewAudio.volume = volume / 100;
+  }
+
+  public playbackStatusView() {
+    return {
+      volume: this.volume, revision: this.volumeRevision,
+      audioVolume: (this.currentAudio ?? this.previewAudio)?.volume ?? null,
+      preview: this.previewState, confUid: this.presentation?.confUid ?? "",
+      busy: this.conversationActive || !!this.currentAudio || this.audioQueue.length > 0
+    };
+  }
+
+  public stopPreview(state = "stopped"): void {
+    const audio = this.previewAudio;
+    if (!audio) return;
+    this.previewAudio = null;
+    this.previewState = state;
+    if (this.previewTimeout !== null) window.clearTimeout(this.previewTimeout);
+    this.previewTimeout = null;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+  }
+
+  // Samples never enter the conversation queue or its segment/turn receipts.
+  public previewVoice(confUid: string, data: string): string | null {
+    if (!confUid || this.presentation?.confUid !== confUid) return "preview-unavailable";
+    if (this.playbackStatusView().busy || this.previewAudio) return "preview-busy";
+    const audio = new Audio(`data:audio/wav;base64,${data}`);
+    this.previewAudio = audio;
+    this.previewState = "starting";
+    const finish = (state: string) => {
+      if (this.previewAudio === audio) this.stopPreview(state);
+    };
+    audio.addEventListener("playing", () => {
+      if (this.previewAudio === audio) this.previewState = "playing";
+    });
+    audio.addEventListener("ended", () => finish("ended"));
+    audio.addEventListener("error", () => finish("failed"));
+    this.previewTimeout = window.setTimeout(() => finish("failed"), 15000);
+    try {
+      this.setPlaybackVolume(this.volume, this.volumeRevision);
+      void audio.play().catch(() => finish("failed"));
+    } catch { finish("failed"); }
+    return this.previewAudio === audio ? null : "preview-unavailable";
+  }
+
   private audioQueue: { data: string; segmentId?: number }[];
   private endedSegments = new Set<number>();
   private stoppedRequest?: string;
@@ -125,6 +186,7 @@ export class BackendClient {
 
   public connect(): void {
     this.clearReconnectTimer();
+    this.conversationActive = false;
     this.stopAudioPlayback(true);
     this.resetPlaybackTurn();
     if (this.socket) {
@@ -183,6 +245,8 @@ export class BackendClient {
       if (this.socket !== socket) {
         return;
       }
+      this.stopPreview();
+      this.conversationActive = false;
       console.warn("[pet-renderer] Backend WebSocket closed");
       this.socket = null;
       this.updateState({
@@ -259,6 +323,8 @@ export class BackendClient {
 
 
   public stopPlayback(): void {
+    if (this.previewAudio) { this.stopPreview(); return; }
+    this.conversationActive = false;
     this.stopAudioPlayback(true);
     if (this.playbackRequestId) {
       this.playbackStatus = "interrupted";
@@ -356,6 +422,7 @@ export class BackendClient {
   }
 
   private stopAudioPlayback(clearQueue = false): void {
+    this.stopPreview();
     if (this.playbackWatchdog !== null) window.clearTimeout(this.playbackWatchdog);
     this.playbackWatchdog = null;
     if (clearQueue) {
@@ -822,6 +889,7 @@ export class BackendClient {
       return;
     }
 
+    this.stopPreview();
     this.audioQueue.push({data: audioBase64, segmentId});
     this.playbackCompleteSent = false;
     this.updateState({
@@ -890,6 +958,7 @@ export class BackendClient {
     audio.addEventListener("error", () => finishPlayback(true));
     armWatchdog();
     try {
+      this.setPlaybackVolume(this.volume, this.volumeRevision);
       void audio.play().catch(() => finishPlayback(true));
     } catch {
       finishPlayback(true);
@@ -951,6 +1020,7 @@ export class BackendClient {
         modelUrl: event.modelUrl,
         scaleWidth: event.scaleWidth
       });
+      this.stopPreview();
       const local = this.presentation?.confUid === event.confUid ? this.presentation : null;
       // The Launcher catalog owns presentation assets. A conversation handshake
       // cannot switch the shell back to assets hosted by the LLM service.
@@ -976,15 +1046,18 @@ export class BackendClient {
     } else if (event.type === "synth-complete") {
       this.markBackendSynthComplete();
     } else if (event.type === "conversation-start") {
+      this.conversationActive = true;
       this.stopAudioPlayback(true);
       this.resetPlaybackTurn();
       this.resetAssistantTurn();
       this.updateState({ latestAssistantText: "", aiState: "thinking" });
     } else if (event.type === "conversation-end") {
+      this.conversationActive = false;
       this.updateState({
         aiState: this.currentAudio || this.audioQueue.length > 0 ? "speaking" : "idle"
       });
     } else if (event.type === "interrupt") {
+      this.conversationActive = false;
       this.playbackStatus = "interrupted";
       this.stoppedRequest = this.playbackRequestId;
       this.sendPlaybackComplete();

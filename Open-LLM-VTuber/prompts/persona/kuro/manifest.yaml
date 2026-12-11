@@ -1,0 +1,14 @@
+schema_version: 1
+persona_id: kuro
+revision: 2
+research_status: r7_trial
+reference:
+  work_title: 櫻花萌放
+  character_name: 小黑
+  origin: user_specified / kuro-text-research-20261210 R4 core+behavior, R6 C-TW, R5 C ja, R6.1 preference
+components:
+  core: core.md
+  behavior: behavior.md
+  expression:
+    zh-TW: style_zh_TW.md
+    ja-JP: style_ja.md

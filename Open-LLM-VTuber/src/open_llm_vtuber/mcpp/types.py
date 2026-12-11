@@ -27,6 +27,7 @@ class MCPServer:
     require_read_only: bool = False
     transport: str = "stdio"
     url: str | None = None
+    expected_name: str | None = None
 
 
 @dataclass
@@ -67,6 +68,8 @@ class DiscoveryResult:
     instructions: str = ""
     source: str = "live"
     cache_observed_at: str = ""
+    peer_name: str = ""
+    peer_version: str = ""
 
 
 @dataclass

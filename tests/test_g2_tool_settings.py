@@ -97,8 +97,10 @@ class ToolSettingsTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), saved)
 
     def test_unknown_elevation_corrupt_and_lock_conflict_rejected(self):
-        for extra in ({'mode':'read_only'}, {'enabled':1}, {'name':'other::tool'}, {'confirmed':True}):
+        for extra in ({'mode':'read_only'}, {'enabled':1}, {'name':'malformed'}, {'confirmed':True}):
             with self.assertRaises(ValueError): validate_change({**self.payload(), **extra})
+        with self.assertRaises(ValueError):
+            self.store.update(self.payload(name="other::tool"), confirmed=True, inventory={"tools":[]})
         change = self.payload()
         lock = self.path.with_name(self.path.name+'.settings.lock')
         lock.write_bytes(b'synthetic-other-owner')

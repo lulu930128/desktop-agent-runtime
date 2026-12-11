@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import re
 
+from open_llm_vtuber.mcpp.tool_identity import split_identity
 from open_llm_vtuber.mcpp.tool_policy_manager import ToolPolicy, _valid_tool_config
 
 
@@ -63,7 +64,7 @@ def validate_change(payload):
     if not isinstance(payload, dict) or set(payload) != {'name', 'enabled', 'expectedDigest'}:
         raise ValueError('tool_policy_fields')
     name, enabled, digest = (payload[k] for k in ('name', 'enabled', 'expectedDigest'))
-    if not isinstance(name, str) or name.partition("::")[0] not in GROUPS or not re.fullmatch(r"[a-zA-Z0-9_.%-]+::[a-zA-Z0-9_.%-]+", name):
+    if not isinstance(name, str) or not all(split_identity(name)):
         raise ValueError('tool_policy_unknown_tool')
     if type(enabled) is not bool:
         raise ValueError('tool_policy_enabled_boolean_required')
@@ -108,7 +109,7 @@ class ToolPolicySettings:
         services = inventory.get('services', {})
         records = []
         for name in sorted(set(data['tools']) | set(live)):
-            service, _, wire = name.partition('::')
+            service, wire = split_identity(name)
             source = live.get(name, {})
             config = data['tools'].get(name, {})
             label, description = CATALOG.get(name, (wire, ''))
@@ -123,7 +124,7 @@ class ToolPolicySettings:
             })
         return {'contract': CONTRACT, 'default_mode': policy.default_mode, 'tools': records,
                 'services': services, 'inventory_error': inventory.get('error', ''),
-                'catalog': {'toolNames': [r['name'] for r in records], 'groups': dict(GROUPS)},
+                'catalog': {'toolNames': [r['name'] for r in records], 'groups': {**GROUPS, **{r['service']: r['serviceLabel'] for r in records}}},
                 'confirmation_available': bool(inventory.get('confirmation_available')),
                 'settings_confirmation_required': True,
                 'runtime_adoption': ('MATCHED' if inventory.get('policy_digest') == policy.digest else 'UNVERIFIED'),
@@ -146,7 +147,7 @@ class ToolPolicySettings:
             name = payload['name']
             if name not in data['tools']:
                 observed = {r['name'] for r in (inventory or {}).get('tools', [])}
-                if name not in observed or name.partition('::')[0] not in policy.owner_services:
+                if name not in observed or split_identity(name)[0] not in policy.owner_services:
                     raise ValueError('tool_policy_unknown_tool')
                 data['tools'][name] = {'mode': 'owner'}
             data['tools'][name]['enabled'] = payload['enabled']

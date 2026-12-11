@@ -340,7 +340,7 @@ def _create_host(owner, bundle, *, fixture):
                             + "\n\n若連線中斷，Core 會核對收據，僅依原事件識別與版本條件恢復原操作。")
             elif method == "updateToolPolicy":
                 from .tool_policy_settings import CATALOG
-                label = CATALOG[payload["name"]][0]
+                label = CATALOG.get(payload["name"], (payload["name"],))[0]
                 action = "啟用" if payload["enabled"] else "停用"
                 box.setText(f"{action}工具：{label}\n\n只變更此工具開關，原權限及參數限制不變。\n"
                             "儲存後會核對目前對話的政策版本。\n"

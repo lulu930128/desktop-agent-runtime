@@ -1,7 +1,7 @@
 """Stable server-owned identities. Legacy owners are pinned, never discovered."""
 import hashlib
 import re
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 LEGACY_OWNERS = {
     **dict.fromkeys(("get_current_time", "search_web", "smart_search_web", "advanced_search_web", "fetch_content"), "kuro-web"),
@@ -15,6 +15,15 @@ def canonical_id(server: str, name: str) -> str:
     if not isinstance(server, str) or not isinstance(name, str) or not server or not name:
         raise ValueError("Missing tool identity.")
     return f"{quote(server, safe='-_.')}::{quote(name, safe='-_.')}"
+
+
+def split_identity(identity: str) -> tuple[str, str]:
+    """Decode canonical components once. Reject alternate spellings of a grant."""
+    owner, sep, wire = identity.partition("::")
+    if not sep or not owner or not wire:
+        return "", ""
+    pair = unquote(owner), unquote(wire)
+    return pair if canonical_id(*pair) == identity else ("", "")
 
 
 def legacy_canonical(name: str) -> str:

@@ -3,6 +3,9 @@ from enum import Enum
 from typing import List, Optional, Dict, Any
 
 
+from ..persona.turn import PersonaTurnContext
+
+
 class ImageSource(Enum):
     """Enum for different image sources"""
 
@@ -94,3 +97,4 @@ class BatchInput(BaseInput):
     images: Optional[List[ImageData]] = None
     files: Optional[List[FileData]] = None
     metadata: Optional[Dict[str, Any]] = None
+    persona_turn: PersonaTurnContext | None = None

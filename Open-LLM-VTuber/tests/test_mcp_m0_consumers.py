@@ -36,17 +36,21 @@ class ConsumerTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(delivered['content'].encode()),2048)
         self.assertEqual(event['_meta']['token'],'sentinel')
 
-    async def test_canonical_omi_evidence_survives_history_consumer(self):
-        store=Mock()
-        save=consumer('single_conversation.py','_store_tool_status_event',{
-            'legacy_name':legacy_name,'store_history_event':store,
-            'build_omi_evidence_snapshot':market_preflight.build_omi_evidence_snapshot,
-            'format_omi_evidence_for_history':market_preflight.format_omi_evidence_for_history})
-        evidence={'kind':'omi_evidence','warnings':['stale'],'missing':['bars']}
-        context=SimpleNamespace(history_uid='h',character_config=SimpleNamespace(conf_uid='fixture'))
-        save(context=context,output_item={'status':'completed','tool_name':'omi-search::omi_ask','content':'truncated UI text','omi_evidence':evidence},skip_history=False)
-        self.assertEqual(store.call_args.kwargs['event_type'],'omi_evidence')
-        self.assertEqual(store.call_args.kwargs['detail'],evidence)
+    async def test_one_generic_event_preserves_owner_and_limits(self):
+        from unittest.mock import patch
+        from open_llm_vtuber.conversations.single_conversation import _store_tool_status_event
+        context=SimpleNamespace(history_uid="h",character_config=SimpleNamespace(conf_uid="fixture"))
+        with patch("open_llm_vtuber.conversations.single_conversation.store_history_event") as store:
+            _store_tool_status_event(context=context,output_item=dict(status="completed",
+                tool_name="omi-search::omi_ask",content="preview",source_fields=[{"warnings":"stale"}]),
+                skip_history=False,turn_id="t",project_id="p")
+        store.assert_called_once()
+        row=store.call_args.kwargs
+        self.assertEqual(row["event_type"],"tool_call")
+        self.assertFalse(row["compact_detail"])
+        self.assertEqual(row["detail"]["source_fields"],[{"warnings":"stale"}])
+        self.assertEqual(row["detail"]["turn_id"],"t")
+        self.assertEqual(row["detail"]["project_id"],"p")
 
     async def test_historical_delta_without_final_remains_incomplete(self):
         events = [{'event': 'delta', 'data': {'text': 'partial evidence'}}]

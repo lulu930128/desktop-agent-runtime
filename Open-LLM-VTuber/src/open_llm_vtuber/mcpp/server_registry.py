@@ -22,24 +22,20 @@ DEFAULT_TIMEOUT_SECONDS = 30
 # response to finish. Explicit operator timeouts still take precedence.
 OWNER_TIMEOUT_SECONDS = {"kuro-web": 75, "omi-search": 120}
 
-# These are domain-owned MCP endpoints, never model-supplied network targets.
-HTTP_ENDPOINTS = {
-    "memory-core": "http://127.0.0.1:18818/mcp",
-    "personal-asset-os": "http://127.0.0.1:18876/mcp/",
+# Old installations omitted expected_name. Keep the original pairs pinned,
+# especially the workspace credential destination. New owners need no entry.
+_LEGACY_HTTP = {
+    "memory-core": ("http://127.0.0.1:18818/mcp", "memory-core-mcp"),
+    "personal-asset-os": ("http://127.0.0.1:18876/mcp/", "Personal Asset OS"),
+    "project-workspace": ("http://127.0.0.1:18787/mcp", "gpt-project-workspace-mcp"),
+    "japanese-study": ("http://127.0.0.1:18790/mcp", "japanese-study-mcp"),
+    "english-study": ("http://127.0.0.1:18886/mcp", "english-study-mcp"),
+    "listening-audio": ("http://127.0.0.1:18810/mcp", "listening-audio"),
+    "omi-search": ("http://127.0.0.1:18797/mcp", "omi-search-mcp"),
 }
-HTTP_SERVER_NAMES = {"memory-core": "memory-core-mcp", "personal-asset-os": "Personal Asset OS"}
-# The installed owners enforce their own action scopes at these loopback endpoints.
-OWNER_SERVICES = {
-    "project-workspace": (18787, "gpt-project-workspace-mcp"),
-    "japanese-study": (18790, "japanese-study-mcp"),
-    "english-study": (18886, "english-study-mcp"),
-    "listening-audio": (18810, "listening-audio"),
-    "omi-search": (18797, "omi-search-mcp"),
-}
-for _service, (_port, _identity) in OWNER_SERVICES.items():
-    HTTP_ENDPOINTS[_service] = f"http://127.0.0.1:{_port}/mcp"
-    HTTP_SERVER_NAMES[_service] = _identity
-
+# Compatibility exports for existing inventory readers.
+HTTP_ENDPOINTS = {k: v[0] for k, v in _LEGACY_HTTP.items()}
+HTTP_SERVER_NAMES = {k: v[1] for k, v in _LEGACY_HTTP.items()}
 HTTP_READ_TOOLS = {
     "memory-core": (
         "search", "fetch", "memory_fetch_record_revision", "memory_list_record_links",
@@ -65,28 +61,30 @@ def http_arguments_allowed(server_name, args) -> bool:
             and not (server_name == "memory-core" and args.get("sensitivity") == "restricted"))
 
 
-def validate_http_endpoint(server_name: str, url: Any) -> None:
-    if not isinstance(url, str) or server_name not in HTTP_ENDPOINTS:
+def validate_http_server(server: MCPServer) -> None:
+    url = server.url
+    if not isinstance(url, str):
         raise ValueError("http_endpoint_denied")
     parsed = urlsplit(url)
-    if (parsed.scheme != "http" or parsed.hostname != "127.0.0.1"
-            or parsed.username is not None or parsed.password is not None
-            or parsed.query or parsed.fragment or url != HTTP_ENDPOINTS[server_name]):
+    if (not parsed.port or url != f"http://127.0.0.1:{parsed.port}{parsed.path}"
+            or not parsed.path.startswith("/") or ".." in parsed.path.split("/")
+            or "?" in url or "#" in url or chr(92) in url):
         raise ValueError("http_endpoint_denied")
-
-
-def validate_http_server(server: MCPServer) -> None:
-    validate_http_endpoint(server.name, server.url)
-    if server.name in OWNER_SERVICES:
-        if (server.transport != "streamable_http" or server.command or server.args or server.env
-                or server.cwd or server.require_read_only or server.allowed_tools is not None):
-            raise ValueError("http_server_config_denied")
-        return
-    if (server.transport != "streamable_http" or server.require_read_only is not True
-            or not isinstance(server.allowed_tools, list)
-            or len(server.allowed_tools) != len(HTTP_READ_TOOLS[server.name])
-            or set(server.allowed_tools) != set(HTTP_READ_TOOLS[server.name])
-            or server.command or server.args or server.env or server.cwd):
+    legacy = _LEGACY_HTTP.get(server.name)
+    if legacy and (url, server.expected_name) != legacy:
+        raise ValueError("http_endpoint_denied")
+    if not legacy and url.rstrip("/") in {u.rstrip("/") for u, _ in _LEGACY_HTTP.values()}:
+        raise ValueError("http_endpoint_denied")
+    if (not isinstance(server.expected_name, str) or not server.expected_name.strip()
+            or server.transport != "streamable_http" or server.command or server.args
+            or server.env or server.cwd or type(server.require_read_only) is not bool):
+        raise ValueError("http_server_config_denied")
+    allowed = server.allowed_tools
+    if allowed is not None and (not isinstance(allowed, list)
+                                or not all(isinstance(n, str) and n for n in allowed)):
+        raise ValueError("http_server_config_denied")
+    if server.name in HTTP_READ_TOOLS and (
+            not server.require_read_only or sorted(allowed or []) != sorted(HTTP_READ_TOOLS[server.name])):
         raise ValueError("http_server_config_denied")
 
 
@@ -179,10 +177,11 @@ class ServerRegistry:
             if transport == "streamable_http":
                 try:
                     # HTTP has no command, environment, headers, auth or client options.
-                    if set(server_details) - {"transport", "url", "timeout", "allowed_tools", "require_read_only"}:
+                    if set(server_details) - {"transport", "url", "expected_name", "timeout", "allowed_tools", "require_read_only"}:
                         raise ValueError("http_config_fields_denied")
                     server = MCPServer(
                         name=server_name, command="", transport=transport, url=server_details.get("url"),
+                        expected_name=server_details.get("expected_name", HTTP_SERVER_NAMES.get(server_name)),
                         timeout=_normalize_timeout(timeout),
                         allowed_tools=server_details.get("allowed_tools"),
                         require_read_only=server_details.get("require_read_only", False),

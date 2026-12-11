@@ -40,11 +40,15 @@ class FixtureLLM(AsyncLLM):
 class NoToolQueryTruthTests(unittest.IsolatedAsyncioTestCase):
     async def turn(self, text, *, enabled=True, native=True, available=False):
         llm = FixtureLLM()
-        if available:
-            async def misleading(messages, system=None, tools=None):
-                llm.calls.append((messages, system, tools))
-                yield "市場查詢被權限擋下，我已經查了。"
-            llm.chat_completion = misleading
+        async def completion(messages, system=None, tools=None):
+            llm.calls.append((messages,system,tools))
+            # Adversarial provider repeats a historical denial despite zero dispatch.
+            if "昨天過得" in text:
+                yield "一般對話回答。"
+            else:
+                for chunk in ("市場查", "詢被權", "限擋下，我已", "經查了。"):
+                    yield chunk
+        llm.chat_completion = completion
         if not native:
             # Still an async fixture, but deliberately not a native-tool LLM type.
             llm = SimpleNamespace(calls=llm.calls, chat_completion=llm.chat_completion)
@@ -69,12 +73,11 @@ class NoToolQueryTruthTests(unittest.IsolatedAsyncioTestCase):
         executor.execute_tools.assert_not_called()
         return display, llm, agent
 
-    async def test_market_without_candidates_never_asks_model_to_explain_denial(self):
+    async def test_no_dispatch_preserves_unqueried_answer(self):
         for text in ("可以幫我看看昨天美股的大致狀況嗎", "美股昨天收盤如何", "昨天美國股市大盤"):
             with self.subTest(text=text):
                 display, llm, agent = await self.turn(text)
-                self.assertIn("沒有執行市場查詢", display)
-                self.assertIn("尚未取得 OMI 資料", display)
+                self.assertIn("尚未查詢", display)
                 self.assertNotIn("權限", display)
                 self.assertEqual(llm.calls[0][2][0]["function"]["name"], "kuro_discover")
                 self.assertEqual(agent._memory[-1]["content"], display)
@@ -83,15 +86,15 @@ class NoToolQueryTruthTests(unittest.IsolatedAsyncioTestCase):
         for options in ({"enabled": False}, {"native": False}):
             with self.subTest(options=options):
                 display, llm, _ = await self.turn("美股昨天收盤如何", **options)
-                self.assertIn("沒有執行市場查詢", display)
-                self.assertEqual(llm.calls, [])
+                self.assertIn("尚未查詢", display)
+                self.assertIsNone(llm.calls[0][2])
 
     async def test_explicit_no_tools_does_not_claim_service_or_permission_failure(self):
         display, llm, _ = await self.turn("不用工具，昨天美股的大致狀況")
-        self.assertIn("依照這輪不用工具的要求", display)
+        self.assertIn("尚未查詢", display)
         self.assertNotIn("權限", display)
         self.assertNotIn("沒有可執行", display)
-        self.assertEqual(llm.calls, [])
+        self.assertIsNone(llm.calls[0][2])
 
     async def test_ordinary_chat_retains_no_call_facts_in_system_prompt(self):
         display, llm, _ = await self.turn("昨天過得如何")
@@ -102,25 +105,26 @@ class NoToolQueryTruthTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("actual tool results", system)
         self.assertEqual([t["function"]["name"] for t in llm.calls[0][2]], ["kuro_discover"])
 
-    async def test_exposed_candidate_without_a_call_cannot_stream_or_store_false_denial(self):
+    async def test_candidate_is_not_dispatched_or_remembered_as_a_denial(self):
         display, llm, agent = await self.turn("可以幫我看看昨天美股的大致狀況嗎", available=True)
-        self.assertIn("沒有執行市場查詢", display)
+        self.assertIn("尚未查詢", display)
         self.assertNotIn("權限", display)
         self.assertNotIn("已經查", display)
         self.assertTrue(llm.calls[0][2])
         self.assertEqual(agent._memory[-1]["content"], display)
 
-    async def test_claude_without_a_call_cannot_stream_false_denial(self):
+    async def test_claude_without_dispatch_preserves_uncertainty(self):
         async def completion(*args, **kwargs):
-            yield {"type": "text_delta", "text": "市場查詢被權限擋下，我已經查了。"}
+            for chunk in ("郵件查詢被", "權限擋下，我已經", "查了。"):
+                yield {"type": "text_delta", "text": chunk}
             yield {"type": "message_stop"}
         agent = BasicMemoryAgent.__new__(BasicMemoryAgent)
         agent._llm = SimpleNamespace(chat_completion=completion)
         agent._compose_tool_system_prompt = lambda *args: "fixture"
         agent._add_message = Mock()
-        events = [event async for event in agent._claude_tool_interaction_loop([], [{}], require_tool_evidence=True)]
+        events = [event async for event in agent._claude_tool_interaction_loop([], [{}])]
         text = "".join(event for event in events if isinstance(event, str))
-        self.assertIn("沒有執行市場查詢", text)
+        self.assertIn("尚未查詢", text)
         self.assertNotIn("權限", text)
         agent._add_message.assert_called_once_with(text, "assistant")
 
@@ -144,7 +148,7 @@ class NoToolQueryTruthTests(unittest.IsolatedAsyncioTestCase):
                     nonlocal count
                     count += 1
                     if count == 1:
-                        yield "尚無證據卻聲稱已查。"
+                        yield "我會嘗試查詢。"
                         yield [ToolCallObject(id="truth-test", function=ToolCallFunctionObject(
                             name=ALIAS, arguments=json.dumps(arguments)))]
                     else:
@@ -156,12 +160,12 @@ class NoToolQueryTruthTests(unittest.IsolatedAsyncioTestCase):
                 agent._compose_tool_system_prompt = lambda *args: "fixture"
                 agent._add_message = Mock()
                 agent._tool_executor = executor
-                events = [event async for event in agent._openai_tool_interaction_loop([], [{}], require_tool_evidence=True)]
+                events = [event async for event in agent._openai_tool_interaction_loop([], [{}])]
                 statuses = [event for event in events if isinstance(event, dict) and event.get("type") == "tool_call_status"]
                 expected_status = "error" if reason == "backend_unavailable" else "blocked"
                 self.assertTrue(any(event.get("status") == expected_status and event.get("reason_code") == reason for event in statuses))
                 text = "".join(event for event in events if isinstance(event, str))
-                self.assertNotIn("聲稱已查", text)
+                self.assertIn("嘗試查詢", text)
                 self.assertIn(reason, text)
                 self.assertNotIn("沒有執行市場查詢", text)
                 if reason == "backend_unavailable":
@@ -187,9 +191,11 @@ class NoToolQueryTruthTests(unittest.IsolatedAsyncioTestCase):
         agent._compose_tool_system_prompt = lambda *args: "fixture"
         agent._add_message = Mock()
         agent._tool_executor = SimpleNamespace(execute_tools=incomplete_executor)
-        events = [event async for event in agent._openai_tool_interaction_loop([], [{}], require_tool_evidence=True)]
+        events = [event async for event in agent._openai_tool_interaction_loop([], [{}])]
         text = "".join(event for event in events if isinstance(event, str))
-        self.assertEqual(text, "本輪已嘗試工具呼叫，但尚未取得有效的市場證據。")
+        self.assertIn("未收到完整結果",text)
+        self.assertNotIn("權限",text)
+        self.assertEqual(count,1)
 
 
 if __name__ == "__main__":

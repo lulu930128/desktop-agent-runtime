@@ -63,7 +63,7 @@ class InventoryConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tts.async_generate_audio.await_args.kwargs['text'], SPOKEN)
         self.assertEqual(''.join(e.get('display_text', {}).get('text', '') for e in self.send.events), DISPLAY)
         self.assertEqual(self.stores.call_args.kwargs['content'], DISPLAY)
-        self.assertEqual(self.memories.call_args.kwargs['assistant_text'], DISPLAY)
+        self.assertEqual(self.memories.call_args.args[3]['assistant_text'], DISPLAY)
         self.assertNotIn('KURO_SPEECH', json.dumps(self.send.events))
 
     async def test_missing_complete_long_list_only_queues_honest_screen_ack(self):

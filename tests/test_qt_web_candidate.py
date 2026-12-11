@@ -16,6 +16,7 @@ from web_candidate_fixtures import ChatFixture, controller_fixture, core_today
 class CandidateTests(unittest.TestCase):
     def setUp(self):
         self.chat, self.controller = ChatFixture(), controller_fixture()
+        self.controller.memory_processing_status.return_value = None
         self.events, self.replies = [], []
         self.worker = lambda work, done: done(work())
         self.adapter = QtOwnerAdapter(self.controller, self.chat, lambda work, done: self.worker(work, done),
@@ -187,7 +188,7 @@ class CandidateTests(unittest.TestCase):
     def test_memory_digest_and_actor_from_displayed_snapshot(self):
         self.send("getMemories")
         self.send("memoryAction", {"action": "delete", "payload": {"entry_id": "m1"}})
-        self.controller.delete_memory.assert_called_once_with("m1", expected_conf_uid="actor", expected_digest="digest1")
+        self.controller.delete_memory.assert_called_once_with("m1", expected_conf_uid="actor", expected_digest="digest1", project_id="project")
         self.assertEqual(self.confirm.call_args.args[1]["review_content"], "SYNTHETIC memory")
 
     def test_memory_without_review_and_oversize_rejected(self):
