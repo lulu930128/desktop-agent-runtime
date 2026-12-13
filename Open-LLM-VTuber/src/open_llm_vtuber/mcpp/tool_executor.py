@@ -326,9 +326,14 @@ class ToolExecutor:
             self._sync_policy()
             if selection and tool_name in (DISCOVERY, "kuro::" + DISCOVERY):
                 try:
-                    discovery = await selection.discover(tool_input, self._tool_policy)
+                    if not selection.progress.accepts(tool_input):
+                        selection.progress.exhausted = True
+                        discovery = {"status": "discovery_stalled"}
+                    else:
+                        discovery = await selection.discover(tool_input, self._tool_policy)
                     is_error = discovery["status"] not in ("discovered", "partial")
-                    if tool_input.get("refresh") and isinstance(self._mcp_client, MCPClient):
+                    if (not selection.progress.exhausted and tool_input.get("refresh")
+                            and isinstance(self._mcp_client, MCPClient)):
                         for server in selection.refreshed:
                             await self._mcp_client.retire(server)
                 except SchemaError as exc:
@@ -344,7 +349,7 @@ class ToolExecutor:
                         service = services.get(next(iter(requested_services)), {})
                         reason = service.get("reason") or reason
                     discovery["reason_code"] = reason
-                summary = json.dumps(discovery, ensure_ascii=False)
+                summary = json.dumps(selection.model_discovery(discovery), ensure_ascii=False, separators=(",", ":"))
                 yield {"type": "tool_call_status", "tool_id": tool_id, "tool_name": DISCOVERY,
                        "status": "error" if is_error else "completed", "reason_code": reason,
                        "stage": "discovery", "may_have_executed": False, "result_received": False,
@@ -518,6 +523,8 @@ class ToolExecutor:
                     tool_results_for_llm.append(formatted_result)
                 continue
 
+            if selection:
+                selection.progress.operation()
             # Yield 'running' status before execution
             yield {
                 "type": "tool_call_status",

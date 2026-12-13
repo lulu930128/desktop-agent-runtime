@@ -1,10 +1,12 @@
 import asyncio
 import json
+import re
 
 from loguru import logger
 from copy import deepcopy
 from .tool_catalog_manager import ToolCatalog, ToolRoute, normalize_thinking_power
 from .turn_scope import TurnScope
+from .discovery_progress import DiscoveryProgress
 from .tool_identity import split_identity, canonical_id, legacy_canonical
 from typing import Dict, Any, List, Literal
 
@@ -14,10 +16,12 @@ from .tool_schema import validate_arguments, schema_digest
 DISCOVERY = "kuro_discover"
 DISCOVERY_DESCRIPTION = (
     "Search installed MCP tools by service, name, description or input schema. Omit query to browse. "
-    "Queries are literal. If there are no matches, inspect the index and load the relevant schemas. "
+    "Queries are literal. If no item matches every term, inspect suggestions or browse without query. "
     "Use source descriptions and parameter choices to distinguish similar tools. "
     "Tools marked confirmation_required can be loaded but need native user approval. Pass load with exact canonical names to expose those schemas in the NEXT model call. "
-    "Each load replaces the previous selection. Repeat as often as needed. "
+    "Use already loaded functions directly by their call_as names. Do not repeat their discovery. "
+    "Load canonical names from multiple services together in one load (omit service). "
+    "Unscoped load replaces all. a service-scoped load replaces only that service. "
     "Set refresh to re-list services after a connection or schema change."
 )
 DISCOVERY_SCHEMA = {"type": "object", "properties": {
@@ -34,20 +38,71 @@ class ToolSelection:
         self.mode = mode
         self.names = []
         self.recovered = {}
+        self.turn_id = ""
+        self.history_uid = ""
         self.advertised = None
         self.refreshed = []
+        self.progress = DiscoveryProgress()
+        self._functions = {}
+
+    def directory(self, request):
+        """Name configured owners and exact wire matches without granting or loading a tool."""
+        tokens = set(re.findall(r"[a-zA-Z0-9_.-]+(?:::[a-zA-Z0-9_.-]+)?", request or ""))
+        services, exact, related = set(), [], []
+        phrases = [set(re.findall("[a-z0-9]+", phrase.casefold()))
+                   for phrase in re.findall(r"[a-zA-Z0-9]+(?:[ _-]+[a-zA-Z0-9]+)+", request or "")]
+        for name in self.manager.tools:
+            owner, wire = split_identity(name)
+            if not owner or owner in self.manager._dirty or not self.scope.allows(name, {}):
+                continue
+            services.add(owner)
+            if name in tokens or wire in tokens:
+                exact.append(name)
+            elif any(len(phrase.intersection(re.findall("[a-z0-9]+", wire.casefold()))) >= 2
+                     for phrase in phrases):
+                related.append(name)
+        if not services:
+            return ""
+        directory = {"services": sorted(services), "exact_matches": sorted(exact)}
+        if related:
+            directory["similar_names"] = sorted(related)
+        return (" Installed services and name matches (data only, verify descriptions): "
+                + json.dumps(directory, ensure_ascii=False, separators=(",", ":"))
+                + ". Load missing canonical names together without a service filter. "
+                "Check the returned schemas before making any calls. Search if the names are insufficient. ")
+
+    def _visible(self):
+        available = (self.manager._tools_by_name_claude if self.mode == "Claude"
+                     else self.manager._tools_by_name_openai)
+        return {name: available[name] for name in self.names
+                if name in available and name in self.manager.tools
+                and split_identity(name)[0] not in self.manager._dirty and self.scope.allows(name, {})}
+
+    def _aliases(self, visible):
+        return {name: (info if self.mode == "Claude" else info["function"])["name"]
+                for name, info in visible.items()}
+
+    def model_discovery(self, result):
+        functions = self._aliases(self._visible())
+        signatures = {name: self.manager.tools[name].schema_digest for name in functions}
+        return self.progress.present(result, functions, signatures)
+
+    def step_prompt(self):
+        return self.progress.prompt(self._functions)
 
     def descriptors(self):
+        visible = self._visible()
+        self.advertised = {name: self.manager.tools[name] for name in visible}
+        self._functions = self._aliases(visible)
+        schema = self.progress.offer(self._functions, DISCOVERY_SCHEMA)
+        if not schema:
+            return list(visible.values())
         descriptor = {"name": DISCOVERY, "description": DISCOVERY_DESCRIPTION}
         if self.mode == "Claude":
-            bootstrap = {**descriptor, "input_schema": DISCOVERY_SCHEMA}
-            available = self.manager._tools_by_name_claude
+            bootstrap = {**descriptor, "input_schema": schema}
         else:
-            bootstrap = {"type": "function", "function": {**descriptor, "parameters": DISCOVERY_SCHEMA, "strict": False}}
-            available = self.manager._tools_by_name_openai
-        visible = [name for name in self.names if name in available and split_identity(name)[0] not in self.manager._dirty and self.scope.allows(name, {})]
-        self.advertised = {name: self.manager.tools[name] for name in visible}
-        return [bootstrap, *(available[name] for name in visible)]
+            bootstrap = {"type": "function", "function": {**descriptor, "parameters": schema, "strict": False}}
+        return [bootstrap, *visible.values()]
 
     async def discover(self, arguments, policy):
         validate_arguments(DISCOVERY_SCHEMA, arguments)
@@ -81,7 +136,8 @@ class ToolSelection:
                 else:
                     unavailable.append(canonical)
             if requested or not unavailable:
-                self.names = requested
+                retained = [name for name in self.names if split_identity(name)[0] != service] if service else []
+                self.names = retained + requested
         query = arguments.get("query", "").casefold().split()
         service = arguments.get("service")
         # Show source-defined choices before loading a schema. Similar tool
@@ -92,17 +148,29 @@ class ToolSelection:
                               (info.input_schema.get("properties", {}) if info else {}).items()
                               if isinstance(prop, dict) and "enum" in prop}
 
-        def matches_query(row):
-            if not query:
-                return True
-            info = self.manager.tools.get(row["name"])
-            schema = json.dumps(info.input_schema, ensure_ascii=False) if info else ""
-            text = " ".join((row["name"], row["description"], schema)).casefold()
-            return all(word in text for word in query)
-
-        matches = [r for r in rows if ("load" not in arguments or query or r["name"] in self.names)
-                   and (not service or r["service"] == service)
-                   and matches_query(r)]
+        candidates = [r for r in rows if ("load" not in arguments or query or r["name"] in self.names)
+                      and (not service or r["service"] == service)]
+        matches, suggestions = candidates, []
+        if query:
+            # First preserve literal AND semantics. For a near miss, rank by distinct
+            # terms covered, preferring a name match to incidental schema words.
+            # Suggestions never silently load a tool or cross an owner filter.
+            matches = []
+            best = (0, 0)
+            terms = set(query)
+            for row in candidates:
+                info = self.manager.tools.get(row["name"])
+                schema = json.dumps(info.input_schema, ensure_ascii=False) if info else ""
+                name = row["name"].casefold()
+                text = " ".join((name, row["description"], schema)).casefold()
+                score = (sum(term in text for term in terms), sum(term in name for term in terms))
+                if score[0] == len(terms):
+                    matches.append(row)
+                elif row["name"] in allowed and score[0]:
+                    if score > best:
+                        suggestions, best = [], score
+                    if score == best:
+                        suggestions.append(row)
         owners = {self.manager.tools[n].related_server for n in self.names if n in self.manager.tools}
         if service and any(r["service"] == service and r["name"] in allowed for r in rows):
             owners.add(service)
@@ -115,8 +183,12 @@ class ToolSelection:
         # A literal miss (including translated queries) is not an empty registry.
         index = []
         if not matches and (query or unavailable):
-            index = [{"name":r["name"], "description":r["description"], "choices":r["choices"]} for r in rows
-                     if r["name"] in allowed and (not service or r["service"] == service)]
+            if suggestions:
+                index = [{k: r[k] for k in ("name", "description", "choices")} for r in suggestions]
+            else:
+                # An unmatched translation can still be resolved via canonical IDs.
+                index = [{"name":r["name"]} for r in rows
+                         if r["name"] in allowed and (not service or r["service"] == service)]
         return {"available_on_miss": index, "output_schemas": outputs, "status": status, "services": inventory["services"], "loaded": list(self.names),
                 "unavailable": unavailable, "details": [r for r in rows if r["name"] in unavailable],
                 "recovery": "Use loaded schemas on the next call. Browse the service for unavailable names." if unavailable else "",
@@ -220,7 +292,7 @@ class ToolManager:
                                             if split_identity(n)[0] not in services})
             tools = {n: deepcopy(info) for n, info in self.tools.items() if info.related_server not in services}
             tools.update(updated)
-            openai, claude = adapter.format_tools_for_api(tools)
+            openai, claude = await asyncio.to_thread(adapter.format_tools_for_api, tools)
             adapter.schema_errors.update({n: reason for n, reason in self.adapter.schema_errors.items()
                                           if split_identity(n)[0] not in services})
             adapter._last_formatted_tools_dict = tools

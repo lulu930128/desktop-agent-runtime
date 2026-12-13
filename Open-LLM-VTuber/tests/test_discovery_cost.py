@@ -1,0 +1,76 @@
+"""Discovery may economize repeated work, never tool identity or admission."""
+from copy import deepcopy
+import gc
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from open_llm_vtuber.mcpp import tool_schema as schema
+from open_llm_vtuber.mcpp.tool_adapter import ToolAdapter
+from open_llm_vtuber.mcpp.tool_manager import ToolManager, ToolSelection
+from open_llm_vtuber.mcpp.tool_policy_manager import ToolPolicy
+from open_llm_vtuber.mcpp.turn_scope import TurnScope
+from open_llm_vtuber.mcpp.types import FormattedTool
+
+WIRE = "search_reference_entries"
+
+
+def definitions():
+    tools = {}
+    for owner, wire in (("first", WIRE), ("other", WIRE), ("first", "lookup_author")):
+        name = f"{owner}::{wire}"
+        tools[name] = FormattedTool(
+            input_schema={"type": "object", "properties": {"query": {"type": "string"}}},
+            related_server=owner, canonical_id=name, wire_name=wire, description=wire,
+        )
+    return tools
+
+
+class DiscoveryCostTests(unittest.IsolatedAsyncioTestCase):
+    async def test_near_miss_does_not_load_a_tool_or_mix_same_named_owners(self):
+        tools = definitions()
+        o, c = ToolAdapter(SimpleNamespace()).format_tools_for_api(tools)
+        manager = ToolManager(o, c, tools)
+        current = ToolSelection(manager, "OpenAI")
+        self.assertIn("other::" + WIRE, current.directory("Reference entries"))
+        self.assertIn("first::" + WIRE, current.directory(WIRE))
+        self.assertFalse(ToolSelection(manager, "OpenAI", TurnScope(local_only=True)).directory(WIRE))
+        policy = ToolPolicy({"owner_services": ["first", "other"]})
+        miss = await current.discover({"service":"first", "query":"search reference entries terminology"}, policy)
+        self.assertFalse(miss["matches"])
+        self.assertEqual([item["name"] for item in miss["available_on_miss"]], ["first::" + WIRE])
+        self.assertFalse(current.names)
+        self.assertEqual(len(current.descriptors()), 1)
+        both = await current.discover({"query": WIRE}, policy)
+        self.assertEqual({m["name"] for m in both["matches"]}, {"first::"+WIRE, "other::"+WIRE})
+        self.assertEqual(len((await current.discover({}, policy))["matches"]), 3)
+        await current.discover({"service": "other", "load": [WIRE]}, policy)
+        self.assertEqual(current.names, ["other::" + WIRE])
+        await current.discover({"service": "first", "load": [WIRE]}, policy)
+        self.assertEqual(current.names, ["other::" + WIRE, "first::" + WIRE])
+        await current.discover({"service": "other", "load": []}, policy)
+        self.assertEqual(current.names, ["first::" + WIRE])
+        await current.discover({"load": []}, policy)
+        self.assertFalse(current.names)
+
+    def test_snapshot_lifetime_revalidates_changes_and_every_argument(self):
+        original = definitions()["first::"+WIRE].input_schema
+        original["description"] = "fixture-for-weak-lifetime"
+        check = schema.Draft202012Validator.check_schema
+        with patch.object(schema.Draft202012Validator, "check_schema", side_effect=check) as checked:
+            snapshot = set()
+            value = schema.resolved_schema(original, snapshot=snapshot)
+            value["properties"]["query"]["type"] = "integer"
+            schema.validate_arguments(original, {"query": "a"})
+            with self.assertRaises(schema.SchemaError):
+                schema.validate_arguments(original, {"query": 3})
+            self.assertEqual(checked.call_count, 1)
+            invalid = deepcopy(original)
+            invalid["properties"]["query"]["type"] = "unsupported"
+            with self.assertRaises(schema.SchemaError):
+                schema.resolved_schema(invalid, snapshot=snapshot)
+            self.assertEqual(checked.call_count, 2)
+            del snapshot
+            gc.collect()
+            schema.resolved_schema(original)
+            self.assertEqual(checked.call_count, 3)

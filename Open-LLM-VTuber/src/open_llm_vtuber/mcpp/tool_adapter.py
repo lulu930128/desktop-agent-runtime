@@ -1,5 +1,6 @@
 """Constructs prompts for servers and tools, formats tool information for OpenAI API."""
 
+import asyncio
 import re
 import os
 import json
@@ -41,6 +42,7 @@ class ToolAdapter:
         self.discovery_results = {}
         self.exposure_errors = {}
         self.workspace_scope = {}
+        self._checked_schemas = set()
 
     def get_last_formatted_tools_dict(self) -> Dict[str, FormattedTool]:
         """Return the raw tools from the most recent dynamic fetch."""
@@ -63,16 +65,23 @@ class ToolAdapter:
 
         # Use a single client instance for efficiency
         async with MCPClient(self.server_registery) as client:
-            for server_name in dict.fromkeys(enabled_servers):
-                if server_name not in self.server_registery.servers:
-                    logger.warning(
-                        f"MC: Enabled server '{server_name}' not found in Server Manager. Skipping."
-                    )
-                    continue
-
+            names = []
+            for name in dict.fromkeys(enabled_servers):
+                if name in self.server_registery.servers:
+                    names.append(name)
+                else:
+                    # Keep the missing owner visible as not_configured in the
+                    # inventory. A persona requesting a service grants no transport.
+                    logger.info("MC: {} requested but not configured for MCP.", name)
+            # Each server has its own connection task, verification and deadline.
+            # Retain registry order in the resulting inventory.
+            results = await asyncio.gather(*(client.discover_tools(name) for name in names),
+                                           return_exceptions=True)
+            for server_name, discovery in zip(names, results):
                 try:
                     servers_info[server_name] = {}
-                    discovery = await client.discover_tools(server_name)
+                    if isinstance(discovery, BaseException):
+                        raise discovery
                     self.discovery_results[server_name] = discovery
                     if not discovery.complete:
                         continue
@@ -218,6 +227,7 @@ class ToolAdapter:
 
         rejected = []
         self.schema_errors = {}
+        checked = set()
         for tool_name, data_object in sorted(formatted_tools_dict.items()):
             if not isinstance(data_object, FormattedTool):
                 logger.warning("MC: Skipping invalid tool format.")
@@ -228,9 +238,9 @@ class ToolAdapter:
             input_schema = data_object.input_schema
             try:
                 parameters = provider_schema(
-                    resolved_schema(input_schema), self.schema_profile)
+                    resolved_schema(input_schema, snapshot=checked), self.schema_profile, snapshot=checked)
                 if data_object.output_schema is not None:
-                    resolved_schema(data_object.output_schema, require_object=False)
+                    resolved_schema(data_object.output_schema, require_object=False, snapshot=checked)
             except SchemaError as exc:
                 self.schema_errors[tool_name] = exc.code
                 rejected.append(tool_name)
@@ -272,6 +282,7 @@ class ToolAdapter:
                 }
             )
 
+        self._checked_schemas = checked
         for name in rejected:
             formatted_tools_dict.pop(name, None)
         return openai_tools, claude_tools
@@ -286,7 +297,7 @@ class ToolAdapter:
         servers_info, formatted_tools_dict = await self.get_server_and_tool_info(
             enabled_servers
         )
-        openai_tools, claude_tools = self.format_tools_for_api(formatted_tools_dict)
+        openai_tools, claude_tools = await asyncio.to_thread(self.format_tools_for_api, formatted_tools_dict)
         mcp_prompt_string = "Use kuro_discover to search the MCP inventory and load tools by canonical name."
         self._last_formatted_tools_dict = formatted_tools_dict
         logger.info("MC: Dynamic tool construction complete.")

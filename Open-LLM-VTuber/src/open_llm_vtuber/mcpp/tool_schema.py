@@ -3,6 +3,8 @@ from copy import deepcopy
 import hashlib
 import json
 import re
+from threading import RLock
+from weakref import WeakValueDictionary
 from itertools import chain, islice
 
 from jsonschema import Draft202012Validator, Draft7Validator
@@ -74,7 +76,31 @@ def normalize_schema_types(node):
     return result
 
 
-def resolved_schema(schema: dict, *, require_object=True) -> dict:
+class _CheckedSchema:
+    """Presence is proof of a successful metaschema check, never of an argument or grant."""
+
+
+_checked = WeakValueDictionary()
+_checked_lock = RLock()
+
+
+def _check_definition(validator, schema, snapshot):
+    # Keep proofs only as long as an active registry snapshot uses them. Recompute
+    # the content identity on each read, including nested in-place schema changes.
+    key = (validator, schema_digest(schema))
+    with _checked_lock:
+        proof = _checked.get(key)
+    if proof is None:
+        validator.check_schema(schema)
+        if snapshot is None:
+            return
+        with _checked_lock:
+            proof = _checked.setdefault(key, _CheckedSchema())
+    if snapshot is not None:
+        snapshot.add(proof)
+
+
+def resolved_schema(schema: dict, *, require_object=True, snapshot=None) -> dict:
     try:
         if not isinstance(schema, dict) or len(serialized(schema)) > MAX_SCHEMA_BYTES:
             raise SchemaError("schema_invalid")
@@ -82,7 +108,7 @@ def resolved_schema(schema: dict, *, require_object=True) -> dict:
         if require_object and schema.get("type") != "object":
             raise SchemaError("schema_invalid")
         validator_class = schema_validator(schema)
-        validator_class.check_schema(schema)
+        _check_definition(validator_class, schema, snapshot)
 
         def walk(node, depth=0, refs=()):
             if depth > MAX_SCHEMA_DEPTH:
@@ -126,10 +152,10 @@ def resolved_schema(schema: dict, *, require_object=True) -> dict:
         raise SchemaError("schema_invalid") from None
 
 
-def provider_schema(schema: dict, profile="openai_non_strict") -> dict:
+def provider_schema(schema: dict, profile="openai_non_strict", *, snapshot=None) -> dict:
     if profile not in PROFILES:
         raise SchemaError("provider_schema_unsupported")
-    value = resolved_schema(schema)
+    value = resolved_schema(schema, snapshot=snapshot)
     if profile == "openai_strict":
         # Do not change optionality or close open objects to make strict mode fit.
         def check(node):
