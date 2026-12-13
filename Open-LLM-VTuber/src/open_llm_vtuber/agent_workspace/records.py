@@ -129,3 +129,31 @@ def annotate_citations(steps, previous=()):
             counts = citation_counts(step["result"]["text"], by_label)
             if counts:
                 step["citationCounts"] = counts
+
+
+def source_credits(steps):
+    """Group references by identifier and actual contributions this round.
+
+    Neither collecting a paper nor citing it in a final synthesis counts as
+    a personal citation. Previous publications keep their own label space.
+    """
+    by_label = {}
+    for step in steps:
+        if step["phase"] == "read" and step["state"] == "done":
+            for item in step["result"].get("items", []):
+                if isinstance(item.get("label"), str):
+                    by_label[item["label"]] = item
+    sources = {}
+    for step in steps:
+        if step["phase"] != "write" or step["state"] != "done":
+            continue
+        for label in dict.fromkeys(re.findall(r"\[(S\d+\.\d+)\]", step["result"]["text"])):
+            item = by_label.get(label)
+            if not item:
+                continue
+            ref = item["ref"]
+            source = sources.setdefault(ref, dict(ref=ref, title=item.get("title", ""), citedBy={}))
+            source["citedBy"].setdefault(step["actor"], []).append(label)
+    for row in sources.values():
+        row["citedBy"] = [dict(actor=actor, labels=labels) for actor, labels in row["citedBy"].items()]
+    return list(sources.values())

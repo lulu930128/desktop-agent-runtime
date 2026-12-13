@@ -286,6 +286,8 @@ class Journal:
                     # An unreadable parent cannot support a citation count.
                     previous = []
             records.annotate_citations(steps, previous)
+            if job["mode"] == "research" and job["outcome"] == "published" and len(job["actors"]) > 1:
+                job["sourceCredits"] = records.source_credits(steps)
             if job["mode"] == "group":
                 job["dialogue"] = group.page(self, job)
         except (ValueError, TypeError, KeyError, IndexError, RecursionError):

@@ -31,7 +31,7 @@ def main():
     actual.cfg = SimpleNamespace(config_path=path)
     controller = controller_fixture()
     state=dict(ok=True,instanceId="fixture",revision=0,volume=50,restore=50,persisted=True,
-               connected=True,confUid="kuro_01",busy=False,preview="idle")
+               connected=True,confUid="extra",busy=False,preview="idle",previewAvailable=True)
     actions,saves,delay,fail=[],[],[False],[""]
     def playback(change=None,**kwargs):
         if change:

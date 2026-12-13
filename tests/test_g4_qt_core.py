@@ -30,7 +30,7 @@ class CoreWrapperTests(unittest.TestCase):
         request = self.controller.core_runtime.request
         request.return_value = today()
         self.assertEqual(self.controller.read_today(), today())
-        request.assert_called_once_with("/v1/today", None)
+        request.assert_called_once_with("/v1/today?view=desktop", None)
         request.return_value = {"contract": "legacy"}
         with self.assertRaisesRegex(RuntimeError, "contract"):
             self.controller.read_today()

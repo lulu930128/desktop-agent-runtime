@@ -189,3 +189,15 @@
 .project-edit { flex:1; grid-column:1/-1; }
 .project-edit .history-search { padding:0 8px; }
 .project-notice { padding:8px 12px; color:var(--warn); font-size:12px; }
+
+.sources-block .source-status-line { flex-wrap: wrap; gap: 10px 20px; font-size: 13px; }
+.sources-block .source-status-copy { flex: 1 1 17em; white-space: normal; overflow-wrap: anywhere; line-height: 1.7; }
+.sources-block .source-filter { font-size: 13px; }
+.sources-block .source-filter small { font-size: 11px; color: var(--muted); }
+.owner-source-pages:not([hidden]) { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.owner-source-range { font: 12px var(--data-font); white-space: nowrap; }
+.owner-source-pages .quiet-button:disabled { opacity: 0.46; }
+.sources-block button:focus-visible { outline: 2px solid var(--moon); outline-offset: -2px; }
+.sources-block .source-item-meta { font-size: 12px; line-height: 1.6; }
+.sources-block .source-item { overflow-wrap: anywhere; }
+.sources-block .empty-state { grid-column: 1 / -1; min-height: 96px; }

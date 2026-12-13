@@ -40,6 +40,7 @@ class QtRuntimeChatClient(QObject):
         self._scope_cancelled = threading.Event()
         self._stop_event = threading.Event()
         self._connected = False
+        self._active_speech_request = ""
         self._assistant_parts: list[str] = []
         self._assistant_text = ""
         self.client_uid = ""
@@ -57,6 +58,28 @@ class QtRuntimeChatClient(QObject):
         self.history_request_id = ""
         self._history_generation = 0
         self._connection_generation = 0
+        self.peers = {}
+        self._parent_chat = None
+        self._bound_actor = ""
+        self._parent_socket = None
+        self.agent_roster = []
+
+    def configure_agents(self, agents):
+        """Create the logical QObject clients on the GUI thread, before connecting."""
+        if self.running or self._parent_chat is not None:
+            raise RuntimeError("configure_before_connect")
+        for actor in agents:
+            if actor not in self.peers:
+                child = QtRuntimeChatClient(self)
+                child._parent_chat = self
+                child._bound_actor = actor
+                self.peers[actor] = child
+
+    def _disconnect_peers(self):
+        self.agent_roster = []
+        for child in self.peers.values():
+            child._parent_socket = None
+            child.disconnect()
 
     @property
     def history_ready(self) -> bool:
@@ -81,10 +104,13 @@ class QtRuntimeChatClient(QObject):
         # field changes, independent of when the GUI consumes its queued signal.
         with self._scope_lock:
             self._scope_cancelled.set()
+            self._active_speech_request = ""
             try: yield
             finally: self._scope_cancelled = threading.Event()
 
     def expire_history_request(self) -> None:
+        for child in self.peers.values():
+            child.expire_history_request()
         pending = self._history_pending
         if pending and time.monotonic() - pending["started"] > 15:
             self._history_pending = None
@@ -160,6 +186,7 @@ class QtRuntimeChatClient(QObject):
         self._thread.start()
 
     def disconnect(self) -> None:
+        self._disconnect_peers()
         self._stop_event.set()
         self._connection_generation += 1
         self._history_pending = None
@@ -198,7 +225,9 @@ class QtRuntimeChatClient(QObject):
         return self._send_json(payload)
 
     def send_interrupt(self) -> bool:
+        request = self._active_speech_request
         return self._send_json({"type": "interrupt-signal", "text": "launcher-interrupt",
+                                **({"speech_request_id": request} if request else {}),
                                 **self._conversation_identity()})
 
     def _conversation_identity(self) -> dict:
@@ -224,20 +253,30 @@ class QtRuntimeChatClient(QObject):
             self.error_occurred.emit(f"錄音無法送出：{exc}")
             return False
         # Keep chunks and the final trigger together with respect to other Qt sends.
-        with self._send_lock:
-            app = self._ws_app
-            if not self._connected or app is None:
+        transport = self._parent_chat or self
+        with transport._send_lock:
+            app = transport._ws_app
+            if (not self._connected or app is None or not transport._connected
+                    or (transport is not self and (
+                        self._parent_socket is not app or self.conf_uid != self._bound_actor
+                        or not self.history_ready))):
                 self.error_occurred.emit("聊天 WebSocket 尚未連線，錄音未送出。")
                 return False
             try:
                 identity = self._conversation_identity()
+
+                def emit(message):
+                    if transport is not self:
+                        message = {"type": "agent-input", "agent_id": self._bound_actor, "message": message}
+                    app.send(json.dumps(message))
+
                 for offset in range(0, len(pcm), 8192):
                     samples = [v[0] / 32768.0 for v in struct.iter_unpack("<h", pcm[offset:offset + 8192])]
-                    app.send(json.dumps({"type": "mic-audio-data", "audio": samples, **identity}))
+                    emit({"type": "mic-audio-data", "audio": samples, **identity})
                 from .tool_review import active_verifier
                 if active_verifier():
                     identity["review_verifier"] = active_verifier()
-                app.send(json.dumps({"type": "mic-audio-end", "images": images, **identity}))
+                emit({"type": "mic-audio-end", "images": images, **identity})
                 return True
             except Exception:
                 # No replay after an uncertain send; reconnect starts a clean audio buffer.
@@ -248,12 +287,15 @@ class QtRuntimeChatClient(QObject):
     def request_history_list(self) -> bool:
         return self._history_request("fetch-history-list")
 
+    def request_history_page(self, page: int, revision: str, query: str) -> bool:
+        return self._history_request("fetch-history-list", page=dict(page=page, revision=revision, query=query))
+
     def select_history(self, history_uid: str) -> bool:
         history_uid = (history_uid or "").strip()
         if not history_uid:
             self.error_occurred.emit("請先選擇一段聊天。")
             return False
-        return self._history_request("fetch-and-set-history", history_uid=history_uid)
+        return self._history_request("fetch-and-set-history", history_uid=history_uid, projection="timeline")
 
     def create_history(self, *, force_new: bool = True) -> bool:
         return self._history_request("create-new-history", force_new=bool(force_new))
@@ -307,6 +349,7 @@ class QtRuntimeChatClient(QObject):
     def _on_close(self, _app: websocket.WebSocketApp, status_code: int, message: str) -> None:
         if _app is not self._ws_app:
             return
+        self._disconnect_peers()
         was_connected = self._connected
         with self._changing_scope():
             self._connected = False
@@ -332,6 +375,25 @@ class QtRuntimeChatClient(QObject):
             return
         if not isinstance(payload, dict):
             return
+        if payload.get("type") == "agent-output":
+            actor = payload.get("agent_id")
+            peer = self.peers.get(actor) if isinstance(actor, str) else None
+            msg = payload.get("message")
+            if peer is None or actor == self.conf_uid or not isinstance(msg, dict):
+                return
+            if msg.get("type") == "set-model-and-conf":
+                if msg.get("conf_uid") != actor:
+                    return
+                peer._parent_socket = _app
+                peer._connected = True
+            if peer._parent_socket is _app:
+                peer._accept_payload(msg)
+            return
+        if payload.get("type") == "agent-roster":
+            self.agent_roster = payload.get("agents", [])
+        self._accept_payload(payload)
+
+    def _accept_payload(self, payload):
         if payload.get("type") != "set-model-and-conf" and "conversation_scope" in payload:
             if payload["conversation_scope"] != self._conversation_identity():
                 return  # A late tool/text/control event belongs to an older turn context.
@@ -345,6 +407,12 @@ class QtRuntimeChatClient(QObject):
         if require_connected and not self._connected:
             self.error_occurred.emit("聊天 WebSocket 尚未連線。")
             return False
+        if self._parent_chat is not None:
+            parent = self._parent_chat
+            if (not self._parent_socket or self._parent_socket is not parent._ws_app
+                    or self.conf_uid != self._bound_actor):
+                return False
+            return parent._send_json({"type": "agent-input", "agent_id": self._bound_actor, "message": payload})
         app = self._ws_app
         if app is None:
             self.error_occurred.emit("聊天 WebSocket 尚未建立。")
@@ -412,11 +480,16 @@ class QtRuntimeChatClient(QObject):
             return
 
         if message_type == "history-list":
+            if "page" in payload:
+                return
             # Listing histories must not silently switch the primary session.
             if "current_history_uid" in payload:
                 history = str(payload["current_history_uid"] or "")
                 if history != self.current_history_uid:
                     with self._changing_scope(): self.current_history_uid = history
+                if "timeline" in payload:
+                    selected = next((r for r in payload.get("histories", []) if r.get("uid") == history), {})
+                    self.current_history_title = str(selected.get("title") or "")
             return
 
         if message_type == "history-error":
@@ -473,13 +546,16 @@ class QtRuntimeChatClient(QObject):
         if message_type == "control":
             text = str(payload.get("text") or "")
             if text == "conversation-chain-start":
+                self._active_speech_request = str(payload.get("speech_request_id") or "")
                 self._assistant_parts = []
                 self._assistant_text = ""
                 self.assistant_text_changed.emit("")
                 self.state_changed.emit("thinking", True)
             elif text == "conversation-chain-end":
+                self._active_speech_request = ""
                 self.state_changed.emit("idle", True)
             elif text in {"interrupt", "interrupt-signal"}:
+                self._active_speech_request = ""
                 self.state_changed.emit("interrupted", True)
             elif text == "audio-play-start":
                 self.state_changed.emit("speaking", True)

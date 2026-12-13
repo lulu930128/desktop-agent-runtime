@@ -193,7 +193,9 @@ test('every WorkPanelBridge method is explicitly bound', () => {
   const declared=fs.readFileSync(path.join(root,'src/work-panel/types.ts'),'utf8').split('export interface WorkPanelBridge {')[1].split('\n}')[0];
   const names=Array.from(declared.matchAll(/^  (\w+)\(/gm),m=>m[1]);
   const bridge=load('owner-bridge').makeOwnerBridge({call(){},on(){}});
-  assert.deepEqual(Object.keys(bridge).sort(),names.sort());
+  // The pinned original WorkPanelBridge is extended by HistoryBridge in the owner.
+  assert.deepEqual(Object.keys(bridge).sort(),[...names,'historyProjects'].sort());
+  assert.equal(typeof bridge.historyProjects, 'function');
 });
 
 test('notification writes require advertised Core contract and a fresh revision', async () => {
@@ -292,4 +294,30 @@ test('G1 frontend attachment limits agree with native caps before submitting', a
   const bridge=load('owner-bridge').makeOwnerBridge({call:async(...args)=>calls.push(args),on(){}});
   assert.equal((await bridge.sendText('SYNTHETIC',[{...item,size:NaN}])).ok,false);
   assert.equal(calls.length,0);
+});
+
+test('Today distinguishes unknown counts, disabled observations and dated items', () => {
+  const {visibleCount, sourceNote} = load('today-sources');
+  const model = load('canonical-model');
+  const jp = {sourceId:'japanese_study',evidenceCount:40,itemCount:39,returnedCount:39,staleItemCount:20,
+    availability:'partial',connection:'connected',freshness:'current',limitations:['bounded_page_may_be_partial']};
+  const en = {sourceId:'english_study',evidenceCount:0,availability:'partial',freshness:'unknown',
+    connection:'connected',limitations:['source_observed_at_missing']};
+  const mail = {sourceId:'mail',evidenceCount:null,availability:'auth_required',connection:'disconnected'};
+  const omi = {sourceId:'omi',enabled:false,executionAvailable:false};
+  const data = {ok:true,canonical:{complete:false,sourceOverview:[jp,en,mail,omi]}};
+  assert.equal(visibleCount(en,0),'0');
+  assert.equal(visibleCount(mail,0),'—');
+  assert.equal(visibleCount(omi,0),'—');
+  assert.equal(visibleCount(jp,39),'39');
+  assert.match(sourceNote(data,'japanese_study'),/40.*39.*20.*過期.*還有其他項目/);
+  assert.match(sourceNote(data,'english_study'),/沒有待辦.*未提供觀察時間/);
+  assert.match(sourceNote(data,'mail'),/需要授權/);
+  assert.match(sourceNote(data,'all'),/Gmail.*需要授權.*20 筆資料已過期/);
+  assert.match(sourceNote({...data,transportStale:true},'english_study'),/讀取失敗/);
+  assert.match(sourceNote(data,'omi'),/停用/);
+  const item={text:'sample',source:'japanese_study',summary:'sample detail',meta:'source_stale',stale:true};
+  const [view]=model.todayItems({snapshot:{today:{items:[item]}}});
+  assert.match(view.meta,/資料已過期.*sample detail/);
+  assert.doesNotMatch(view.meta,/source_stale/);
 });

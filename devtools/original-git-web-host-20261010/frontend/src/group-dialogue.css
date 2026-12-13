@@ -1,0 +1,38 @@
+.rd-body .rd-start { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.rd-start button { padding-inline:4px; white-space:nowrap; }
+.rd-main:has(> .group-log) {
+  display:grid; min-height:0; grid-template-rows:auto minmax(0,1fr) auto;
+  grid-template-columns:minmax(0,1fr); overflow:hidden; padding-block:18px;
+}
+.rd-main > .group-heading { display:flex; align-items:center; gap:10px; justify-content:space-between; flex-wrap:wrap; }
+.rd-main > .group-log {
+  display:grid; align-content:start; gap:20px; padding:16px 12px 14px 0; margin:10px -10px 0 0;
+  border-top:1px solid var(--line); min-height:0; overflow:auto; scrollbar-width:thin; overscroll-behavior:contain;
+}
+.rd-main > .group-footer { margin:0; }
+.group-footer textarea { max-height:24vh; }
+.group-self { border-left:2px solid var(--moon); padding:1px 16px; }
+.group-answer { padding-left:18px; }
+.group-log strong { font-size:14px; font-weight:650; color:#b3dacf; }
+.group-self strong { color:var(--moon); }
+.group-log p { white-space:pre-wrap; line-height:1.8; margin-top:4px; }
+.group-answer.pending p { color:var(--muted); font-size:13px; }
+.group-log button.group-link { border:0; padding:1px 4px; color:var(--muted); background:transparent; font-size:12px; }
+.group-log button.group-link:hover { color:var(--paper); text-decoration:underline; }
+.group-log button:first-child { justify-self:start; }
+.group-composer { display:grid; gap:12px; padding-top:16px; border-top:1px solid var(--line); }
+.group-composer.group-new { margin-top:22px; }
+.group-composer textarea { display:block; width:100%; resize:vertical; min-height:68px; line-height:1.7; font-size:15px; }
+.group-composer fieldset { border:0; margin:0; padding:0; display:flex; align-items:center; flex-wrap:wrap; gap:12px 24px; }
+.group-composer legend { padding:0 0 12px; color:#a4afc1; }
+.group-composer button { margin-left:auto; }
+.group-composer .rd-field { gap:5px; }
+.group-composer :is(.rd-field,.rd-check) { color:var(--muted); font-size:13px; }
+.group-composer .rd-field select { max-width:168px; }
+@media (max-width:860px) {
+  .rd-main:has(> .group-log) { padding-block:12px; }
+  .rd-main > .group-log { gap:14px; }
+  .group-answer { padding-left:8px; }
+  .group-composer .rd-field select { max-width:125px; }
+  .group-composer .rd-inline { gap:8px; }
+}

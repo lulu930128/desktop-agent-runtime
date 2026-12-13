@@ -46,6 +46,7 @@ type ScreenBounds = CanvasViewportBounds;
 export type PetModelEnvelopeUpdate = {
   transformRevision: number;
   modelScreenBounds: ModelScreenBounds;
+  placementScreenBounds: ModelScreenBounds;
 };
 
 type AnchorDragState = {
@@ -1153,6 +1154,7 @@ export class PetLive2DRenderer {
 
   private maybeReportModelEnvelope(
     modelScreenBounds: ModelScreenBounds,
+    placement: () => ModelScreenBounds | null,
     frameTimeMs: number
   ): void {
     if (!this.modelEnvelopeListener) {
@@ -1178,7 +1180,8 @@ export class PetLive2DRenderer {
     this.lastModelEnvelopeReportedAtMs = frameTimeMs;
     this.modelEnvelopeListener({
       transformRevision: this.transformRevision,
-      modelScreenBounds: { ...modelScreenBounds }
+      modelScreenBounds: { ...modelScreenBounds },
+      placementScreenBounds: placement() || { ...modelScreenBounds }
     });
   }
 
@@ -1297,7 +1300,10 @@ export class PetLive2DRenderer {
             )
           : null;
         if (this.latestModelScreenBounds) {
-          this.maybeReportModelEnvelope(this.latestModelScreenBounds, frameTimeMs);
+          this.maybeReportModelEnvelope(this.latestModelScreenBounds, () =>
+            this.stablePlacementBounds && actualViewportBounds
+              ? this.resolveCurrentModelScreenBounds(projection, matrix, this.stablePlacementBounds, actualViewportBounds)
+              : null, frameTimeMs);
         }
         this.hitTester.updateFrame(
           projection,

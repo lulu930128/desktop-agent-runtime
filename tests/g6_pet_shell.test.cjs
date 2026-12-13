@@ -10,7 +10,7 @@ const { petCapability, withTimeout } = require("../pet-electron/src/main-process
 const { readNativeContentBounds } = require("../pet-electron/src/main-process/pet-fixed-shell");
 const source = fs.readFileSync(path.join(__dirname, "../pet-electron/src/main.js"), "utf8");
 const tree = ts.createSourceFile("main.js", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-const functions = new Map(tree.statements.filter(ts.isFunctionDeclaration).map(n => [n.name.text, n.getText(tree)]));
+const functions = new Map(tree.statements.find(n => n.name?.text === "makePet").body.statements.filter(ts.isFunctionDeclaration).map(n => [n.name.text, n.getText(tree)]));
 
 const firstDisplay = { x: 0, y: 0, width: 2560, height: 1440 };
 const secondDisplay = { x: 2560, y: 0, width: 2560, height: 1440 };
@@ -115,7 +115,7 @@ test("production status observation reads current native geometry without moving
 });
 test("presentation push updates bootstrap before renderer readiness, without a second source", async () => {
   const sent = [];
-  const ctx = { localPresentation:null, modelRequestedAt:0, repoRoot:"fixture", path, Date,
+  const ctx = { binding: {id:""}, localPresentation:null, modelRequestedAt:0, repoRoot:"fixture", path, Date,
     normalizePresentation:(_root, value) => value && {modelUrl:value.modelPath},
     broadcast:(...args) => sent.push(args) };
   const invoke = vm.runInNewContext(functions.get("handleControlAction") + "\nhandleControlAction", ctx);
@@ -126,7 +126,7 @@ test("presentation push updates bootstrap before renderer readiness, without a s
   assert.equal(ctx.localPresentation.modelUrl, "synthetic.model3.json");
   assert.equal((await invoke("set-presentation", {})).ok, false);
 });
-test("Electron has one BrowserWindow and no non-pet startup/IPC/owner fallback", () => {
+test("Electron has one BrowserWindow factory and no non-pet startup/IPC/owner fallback", () => {
   assert.equal((source.match(/new BrowserWindow\(/g) || []).length, 1);
   assert.doesNotMatch(source, /23568|launcherControlRequest|work-panel|briefing|readerWindow|new Tray|Notification|createCoreClient|createMailBriefingService/i);
   assert.doesNotMatch(source, /KURO_DESKTOP_OWNER\s*===/);

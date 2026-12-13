@@ -66,7 +66,7 @@ export class OwnerTransport {
     if (this.identity && reply.identity.revision < this.identity.revision) {
       item.done(failure("stale_response", reply.result?.unknownResult === true)); return;
     }
-    const transitions = ["hello", "selectHistory", "createHistory", "deleteHistory", "applyProfile"];
+    const transitions = ["hello", "selectHistory", "createHistory", "deleteHistory", "applyProfile", "focusAgent"];
     if (item.method === "sendText" && !item.expected?.history && reply.result?.createdHistory === true &&
         ["actor", "client", "context"].every(key => reply.identity[key] === item.expected?.[key as keyof Identity])) transitions.push("sendText");
     if (item.method === "getHistories" && !item.expected?.history && reply.result?.historyUid === reply.identity.history &&
@@ -97,7 +97,7 @@ export class OwnerTransport {
   private event(raw: string): void {
     let event: any;
     try { event = JSON.parse(raw); } catch { return; }
-    if (event?.contract !== contract || !validIdentity(event.identity) || !["onState", "onData", "onChatState", "onWindowState"].includes(event.name)) return;
+    if (event?.contract !== contract || !validIdentity(event.identity) || !["onState", "onData", "onChatState", "onWindowState", "onAgentWork", "onAgentStatus"].includes(event.name)) return;
     if (this.identity && event.identity.revision < this.identity.revision) return;
     this.adoptIdentity(event.identity);
     if (event.name === "onData") {
@@ -128,6 +128,7 @@ export function presentationControl(action: string, payload: RecordValue): Recor
   const keys = Object.keys(payload);
   if (action === "set-outfit") {
     if (keys.some(key => !["outfitId", "parameterId", "value"].includes(key))) return null;
+    if (keys.length === 1 && typeof payload.outfitId === "string" && payload.outfitId) return {outfitId: payload.outfitId};
     if (!["normal", "hoodie"].includes(String(payload.outfitId))) return null;
     if (payload.parameterId !== undefined && payload.parameterId !== "Param10") return null;
     if (payload.value !== undefined && payload.value !== (payload.outfitId === "hoodie" ? 1 : 0)) return null;

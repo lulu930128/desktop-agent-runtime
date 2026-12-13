@@ -15,6 +15,7 @@ def core_today():
 
 def controller_fixture():
     c = Mock()
+    c.desktop_agents = {}
     c.character_records = {"char-key": SimpleNamespace(conf_uid="actor", conf_name="SYNTHETIC actor")}
     c.project_records = {"project-key": SimpleNamespace(project_id="project", display_name="SYNTHETIC project")}
     c.selected_character_key, c.selected_project_key = "char-key", "project-key"

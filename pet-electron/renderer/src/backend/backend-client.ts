@@ -1012,6 +1012,9 @@ export class BackendClient {
   }
 
   private handleMessage(payload: Record<string, any>): void {
+    // Reject a foreign cue before mutating turn state or enqueueing audio.
+    if (payload.actor && payload.actor !== this.presentation?.confUid) return;
+    if (payload.type === "set-model-and-conf" && this.presentation && payload.conf_uid !== this.presentation.confUid) return;
     if (payload.request_id && payload.request_id === this.stoppedRequest) {
       if (payload.type === "backend-synth-complete") this.sendPlaybackComplete();
       return;

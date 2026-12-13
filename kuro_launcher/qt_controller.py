@@ -155,6 +155,7 @@ class RuntimeStatus:
     mic_paused: bool = False
     force_ignore_mouse: bool = False
     capture_available: bool = False
+    can_restore_placement: bool = False
 
 
 @dataclass(frozen=True)
@@ -220,6 +221,13 @@ class QtLauncherController:
         from .agent_profiles import read_agents
         self.desktop_agents = read_agents(self.cfg.root)
         self.character_records = self._load_character_records()
+        from .presentation import model_controls
+        self.actor_controls = {
+            role.conf_uid: model_controls(self.cfg.open_llm_dir, role)
+            for role in self.character_records.values()
+            if role.conf_uid in self.desktop_agents and not self.desktop_agents[role.conf_uid].headless
+        }
+        self.actor_outfits = getattr(self, "actor_outfits", {})
         self.project_records = {
             str(project.path): project
             for project in list_project_definitions(self.cfg.projects_dir)
@@ -329,7 +337,11 @@ class QtLauncherController:
             self.selected_project_key = key
 
     def set_outfit(self, outfit_id: str) -> None:
-        self.outfit_id = outfit_id if outfit_id in {"normal", "hoodie"} else "normal"
+        actor = self.focused_actor()
+        options = self.appearance(actor)["outfits"]
+        self.outfit_id = outfit_id if outfit_id in options else "normal"
+        if actor:
+            self.actor_outfits[actor] = self.outfit_id
 
     def set_thinking_power(self, thinking_power: str) -> None:
         aliases = {
@@ -345,6 +357,10 @@ class QtLauncherController:
 
     def set_llm_model(self, model: str) -> None:
         normalized = str(model or "").strip()
+        spec = getattr(self, "desktop_agents", {}).get(self.focused_actor())
+        if spec and (spec.local_only or spec.model) and normalized == (spec.model or self.llm_model):
+            self.llm_model = normalized
+            return
         if normalized not in self.cfg.openai_models:
             raise ValueError("選取的模型不在本機允許清單中。")
         self.llm_model = normalized
@@ -602,8 +618,8 @@ class QtLauncherController:
     def _memory_project(self, project_id):
         return getattr(self.selected_project(), "project_id", "") if project_id is None else project_id
 
-    def read_memory_records(self, *, strict: bool = False, project_id=None) -> tuple[MemoryRecord, ...]:
-        character = self.selected_character()
+    def read_memory_records(self, *, strict: bool = False, project_id=None, expected_conf_uid=None) -> tuple[MemoryRecord, ...]:
+        character = self._memory_character(expected_conf_uid)
         if not character or not character.conf_uid:
             return ()
         try:
@@ -612,7 +628,7 @@ class QtLauncherController:
         except Exception as exc:
             if strict:
                 raise RuntimeError("Memory owner read failed") from exc
-            self.log(f"[{log_ts()}] 角色記憶讀取失敗：{exc}")
+            self.log(f"[{log_ts()}] 角色記憶讀取失敗：{type(exc).__name__}")
             return ()
         return self._memory_records_from_entries(entries)
 
@@ -742,7 +758,13 @@ class QtLauncherController:
         self._memory_character(prepared["expected_conf_uid"])
         root = Path(self.cfg.open_llm_dir)
         if action == "backup":
-            return backup(root, Path(prepared["archive"]))
+            workspace = getattr(self.cfg, "agent_work_file", None)
+            if workspace is not None:
+                try:
+                    workspace.lstat()
+                except FileNotFoundError:
+                    workspace = None  # A new profile may have no work journal yet.
+            return backup(root, Path(prepared["archive"]), workspace=workspace)
         if action == "restore":
             return restore(Path(prepared["archive"]), Path(prepared["destination"]))
         # The CLI runs on the same History and Index owners with an isolated cwd.
@@ -975,7 +997,8 @@ class QtLauncherController:
         items: list[HistoryRecord] = []
         for path in sorted(history_dir.glob("*.json")):
             try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
+                from open_llm_vtuber.history_transcript import read_rows
+                payload = read_rows(path)
             except Exception:
                 continue
             if not isinstance(payload, list):
@@ -1036,7 +1059,8 @@ class QtLauncherController:
         if path is None or not path.exists():
             return ()
         try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
+            from open_llm_vtuber.history_transcript import read_rows
+            payload = read_rows(path)
         except Exception:
             return ()
         if not isinstance(payload, list):
@@ -1150,14 +1174,26 @@ class QtLauncherController:
             return ""
         return str(content).strip()
 
+    def focused_actor(self):
+        if getattr(self, "desktop_agents", None):
+            role = self.selected_character()
+            return role.conf_uid if role else ""
+        return ""
+
     def pet_control_endpoint(self, path: str) -> str:
         if not path.startswith("/"):
             path = "/" + path
+        actor = self.focused_actor()
+        if path in {"/status", "/live2d-inspector", "/live2d-preview.png"} and actor:
+            if path != "/status" or not self.desktop_agents[actor].headless:
+                path += "?agent_id=" + actor
         return f"{self.cfg.pet_control_url}{path}"
 
     def llm_launcher_endpoint(self, path: str) -> str:
         if not path.startswith("/"):
             path = "/" + path
+        if path == "/launcher/status" and getattr(self, "focused_client_uid", ""):
+            path += "?client_uid=" + self.focused_client_uid
         return f"{self.cfg.llm_url}{path}"
 
     def _post_llm_launcher(self, path: str, payload: dict) -> dict:
@@ -1275,6 +1311,7 @@ class QtLauncherController:
         result = self._post_llm_launcher(
             "/launcher/refresh-memory",
             {
+                "target_client_uid": getattr(self, "focused_client_uid", None),
                 "trigger_source": "launcher-qt",
             },
         )
@@ -1325,14 +1362,19 @@ class QtLauncherController:
         current_expression_id = ""
         current_expression_label = ""
         live2d_inspector_overlay_enabled = False
-        mic_paused = force_ignore_mouse = capture_available = False
+        mic_paused = force_ignore_mouse = capture_available = can_restore_placement = False
 
         try:
             with self._pet_lifecycle_lock:
                 self._reconcile_tracked_pet_process()
                 status = self._read_pet_shell_status(timeout=0.8)
-            pet_shell = True
+            self.pet_agents = {row["agentId"]: row for row in status.get("agents", []) if row.get("agentId")}
+            actor = self.focused_actor()
+            if actor and self.desktop_agents[actor].headless:
+                status = {}
+            pet_shell = bool(status)
             force_ignore_mouse = bool(status.get("forceIgnoreMouse"))
+            can_restore_placement = bool(status.get("canRestorePlacement"))
             pet_mode = str(status.get("mode") or "")
             renderer = status.get("renderer") or {}
             if isinstance(renderer, dict):
@@ -1346,10 +1388,13 @@ class QtLauncherController:
                 screen_enabled = bool(renderer.get("screenEnabled"))
                 pet_game_mode = bool(renderer.get("petGameMode"))
                 current_outfit_id = str(renderer.get("currentOutfitId") or "")
+                if current_outfit_id and actor and status.get("agentId") == actor:
+                    self.actor_outfits[actor] = current_outfit_id
                 current_expression_id = str(renderer.get("currentExpressionId") or "")
                 current_expression_label = str(renderer.get("currentExpressionLabel") or "")
                 live2d_inspector_overlay_enabled = bool(renderer.get("live2dInspectorOverlayEnabled"))
         except Exception:
+            self.pet_agents = {}
             pet_shell = False
 
         return RuntimeStatus(
@@ -1370,6 +1415,7 @@ class QtLauncherController:
             current_expression_label=current_expression_label,
             live2d_inspector_overlay_enabled=live2d_inspector_overlay_enabled,
             mic_paused=mic_paused, force_ignore_mouse=force_ignore_mouse, capture_available=capture_available,
+            can_restore_placement=can_restore_placement,
         )
 
     def _core_request(self, route: str, payload: dict | None = None) -> dict:
@@ -1417,7 +1463,7 @@ class QtLauncherController:
         return result
 
     def read_today(self) -> dict:
-        result = self._core_request("/v1/today")
+        result = self._core_request("/v1/today?view=desktop")
         if result.get("contract") != "kuro.core.today.v1":
             raise RuntimeError("Core Today contract 不相容。")
         return result
@@ -1548,13 +1594,14 @@ class QtLauncherController:
             return False
 
     def reconcile_runtime(self) -> dict:
-        from .runtime_lifecycle import source_revision
+        from .runtime_revision import inventory
+        scanned = inventory(self.cfg.root)
         if not self.lifecycle.lock.acquire(blocking=False):
             return self.lifecycle.snapshot()
         try:
             resolved = self.reconcile_profile_effect()
             self.lifecycle.checked_at = time.time()
-            self.lifecycle.disk_revision = source_revision(self.cfg.root)
+            self.lifecycle.check_inputs(scanned)
             if self.cfg.tts_mode == 'central':
                 self._check_voice_capability()
             if resolved and self.lifecycle.desired_running and not self.lifecycle.snapshot()['restartRequired']:
@@ -1901,7 +1948,7 @@ class QtLauncherController:
             f"[{log_ts()}] 偵測到 LLM 已在執行，嘗試熱切換 {character.conf_name} / {project.display_name}。"
         )
         try:
-            status = http_get_json(f"{self.cfg.llm_url}/launcher/status", timeout=5.0)
+            status = http_get_json(self.llm_launcher_endpoint("/launcher/status"), timeout=5.0)
         except Exception as exc:
             self.log(f"[{log_ts()}] 讀取熱切換狀態失敗：{exc}")
             return False
@@ -1947,7 +1994,7 @@ class QtLauncherController:
             if not port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
                 return "unchanged"
         try:
-            status = http_get_json(f"{self.cfg.llm_url}/launcher/status", timeout=5.0)
+            status = http_get_json(self.llm_launcher_endpoint("/launcher/status"), timeout=5.0)
         except Exception:
             return "unknown"
         receipt = status.get("last_switch") or {}
@@ -1984,7 +2031,7 @@ class QtLauncherController:
             try:
                 settled = http_post_json(f"{self.cfg.llm_url}/launcher/switch-profile",
                                          {"action": "settle", "request_id": request,
-                                          "profile_owner": owner}, timeout=5.0)
+                                          "profile_owner": owner, "target_client_uid": status.get("target_client_uid")}, timeout=5.0)
             except Exception:
                 return "unknown"
             if (settled.get("settled_request_id") == request and settled.get("profile_owner") == owner
@@ -2234,6 +2281,18 @@ class QtLauncherController:
         env.pop("KURO_LAUNCHER_CONTROL_TOKEN", None)
         env.pop("KURO_LAUNCHER_CONTROL_URL", None)
         env.pop("KURO_PRESENTATION", None)
+        env.pop("KURO_PRESENTATIONS", None)
+        env.pop("KURO_PREVIEW_VOICES", None)
+        if getattr(self, "desktop_agents", None):
+            from .agent_profiles import presentation_bindings
+            bindings = presentation_bindings(self.cfg, self.character_records, self._presentation_agents())
+            env["KURO_PRESENTATIONS"] = json.dumps(bindings, ensure_ascii=True)
+        else:
+            voices = dict(getattr(self.cfg, "voice_ids", {}))
+            env["KURO_PREVIEW_VOICES"] = json.dumps({
+                role.conf_uid: voices[role.yaml_path.stem]
+                for role in getattr(self, "character_records", {}).values() if role.yaml_path.stem in voices
+            }, ensure_ascii=True)
         env["KURO_BACKEND_BASE_URL"] = self.cfg.llm_url
         try:
             env["KURO_PRESENTATION"] = json.dumps(self.presentation_state()['presentation'], ensure_ascii=True)
@@ -2336,16 +2395,18 @@ class QtLauncherController:
         if getattr(self, "desktop_agents", None) and all(spec.headless for spec in agents.values()):
             return {}
         status = self.launch_pet_electron()
-        self.apply_outfit(wait_for_shell=True)
+        if not agents:
+            self.apply_outfit(wait_for_shell=True)
         return status
 
     def launch_pet_electron(self) -> dict:
         with self._pet_lifecycle_lock:
             status = self._ensure_pet_shell_ready_locked()
-            self.run_pet_command("set-presentation", {
-                "presentation": self.presentation_state()["presentation"],
-                "expectedInstanceId": status["instanceId"],
-            })
+            if not getattr(self, "desktop_agents", None):
+                self.run_pet_command("set-presentation", {
+                    "presentation": self.presentation_state()["presentation"],
+                    "expectedInstanceId": status["instanceId"],
+                })
         self.log(
             f"[{log_ts()}] Kuro Pet shell ready："
             f"pid={status.get('pid')}，instance={status.get('instanceId')}"
@@ -2385,6 +2446,7 @@ class QtLauncherController:
                 self.pet_control_endpoint("/command"),
                 {
                     "action": "set-outfit",
+                    "agentId": self.focused_actor(),
                     "outfitId": self.outfit_id,
                     "parameterId": "Param10",
                     "value": outfit_value,
@@ -2399,6 +2461,12 @@ class QtLauncherController:
     def pet_playback(self, change=None, *, actor="") -> dict:
         """Return only acknowledged Pet settings. A submitted command alone proves nothing."""
         try:
+            focused = self.focused_actor()
+            actor = actor or focused
+            if focused and actor != focused:
+                return {"ok": False, "error": "stale-playback"}
+            binding = getattr(self, "desktop_agents", {}).get(actor)
+            headless = bool(binding and binding.headless)
             if change is None:
                 reply = http_get_json(self.pet_control_endpoint("/status"), timeout=1.5)
                 instance = reply.get("instanceId")
@@ -2406,14 +2474,28 @@ class QtLauncherController:
                 body = dict(change)
                 instance = body.pop("instanceId")
                 body["expectedInstanceId"] = instance
+                if headless and body["action"] != "set-playback":
+                    return {"ok": False, "error": "preview-unavailable"}
+                if focused and not headless:
+                    body["agentId"] = actor
                 if body["action"] == "preview-voice":
                     live = http_get_json(self.llm_launcher_endpoint("/launcher/status"), timeout=2)
-                    voice = dict(self.cfg.voice_ids).get(live.get("conf_name"))
-                    if (not actor or actor != live.get("conf_uid") or voice != live.get("voice_id")
-                            or voice not in ("kuro", "yuki")):
-                        return {"ok": False, "error": "preview-unavailable"}
-                    if live.get("reason") != "idle" or live.get("switches_in_flight"):
-                        return {"ok": False, "error": "preview-busy"}
+                    if getattr(self, "desktop_agents", None):
+                        agent = self.desktop_agents.get(actor)
+                        row = next((item for item in live.get("agents", []) if item["agent_id"] == actor), {})
+                        record = next((item for item in self.character_records.values() if item.conf_uid == actor), None)
+                        voice = dict(self.cfg.voice_ids).get(record.yaml_path.stem) if record else None
+                        if (not agent or agent.headless or agent.silent or not voice or voice != row.get("voice")
+                                or row.get("status") != "ready" or not row.get("presentations")):
+                            return {"ok": False, "error": "preview-unavailable"}
+                        if row.get("busy") or row.get("paused") or live.get("switches_in_flight"):
+                            return {"ok": False, "error": "preview-busy"}
+                    else:
+                        voice = dict(self.cfg.voice_ids).get(live.get("conf_name"))
+                        if not actor or actor != live.get("conf_uid") or not voice or voice != live.get("voice_id"):
+                            return {"ok": False, "error": "preview-unavailable"}
+                        if live.get("reason") != "idle" or live.get("switches_in_flight"):
+                            return {"ok": False, "error": "preview-busy"}
                     body.update(confUid=actor, voice=voice)
                 reply = http_post_json(self.pet_control_endpoint("/command"), body, timeout=5)
                 if reply.get("ok") is not True:
@@ -2434,7 +2516,15 @@ class QtLauncherController:
                         or value["restore"] != (change["volume"] or change["restore"])
                         or (change["commit"] and value["persisted"] is not True)):
                     return {"ok": False, "error": "playback-unconfirmed"}
+            if headless:
+                # The desktop gain can be acknowledged by any renderer. Its
+                # private preview status never belongs to this text-only actor.
+                value = dict(value, confUid=actor, preview="unavailable", busy=False)
+            elif focused and value.get("confUid") != actor:
+                return {"ok": False, "error": "playback-unconfirmed"}
             return dict(ok=True, instanceId=instance, connected=bool(renderer.get("wsConnected")),
+                        previewAvailable=(value.get("previewAvailable") is True and not headless
+                                          and not (binding and binding.silent)),
                         **{key: value[key] for key in ("volume", "restore", "revision", "persisted",
                                                        "preview", "busy", "confUid", "audioVolume")})
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
@@ -2442,8 +2532,16 @@ class QtLauncherController:
 
     def run_pet_command(self, action: str, payload: Optional[dict] = None) -> dict:
         body = {"action": action}
+        if self.focused_actor():
+            body["agentId"] = self.focused_actor()
         if payload:
             body.update(payload)
+        if body.get("agentId"):
+            target = getattr(self, "pet_agents", {}).get(body["agentId"]) or {}
+            if target.get("presentationInstance"):
+                body.setdefault("expectedPresentation", target["presentationInstance"])
+            if getattr(self, "_pet_instance_id", ""):
+                body.setdefault("expectedInstanceId", self._pet_instance_id)
         result = http_post_json(self.pet_control_endpoint("/command"), body, timeout=5.0)
         if not isinstance(result, dict) or result.get("ok") is not True:
             if not isinstance(result, dict):
@@ -2505,15 +2603,24 @@ class QtLauncherController:
         return result
 
 
+    def appearance(self, actor):
+        if getattr(self, "desktop_agents", None):
+            return self.actor_controls.get(actor, {"expressions": {}, "outfits": {}})
+        # Original single-character launcher.
+        return dict(expressions=EXPRESSION_PRESETS, outfits={
+            name: dict(parameterId="Param10", value=index, label=name)
+            for index, name in enumerate(("normal", "hoodie"))})
+
     def expression_options(self) -> tuple[tuple[str, str], ...]:
         return tuple(
             (expression_id, str(data.get("label") or expression_id))
-            for expression_id, data in EXPRESSION_PRESETS.items()
+            for expression_id, data in self.appearance(self.focused_actor())["expressions"].items()
         )
 
-    def set_expression(self, expression_id: str) -> dict:
+    def set_expression(self, expression_id: str, *, actor=None) -> dict:
+        actor = self.focused_actor() if actor is None else actor
         expression_id = (expression_id or "neutral").strip()
-        preset = EXPRESSION_PRESETS.get(expression_id)
+        preset = self.appearance(actor)["expressions"].get(expression_id)
         if not preset:
             raise ValueError(f"Unsupported expression: {expression_id}")
         parameters = preset.get("parameters")
@@ -2522,6 +2629,7 @@ class QtLauncherController:
         return self.run_pet_command(
             "set-expression",
             {
+                **({"agentId": actor} if actor else {}),
                 "expressionId": expression_id,
                 "expressionLabel": str(preset.get("label") or expression_id),
                 "parameters": parameters,

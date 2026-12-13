@@ -1772,7 +1772,7 @@ export class LAppModel extends CubismUserModel {
       parts,
       drawables,
       eyeBlinkParameterIds: this._eyeBlinkIds.map(cubismIdToString),
-      lipSyncParameterIds: this._lipSyncIds.map(cubismIdToString),
+      lipSyncParameterIds: this._externalLipSyncIds.map(cubismIdToString),
       features: {
         ...LIVE2D_FEATURES,
         hasPhysicsFile: safeModelSettingString(this._modelSetting, 'getPhysicsFileName') !== "",

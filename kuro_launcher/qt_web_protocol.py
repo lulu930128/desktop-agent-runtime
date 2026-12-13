@@ -11,8 +11,8 @@ from dataclasses import dataclass, field
 from threading import Event
 
 CONTRACT = "kuro.qt.work.v1"
-METHODS = frozenset(("schedule", "getState", "getData", "getChatState", "getChatHistory",
-    "getProfile", "applyProfile", "getHistories", "createHistory", "selectHistory", "historyProjects",
+METHODS = frozenset(("agentWork", "getAgents", "focusAgent", "presentAgent", "schedule", "getState", "getData", "getChatState", "getChatHistory",
+    "getProfile", "applyProfile", "getHistories", "createHistory", "selectHistory", "historyProjects", "historyPage",
     "deleteHistory", "getMemories", "memoryAction", "getTools", "sendText",
     "refreshMail", "getMailMessage", "control", "closeWindow", "minimizeWindow",
     "toggleMaximizeWindow", "getWindowState", "startWindowMove", "startWindowResize",
@@ -76,6 +76,33 @@ def validate(method, p):
     """Return whether a command changes state (separate from native confirmation)."""
     if method not in METHODS:
         raise Rejected("unsupported_method")
+    if method == "agentWork":
+        from .agent_work_contract import check
+        try:
+            return check(p)
+        except (TypeError, ValueError, OverflowError):
+            raise Rejected("invalid_work_command") from None
+    if method == "getAgents":
+        object_fields(p, set())
+        return False
+    if method in {"focusAgent", "presentAgent"}:
+        fields = {"actor"} if method == "focusAgent" else {"actor", "visible", "instance"}
+        object_fields(p, fields, fields)
+        string(p["actor"])
+        if method == "presentAgent":
+            string(p["instance"])
+            if type(p["visible"]) is not bool:
+                raise Rejected("invalid_visibility")
+        return True
+    if method == "historyPage":
+        keys = {"page", "revision", "query"}
+        object_fields(p, keys, keys)
+        if type(p["page"]) is not int or p["page"] < -1:
+            raise Rejected("invalid_history_page")
+        string(p["revision"], 64, empty=True)
+        if not isinstance(p["query"], str):
+            raise Rejected("invalid_history_query")
+        return True
     if method == "historyProjects":
         fields = {"list": set(), "create": {"name"}, "rename": {"folderId", "name"},
                   "remove": {"folderId", "name"}, "move": {"folderId", "historyUid"}}
@@ -244,14 +271,18 @@ def requires_confirmation(method, payload):
             or method == "schedule" and (payload.get("action") in {"mutate", "notification-action"}
                 or payload.get("action") == "calendar" and payload["payload"]["action"] in
                    {"connect","disconnect","preferences","create","update","cancel","transfer","rollback","withdraw"})
-            or method == "control" and payload.get("action") != "interrupt")
+            or method == "control" and payload.get("action") not in {
+                "interrupt", "set-outfit", "set-expression", "show-pet", "arrange-pet",
+                "restore-placement", "reset-pet-position", "move-next-display", "retry-pet-model",
+                "set-force-ignore-mouse", "set-game-mode"})
 
 
 @dataclass
 class Pending:
     request: dict
     started: float
-    mutation: bool
+    mutation: bool  # Fences unrelated desktop edits until the owner responds.
+    changes_state: bool  # Includes separately reconciled playback and workspace commands.
     timed_out: bool = False
     cancelled: Event = field(default_factory=Event)
 
@@ -321,11 +352,15 @@ class RequestBroker:
             changes_state = validate(request["method"], request["payload"])
             # Pet serializes playback with instance/revision checks. Its result
             # can be read back without fencing unrelated chat mutations.
-            mutation = changes_state and request["method"] != "changePlayback"
+            # Workspace mutations have their own signed operation/receipt journal.
+            mutation = changes_state and request["method"] not in {"changePlayback", "agentWork"}
             if mutation and (self.mutation_pending or self.uncertain): raise Rejected("busy_or_unknown_result")
             # Validate owner-specific scopes before displaying any confirmation.
             prepared = self.adapter.prepare(request["method"], copy.deepcopy(request["payload"]))
-            self.pending[rid] = Pending(request, float("inf") if requires_confirmation(request["method"], prepared) else self.clock(), mutation)
+            self.pending[rid] = Pending(
+                request, float("inf") if requires_confirmation(request["method"], prepared) else self.clock(),
+                mutation=mutation, changes_state=changes_state,
+            )
             owns_pending = True
             if mutation:
                 self.mutation_pending = True
@@ -392,12 +427,12 @@ class RequestBroker:
         pending.cancelled.set()
         if pending.mutation: self.mutation_pending = False
         if not isinstance(result, dict) or type(result.get("ok")) is not bool:
-            result = error("invalid_owner_result", unknown=pending.mutation)
+            result = error("invalid_owner_result", unknown=pending.changes_state)
         try:
             if len(json.dumps(result, allow_nan=False).encode("utf-8")) > MAX_BYTES:
-                result = error("owner_result_too_large", unknown=pending.mutation)
+                result = error("owner_result_too_large", unknown=pending.changes_state)
         except (TypeError, ValueError):
-            result = error("invalid_owner_result", unknown=pending.mutation)
+            result = error("invalid_owner_result", unknown=pending.changes_state)
         if result.get("unknownResult") and pending.mutation: self._mark_unknown(pending)
         if (pending.mutation and self._calendar_body(pending.request).get("action") in ("create","update","cancel")
                 and isinstance(result.get("calendar"),dict) and result["calendar"].get("state")=="unknown"):
@@ -412,10 +447,10 @@ class RequestBroker:
             and all(pending.request["expected"][k] == current[k] for k in ("actor", "context", "client")))
         if (result.get("ok") and pending.request["method"] in {"createHistory", "selectHistory", "deleteHistory"}
                 and any(pending.request["expected"][key] != current[key] for key in ("client", "actor", "context"))):
-            result = error("stale_history_completion", unknown=pending.mutation)
+            result = error("stale_history_completion", unknown=pending.changes_state)
         elif (result.get("ok") and not created_history and not initial_history and pending.request["expected"] != current
-                and pending.request["method"] not in {"createHistory", "selectHistory", "deleteHistory", "applyProfile"}):
-            result = error("stale_completion", unknown=pending.mutation)
+                and pending.request["method"] not in {"createHistory", "selectHistory", "deleteHistory", "applyProfile", "focusAgent"}):
+            result = error("stale_completion", unknown=pending.changes_state)
         if result.get("unknownResult") and pending.mutation: self._mark_unknown(pending)
         self._settle_calendar(pending.request, result)
         self.response(pending.request, result)
@@ -444,7 +479,7 @@ class RequestBroker:
                 abandon = getattr(self.adapter, "abandon", None)
                 if callable(abandon) and not deferred:
                     abandon(pending.request["method"])
-                unknown = pending.mutation or pending.request["method"] == "changePlayback"
+                unknown = pending.changes_state
                 self.response(pending.request, error("timeout_result_unknown" if unknown else "read_timeout", unknown=unknown))
                 if not pending.mutation: self.pending.pop(pending.request["id"], None)
 

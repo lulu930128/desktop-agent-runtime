@@ -1,6 +1,15 @@
 {
   "version": 1,
   "model": "小黑01.model3.json",
+  "outfits": {
+    "normal": {"label": "原版", "parameterId": "Param10", "value": 0},
+    "hoodie": {"label": "帽 T", "parameterId": "Param10", "value": 1}
+  },
+  "manualExpressions": {
+    "cry": {"label":"哭哭", "parameters":{"Param9":1, "Param91":1, "Param92":1, "Param93":1, "Param94":1, "ParamMouthForm":-0.4}},
+    "shy": {"label":"害羞", "parameters":{"Param6":0.7, "ParamCheek":0.85, "ParamEyeLSmile":0.35, "ParamEyeRSmile":0.35, "ParamMouthForm":0.12}},
+    "thinking": {"label":"思考", "parameters":{"ParamBrowLY":0.25, "ParamBrowRY":0.25, "ParamMouthForm":-0.12}}
+  },
   "bindings": {
     "smileLeft": "ParamEyeLSmile",
     "smileRight": "ParamEyeRSmile",

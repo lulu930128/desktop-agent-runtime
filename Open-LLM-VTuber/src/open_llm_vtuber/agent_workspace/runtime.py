@@ -136,10 +136,17 @@ class Workspace:
             if requested(query):
                 work = await asyncio.to_thread(authored_note, self.journal.path, actor, query)
                 if work:
-                    if work["references"]:
+                    joint = work.get("jointPublication")
+                    if work["references"] or joint:
                         names = {uid: cfg.character_config.character_name for uid, cfg in self.configurations().items()}
                         for item in work["references"]:
                             item["collectorName"] = names.get(item["collectedBy"], "")
+                        if joint:
+                            for item in joint["contributions"]:
+                                item["name"] = names.get(item["actor"], "")
+                            for source in joint["sources"]:
+                                for author in source["citedBy"]:
+                                    author["name"] = names.get(author["actor"], "")
                     data["authoredWork"] = work
             if self.journal:
                 current = self.journal.current(actor)

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -19,7 +20,10 @@ COMMIT = "995c23c7c8d1be62000229d58610d2214f3bb745"
 ORIGINALS = ("src/work-panel/main.ts", "src/work-panel/styles.css", "src/work-panel/model.ts",
              "src/work-panel/types.ts", "src/work-panel/schedule.ts", "work-panel.html")
 ADAPTERS = ("src/owner-bootstrap.ts", "src/owner-bridge.ts", "src/owner-preferences.ts", "src/history-projects.ts",
-            "src/owner-presentation.ts", "src/owner-presentation.css", "src/canonical-model.ts", "vite.owner.config.mjs", "tsconfig.json",
+            "src/history-reader.ts", "src/history-reader.css",
+            "src/agent-desk.ts", "src/agent-desk.css", "src/research-desk.ts", "src/research-desk.css",
+            "src/desk-controls.ts", "src/work-commands.ts", "src/group-dialogue.ts", "src/group-dialogue.css",
+            "src/owner-presentation.ts", "src/owner-presentation.css", "src/canonical-model.ts", "src/today-sources.ts", "vite.owner.config.mjs", "tsconfig.json",
             "work-panel-history.cjs", "work-panel-history.patch", "work-panel-calendar.patch", "src/calendar-panel.ts", "src/calendar-month.ts")
 
 
@@ -84,17 +88,41 @@ def verify(directory, expected):
                 assets=len(bundle.assets), productionAdoption=False)
 
 
-def build(*, verify_only=False):
+def build(*, verify_only=False, release=False):
+    from kuro_launcher.qt_web_release import RELEASE_PIN, VerifiedOwnerBundle
     expected = lineage()
-    target = ASSETS / fingerprint(expected)
-    if target.exists():
-        return verify(target, expected)
-    if verify_only:
-        raise FileNotFoundError("Owner bundle absent: " + str(target))
-    # Refuse junction/symlink redirects; never build into arbitrary/user output.
+    current = fingerprint(expected)
+    target = ASSETS / current
+    if release and (RELEASE_PIN is None or current != RELEASE_PIN.fingerprint):
+        raise ValueError("Current sources or toolchain do not match the release pin")
+    # Refuse junction/symlink redirects, including existing output.
     if ASSETS.resolve() != ASSETS or target.resolve() != target:
         raise ValueError("Owner asset path redirects outside its source location")
-    target.mkdir(parents=True, exist_ok=False)
+    if not target.exists():
+        if verify_only:
+            raise FileNotFoundError("Owner bundle absent: " + str(target))
+        ASSETS.mkdir(parents=True, exist_ok=True)
+        # A failed build must not occupy the immutable release name. The
+        # directory and destination are on the same volume. Never overwrite
+        # an existing bundle, even if a concurrent builder published first.
+        with tempfile.TemporaryDirectory(dir=ASSETS, prefix=".build-") as temp:
+            staging = Path(temp) / current
+            staging.mkdir()
+            _compile(staging, expected)
+            verify(staging, expected)
+            try:
+                staging.rename(target)
+            except OSError:
+                if not target.is_dir():
+                    raise
+    result = verify(target, expected)
+    if release:
+        VerifiedOwnerBundle.load(target, RELEASE_PIN)
+        result["releaseVerified"] = True
+    return result
+
+
+def _compile(target, expected):
     command = ["node", str(ROOT / "pet-electron/node_modules/vite/bin/vite.js"), "build",
                "--config", "vite.owner.config.mjs", "--outDir", str(target)]
     process = subprocess.run(command, cwd=FRONTEND, capture_output=True, text=True, encoding="utf-8",
@@ -104,18 +132,27 @@ def build(*, verify_only=False):
     if process.returncode:
         raise RuntimeError("Owner build failed with exit " + str(process.returncode))
     if lineage() != expected:
-        raise RuntimeError("Source changed during build; incomplete bundle retained, no activation")
+        raise RuntimeError("Source changed during build; no bundle published")
     record = dict(lineage=expected, fingerprint=fingerprint(expected),
                   manifestSha256=digest((target / "candidate-manifest.json").read_bytes()),
                   productionAdoption=False)
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-    signing_key = Ed25519PrivateKey.generate()
-    record["publicKey"] = signing_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
-    record["signature"] = signing_key.sign((record["fingerprint"] + "\n" + record["manifestSha256"]).encode("ascii")).hex()
+    from kuro_launcher.qt_web_release import RELEASE_PIN
+    if RELEASE_PIN is not None and record["fingerprint"] == RELEASE_PIN.fingerprint:
+        if record["manifestSha256"] != RELEASE_PIN.manifest_sha256:
+            raise ValueError("Rebuilt output differs from the pinned manifest")
+        # Reproduce the committed signature only for the identical signed
+        # message. verify() authenticates it before publishing the directory.
+        record["publicKey"] = RELEASE_PIN.public_key
+        record["signature"] = RELEASE_PIN.signature
+    else:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+        signing_key = Ed25519PrivateKey.generate()
+        record["publicKey"] = signing_key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw).hex()
+        message = (record["fingerprint"] + "\n" + record["manifestSha256"]).encode("ascii")
+        record["signature"] = signing_key.sign(message).hex()
     with (target / "owner-build.json").open("x", encoding="utf-8") as stream:
         json.dump(record, stream, indent=2)
-    return verify(target, expected)
 
 
 def main():
@@ -123,6 +160,7 @@ def main():
     sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--release", action="store_true", help="Require the signed release in qt_web_release.py")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     output = args.output.resolve()
@@ -130,7 +168,7 @@ def main():
         parser.error("Use a new task .runtime evidence file")
     sys.path.insert(0, str(ROOT))
     try:
-        result = build(verify_only=args.verify)
+        result = build(verify_only=args.verify, release=args.release)
         code = 0
     except Exception as exc:
         result = dict(status="BLOCKED", errorType=type(exc).__name__, error=str(exc), productionAdoption=False)

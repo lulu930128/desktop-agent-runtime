@@ -16,7 +16,7 @@ from unittest.mock import Mock, patch
 
 from PySide6.QtCore import QObject, QCoreApplication, QTimer, QThread, Qt, Signal, Slot
 from kuro_launcher.qt_chat_client import QtRuntimeChatClient
-from kuro_launcher.qt_web_adapter import QtOwnerAdapter
+from kuro_launcher.qt_web_adapter import QtOwnerAdapter, today_diagnostics
 from kuro_launcher.qt_web_protocol import CONTRACT, RequestBroker, error
 from kuro_launcher.qt_web_release import OwnerBundlePin, VerifiedOwnerBundle, prepare_owner_presentation
 from web_candidate_fixtures import ChatFixture, controller_fixture
@@ -174,8 +174,10 @@ def actual_port(owner, audits):
     tree = ast.parse((ROOT / "kuro_launcher/qt_web_host.py").read_text(encoding="utf-8"))
     host = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_create_host")
     classes = [n for n in host.body if isinstance(n, ast.ClassDef) and n.name in {"Wire", "Port"}]
-    scope = dict(QObject=QObject, QTimer=QTimer, QThread=QThread, Qt=Qt, Signal=Signal, Slot=Slot,
+    scope = dict(__name__="kuro_launcher.qt_web_host", __package__="kuro_launcher",
+        QObject=QObject, QTimer=QTimer, QThread=QThread, Qt=Qt, Signal=Signal, Slot=Slot,
         ThreadPoolExecutor=ThreadPoolExecutor, QtOwnerAdapter=QtOwnerAdapter, RequestBroker=RequestBroker,
+        today_diagnostics=today_diagnostics,
         CONTRACT=CONTRACT, error=error, json=json, owner=owner, audit=lambda *a, **kw: audits.append(kw))
     exec(compile(ast.Module(body=classes, type_ignores=[]), "actual-host-port", "exec"), scope)
     return scope["Port"](owner)
@@ -233,6 +235,23 @@ class QueueTests(unittest.TestCase):
         self.owner.controller.mutate_schedule.assert_not_called()
         self.assertEqual(values[0]["canonical"], data)
         self.assertEqual(self.port.data_waiters, [])
+
+    def test_today_diagnostics_failure_does_not_block_reads(self):
+        values = []
+        scope = self.port.request_data.__func__.__globals__
+        original = scope["today_diagnostics"]
+        try:
+            scope["today_diagnostics"] = Mock(side_effect=RuntimeError("private"))
+            self.port.request_data(values.append)
+            self.wait(lambda: len(values) == 1)
+            self.assertTrue(values[0]["ok"])
+            self.assertEqual(self.port.today_status, {"ok": False})
+            self.assertFalse(self.port.data_inflight)
+        finally:
+            scope["today_diagnostics"] = original
+        self.port.request_data(values.append)
+        self.wait(lambda: len(values) == 2)
+        self.assertEqual(self.port.today_status, today_diagnostics(values[-1]))
 
     def test_missing_live2d_and_diagnostics_do_not_block_chat_lifecycle(self):
         self.owner.controller.presentation_state.side_effect = FileNotFoundError("synthetic missing model")
@@ -448,7 +467,7 @@ class RealOwnerIOTests(unittest.TestCase):
         self.assertTrue(second["captureAvailable"])
         self.assertEqual(second["capabilities"]["pet"]["state"], "ready")
         self.assertFalse(self.port.status_inflight)
-        self.assertEqual(self.port.status_waiters, [])
+        self.assertFalse(self.port.status_waiters)
         phases = [row["phase"] for row in self.fixture.timing]
         for phase in ("pet_lock:acquired", "pet_lock:released", "read_status:exit", "queued_delivery", "broker_response"):
             self.assertIn(phase, phases)

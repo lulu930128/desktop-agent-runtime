@@ -11,6 +11,14 @@ export function statusLabel(status: unknown): string {
   return ({auth_required:"需要授權", disconnected:"未連線", available:"資料可用", unavailable:"尚不可用", disabled:"已停用"} as Record<string,string>)[String(status)] || originalStatusLabel(status);
 }
 
+export function itemQuality(item: ViewItem): string {
+  const raw = item.raw as Record<string, any>;
+  const codes = new Set(Array.isArray(raw.reasonCodes) ? raw.reasonCodes : []);
+  const labels = [raw.stale || codes.has("source_stale") ? "資料已過期" : codes.has("source_unknown") ? "時效未知" : "",
+    codes.has("source_auth_required") ? "需要授權" : codes.has("source_offline") ? "未連線" : ""];
+  return labels.filter(Boolean).join(" · ");
+}
+
 export function todayItems(data: BriefingData): ViewItem[] {
   const items = data.snapshot?.today?.items;
   if (!Array.isArray(items)) return [];
@@ -25,7 +33,7 @@ export function todayItems(data: BriefingData): ViewItem[] {
     const summary = typeof raw.summary === "string" ? raw.summary.trim() : "";
     const detail = usefulMeta || summary;
     const date = formatDateLabel(view.date, true);
-    return {...view, meta: [date ? `期限 ${date}` : "", detail.length > 90 ? `${detail.slice(0, 90)}…` : detail].filter(Boolean).join(" · ")};
+    return {...view, meta: [itemQuality(view), date ? `期限 ${date}` : "", detail.length > 90 ? `${detail.slice(0, 90)}…` : detail].filter(Boolean).join(" · ")};
   });
 }
 

@@ -1,0 +1,9 @@
+# The signed Qt release fingerprints the builder and every adapter by byte.
+# frontend/.gitattributes separately pins the six original Git blobs.
+build_owner_bundle.py text eol=lf
+frontend/*.json text eol=lf
+frontend/*.mjs text eol=lf
+frontend/*.cjs text eol=lf
+frontend/*.patch text eol=lf
+frontend/src/*.ts text eol=lf
+frontend/src/*.css text eol=lf

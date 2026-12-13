@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Callable
 
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
@@ -39,6 +40,7 @@ class KuroQtLauncherWindow(QMainWindow):
         self.controller.request_restart = self.restart_requested.emit
         self.restart_requested.connect(self._restart_launcher)
         self.chat_client = QtRuntimeChatClient(self)
+        self.chat_client.configure_agents(getattr(self.controller, "desktop_agents", {}))
         self.chat_auto_connect_paused = False
         self.startup_auto_start_fired = False
         self.last_status = None
@@ -49,10 +51,16 @@ class KuroQtLauncherWindow(QMainWindow):
         from .qt_web_host import create_existing_window_host
         # A parentless Tool suppresses the Windows taskbar/Alt+Tab entry without
         # adding a second native owner or forcing this window always-on-top.
-        self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        # An explicit per-launch opt-in makes the panel discoverable to the
+        # Windows app switcher and accessibility tools. Pet windows stay tools.
+        self.taskbar_panel = os.environ.get("KURO_QT_TASKBAR") == "1"
+        kind = Qt.WindowType.Window if self.taskbar_panel else Qt.WindowType.Tool
+        self.setWindowFlags(kind | Qt.WindowType.FramelessWindowHint)
         self.setWindowTitle("Kuro Work Companion")
         self.resize(1380, 860)
         self.setMinimumSize(760, 540)
+        from .qt_pet_layout import PanelLayout
+        self.panel_layout = PanelLayout(self)
         self.setCentralWidget(create_existing_window_host(self, bundle))
         self.task_finished.connect(self._on_web_task_finished)
         self.task_failed.connect(self._on_web_task_failed)
@@ -77,6 +85,7 @@ class KuroQtLauncherWindow(QMainWindow):
     def _apply_lifecycle_status(self, status) -> None:
         if self._cleanup_done: return
         self.last_status = status
+        self.panel_layout.refresh(getattr(self.controller, "pet_agents", {}))
         self._maybe_auto_connect_chat(status)
 
     def _start_notification_delivery(self) -> None:

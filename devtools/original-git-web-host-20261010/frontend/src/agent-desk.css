@@ -1,0 +1,42 @@
+/* The conversation is the work surface. Keep actor selection visible above its title. */
+.chat-frame:has(.agent-desk) { grid-template-rows: auto minmax(0,1fr) auto; }
+.chat-header:has(.agent-desk) { padding-block: 0 14px; min-width: 0; }
+.chat-header:has(.agent-desk) :is(.character-select, .runtime-pill) { display: none; }
+.agent-desk { display:flex; flex-wrap:wrap; align-items:center; gap:0 18px; margin:0 0 14px; border-bottom:1px solid var(--line); }
+.agent-desk nav { display:flex; align-items:stretch; gap:18px; min-width:0; overflow-x:auto; scrollbar-width:thin; flex:1 1 210px; }
+.agent-pair { display:flex; align-items:stretch; flex-shrink:0; border-bottom:2px solid transparent; }
+.agent-pair.current { border-color:var(--moon); }
+.agent-pair button {
+  display:flex; align-items:center; justify-content:center; height:45px; padding:0 5px;
+  border:0; background:transparent; color:var(--muted); font:13px var(--ui-font); cursor:pointer;
+}
+.agent-pair button:focus-visible { outline:2px solid var(--moon); outline-offset:-3px; }
+.agent-focus strong { font-size:15px; font-weight:600; }
+.agent-focus span { display:flex; gap:6px; align-items:center; margin-left:9px; font-size:12px; }
+.agent-focus span::before { content:""; width:6px; height:6px; background:var(--iris); border-radius:50%; }
+.agent-pair.offline .agent-focus span::before { background:var(--quiet); }
+.agent-pair.unread .agent-focus span::before { background:var(--warn); }
+.agent-pair.current strong, .agent-pair button:hover:not(:disabled) { color:var(--paper); }
+.agent-pair .agent-eye { width:34px; color:var(--moon); }
+.agent-pair .agent-eye[aria-pressed=true] .eye-slash { display:none; }
+.agent-pair .agent-eye[aria-pressed=false] { color:var(--muted); }
+.agent-pair button:disabled { cursor:default; opacity:.65; }
+.agent-note { color:var(--warn); flex:1 0 100%; font-size:13px; padding:6px 0; overflow-wrap:anywhere; }
+.agent-note:empty { display:none; }
+@media (max-height:670px) {
+  .agent-pair button { height:36px; }
+  .agent-desk { margin-bottom:8px; }
+  .chat-header:has(.agent-desk) { padding-bottom:8px; }
+}
+
+/* Do not slide a closed Today drawer across controls while resizing Chat. */
+.stage:not(.has-detail):has(.chat-frame) > .detail-drawer { display:none; }
+.chat-header:has(.agent-desk) .chat-header-actions { display:none; }
+.chat-header:has(.agent-desk) .chat-title-cluster > div { min-width:0; }
+.chat-header:has(.agent-desk) .chat-title { font-size:20px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.chat-header:has(.agent-desk) [data-owner-history-progress] { position:absolute; right:20px; font-size:12px; }
+@media(max-height:620px) {
+ .chat-header:has(.agent-desk) .chat-subtitle:not([data-owner-history-progress]) { display:none; }
+ .chat-header:has(.agent-desk) .chat-title { font-size:17px; }
+ .chat-header:has(.agent-desk) .history-toggle { width:30px; height:30px; flex-basis:30px; }
+}

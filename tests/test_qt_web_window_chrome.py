@@ -143,13 +143,20 @@ class ChromeWindowTests(unittest.TestCase):
     def setUpClass(cls): cls.app = QApplication.instance() or QApplication([])
 
     def test_web_constructor_is_frameless_without_menubar_and_retains_lifecycle(self):
+        self.check_owner_flags("0", Qt.WindowType.Tool)
+
+    def test_taskbar_panel_is_a_per_process_opt_in(self):
+        self.check_owner_flags("1", Qt.WindowType.Window)
+
+    def check_owner_flags(self, taskbar, expected_type):
         from kuro_launcher import qt_app, qt_web_host
-        controller = Mock()
+        controller = Mock(desktop_agents={})
         def surface(owner, bundle):
             host = QWidget(owner); host.owner_port = Mock(); host.shutdown_candidate = Mock()
             owner.work_web_candidate = host
             return host
         with ExitStack() as stack:
+            stack.enter_context(patch.dict("os.environ", KURO_QT_TASKBAR=taskbar))
             stack.enter_context(patch.object(qt_app, 'QtLauncherController', return_value=controller))
             stack.enter_context(patch.object(qt_web_host, 'create_existing_window_host', side_effect=surface))
             for name in ('_start_notification_delivery', '_schedule_startup_auto_start'):
@@ -157,6 +164,7 @@ class ChromeWindowTests(unittest.TestCase):
             stack.enter_context(patch.object(qt_app.QSystemTrayIcon, 'show'))
             window = qt_app.KuroQtLauncherWindow(SimpleNamespace(), web_bundle=VerifiedOwnerBundle.load(ROOT / 'assets/qt-owner' / RELEASE_PIN.fingerprint, RELEASE_PIN))
             try:
+                self.assertEqual(window.windowType(), expected_type)
                 self.assertTrue(window.windowFlags() & Qt.WindowType.FramelessWindowHint)
                 self.assertEqual(window.findChildren(QMenuBar), [])
                 self.assertIs(window.controller, controller)

@@ -187,3 +187,100 @@ test('direct history payload B clears completed live turn A and fences its pendi
   assert.equal(panel.chat.currentHistoryUid, 'B');
   assert.deepEqual(panel.mergedChatMessages(), b);
 });
+
+test('agent focus isolates drafts, files, context and two live transcripts', async () => {
+  const {panel} = harness();
+  const file = {name:'private.jpg',kind:'image'};
+  Object.assign(panel, {
+    chat:{confUid:'a', aiState:'thinking'}, attachments:[file], draft:'private A', drafts:new Map(),
+    draftOwner:'a', focusGeneration:0, contextItem:{title:'A'}, setHistoryOpen(){},
+    renderActiveView(){}, readOwner(){}, history:{messages:[{role:'human',content:'private A'}]}
+  });
+  panel.onChatState({confUid:'b', aiState:'thinking', latestUserText:'B', latestAssistantText:'BR'});
+  assert.deepEqual(panel.mergedChatMessages().map(r => r.content), ['B','BR']);
+  assert.deepEqual([panel.draft,panel.attachments,panel.contextItem], ['',[],null]);
+  panel.draft = 'private B';
+  panel.onChatState({confUid:'a', aiState:'speaking', latestUserText:'A', latestAssistantText:'AR'});
+  assert.deepEqual(panel.mergedChatMessages().map(r => r.content), ['A','AR']);
+  assert.deepEqual([panel.draft,panel.attachments,panel.contextItem], ['private A',[file],{title:'A'}]);
+  panel.onChatState({confUid:'b', aiState:'idle', latestUserText:'B', latestAssistantText:'BR2'});
+  assert.equal(panel.draft,'private B');
+  assert.deepEqual(panel.attachments,[]);
+});
+
+test('a multi-file read remains bound to its initiating agent after focus changes', async () => {
+  const {panel} = harness();
+  const original = globalThis.FileReader;
+  const a = [];
+  const readers = [];
+  Object.assign(panel, {attachments:a, renderAttachments(){},setComposerNotice(){}});
+  globalThis.FileReader = class {
+    readAsDataURL(file) { this.result = 'data:,' + file.name; readers.push(this); }
+  };
+  try {
+    const reading = panel.addFiles(['one','two'].map(name => ({name:name+'.txt',type:'text/plain',size:2})));
+    panel.attachments = [];
+    readers[0].onload();
+    await Promise.resolve();
+    readers[1].onload();
+    await reading;
+    assert.deepEqual(a.map(row=>row.name), ['one.txt','two.txt']);
+    assert.deepEqual(panel.attachments, []);
+  } finally { globalThis.FileReader = original; }
+});
+
+test('busy agent reselected after persistence joins its live row on turn identity', () => {
+  const {panel} = harness();
+  const previous = {turn_id:'first', role:'human', content:'一樣的問題'};
+  const active = {turn_id:'second', role:'human', content:'一樣的問題'};
+  const prior = {turn_id:'first', role:'ai', content:'先前答覆'};
+  const event = {role:'event', content:'工作進行中'};
+  panel.chat = {aiState:'thinking', turnId:'second', latestUserText:active.content, latestAssistantText:'第二份答覆'};
+  panel.liveTurn = {base:[], user:active.content, assistant:'第二份答覆'};
+  panel.history = {ok:true, messages:[previous, prior, active, event]};
+  assert.deepEqual(panel.mergedChatMessages(), [previous, prior, active, event, {role:'assistant',content:'第二份答覆'}]);
+  panel.history.messages.push({turn_id:'second',role:'ai',content:'第二份'});
+  assert.equal(panel.mergedChatMessages().at(-1).content, '第二份答覆');
+  assert.equal(panel.mergedChatMessages().length,5);
+  panel.chat.aiState='idle';
+  assert.equal(panel.mergedChatMessages().at(-1).content, '第二份');
+});
+
+test('another agent keeps its own memory list when an old read settles or fails', async () => {
+  for (const outcome of ['error','stale','rejected']) {
+    const {panel,bridge} = harness();
+    Object.assign(panel, {
+      chat:{confUid:'first'}, attachments:[], draft:'', drafts:new Map(), draftOwner:'first',
+      focusGeneration:0, memoryReadGeneration:0, setHistoryOpen(){}, populateChatControls(){}
+    });
+    let finish, reject;
+    bridge.getMemories = () => new Promise((done,fail) => {finish=done; reject=fail;});
+    const previous = panel.refreshMemories();
+    panel.changeOwner('second');
+    const current = {ok:true, memories:[{id:'second'}]};
+    bridge.getMemories = async () => current;
+    bridge.getTools = bridge.getProfile = async () => ({ok:true});
+    await panel.readOwner();
+    if (outcome === 'error') finish({ok:false,error:'stale_context'});
+    if (outcome === 'stale') finish({ok:true, memories:[{id:'earlier'}]});
+    if (outcome === 'rejected') reject(new Error('closed'));
+    await previous;
+    assert.deepEqual(panel.memories, current, outcome);
+  }
+});
+
+test('a delayed profile read cannot overwrite a newer memory revision on the same actor', async () => {
+  const {panel,bridge} = harness();
+  Object.assign(panel,{focusGeneration:0, memoryReadGeneration:0, populateChatControls(){}});
+  let release;
+  bridge.getMemories = async () => ({ok:true, memories:[{id:'a', revision:1}]});
+  bridge.getProfile = () => new Promise(done => {release=done;});
+  bridge.getTools = async () => ({ok:true});
+  const before = panel.readOwner();
+  const updated = {ok:true, memories:[{id:'a', revision:2}]};
+  bridge.getMemories = async () => updated;
+  await panel.refreshMemories();
+  release({ok:true});
+  await before;
+  assert.deepEqual(panel.memories,updated);
+});

@@ -3,7 +3,7 @@ const { withTimeout } = require("./pet-status");
 
 const PET_ACTIONS = new Set([
   "set-playback", "preview-voice", "stop-preview",
-  "show-pet", "hide-pet", "move-next-display", "reset-pet-position",
+  "show-pet", "hide-pet", "move-next-display", "reset-pet-position", "arrange-pet", "restore-placement",
   "set-game-mode", "toggle-game-mode", "set-force-ignore-mouse",
   "set-outfit", "set-expression", "play-motion", "set-presentation",
   "set-live2d-inspector", "set-live2d-debug-overlay", "toggle-live2d-inspector",
@@ -54,11 +54,15 @@ function startControlServer({
   readLive2DInspectorSnapshot,
   captureLive2DPreview,
   getShellStatus,
+  resolveAgent,
+  agentSummary,
   handleControlAction,
   applyRendererBackendConfig,
   log
 }) {
-  async function readControlState() {
+  const legacy = { readRendererStatus, readLive2DInspectorSnapshot, captureLive2DPreview, getShellStatus,
+    handleControlAction, applyRendererBackendConfig };
+  async function readControlState({ readRendererStatus }) {
     const renderer = await withTimeout(Promise.resolve().then(readRendererStatus), 350, { available: false });
     return { renderer: renderer || { available: false } };
   }
@@ -66,11 +70,23 @@ function startControlServer({
   const server = http.createServer(async (req, res) => {
     try {
       const requestUrl = new URL(req.url || "/", "http://127.0.0.1");
+      const known = req.method === "GET" ? ["/status", "/live2d-inspector", "/live2d-preview.png"]
+        : req.method === "POST" ? ["/command", "/backend-config"] : [];
+      if (!known.includes(requestUrl.pathname)) return writeJson(res, 404, { ok: false, error: "Not found" });
+      const body = req.method === "POST" ? parseRequestJson(await readRequestBody(req)) : {};
+      const id = body.agentId ?? requestUrl.searchParams.get("agent_id") ?? "";
+      const pet = typeof id === "string" && (resolveAgent ? resolveAgent(id) : !id && legacy);
+      if (!pet) return writeJson(res, 404, { ok: false, error: "unknown-presentation-actor" });
+      const { readRendererStatus, readLive2DInspectorSnapshot, captureLive2DPreview, getShellStatus,
+              handleControlAction, applyRendererBackendConfig } = pet;
+      if (body.expectedPresentation && body.expectedPresentation !== getShellStatus().presentationInstance)
+        return writeJson(res, 409, { ok: false, error: "stale-presentation" });
       if (req.method === "GET" && requestUrl.pathname === "/status") {
-        const state = await readControlState();
+        const state = await readControlState(pet);
         writeJson(res, 200, {
           ok: true,
           ...getShellStatus(),
+          ...(agentSummary ? { agents: agentSummary() } : {}),
           ...state
         });
         return;
@@ -123,7 +139,7 @@ function startControlServer({
       }
 
       if (req.method === "POST" && requestUrl.pathname === "/command") {
-        const payload = parseRequestJson(await readRequestBody(req));
+        const payload = body;
         const action = String(payload.action || "").trim();
         if (payload.expectedInstanceId &&
             payload.expectedInstanceId !== getShellStatus().instanceId) {
@@ -135,7 +151,7 @@ function startControlServer({
           return;
         }
         const result = await handleControlAction(action, payload);
-        const state = await readControlState();
+        const state = await readControlState(pet);
         writeJson(res, 200, {
           ok: Boolean(result && result.ok),
           message: result && result.ok ? `command ${action} dispatched` : result?.error || "command failed",
@@ -147,7 +163,7 @@ function startControlServer({
       }
 
       if (req.method === "POST" && requestUrl.pathname === "/backend-config") {
-        const payload = parseRequestJson(await readRequestBody(req));
+        const payload = body;
         const baseUrl = String(payload.baseUrl || "").trim();
         const wsUrl = String(payload.wsUrl || "").trim();
         const reload = payload.reload !== false;

@@ -72,7 +72,7 @@ test("reconciliation never grants status, layout, drag, zoom or envelope mutatio
 
 const mainSource=fs.readFileSync(path.join(root,"pet-electron/src/main.js"),"utf8");
 const mainTree=ts.createSourceFile("main.js",mainSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
-const functions=new Map(mainTree.statements.filter(ts.isFunctionDeclaration).map(n=>[n.name.text,n.getText(mainTree)]));
+const functions=new Map(mainTree.statements.find(n => n.name?.text === "makePet").body.statements.filter(ts.isFunctionDeclaration).map(n=>[n.name.text,n.getText(mainTree)]));
 
 test("only a Windows pet starts as a tool window before any mouse-policy changes", () => {
   function optionsFor(platform, mode) {
@@ -129,7 +129,8 @@ test("production startup/topology readback reaches bootstrap and host-set withou
   assert.equal(ctx.fixedPetShellBoundsWriteCount,1); // Clamped union did not change the real native frame.
   assert.deepEqual(sent.at(-1).petHostBounds,displays[1].bounds);
   assert.deepEqual(sent.at(-1).petShellBounds,displays[1].bounds);
-  ctx.registerIpc();
+  ctx.backendUrl = value => value;
+  ctx.registerIpc(ctx.ipcMain);
   const event={};
   handlers.get("get-bootstrap-config")(event);
   assert.deepEqual(plain(event.returnValue.petShellBounds),displays[1].bounds);

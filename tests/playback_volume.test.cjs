@@ -103,8 +103,11 @@ test('speech pose follows playing events, actor, stop and stale callbacks',()=>{
   assert.equal(cues.at(-1),null);
   c.handleMessage({type:'control',text:'conversation-chain-start',request_id:'b'});
   c.handleMessage({...packet,request_id:'b'});
-  audio[2].fire('playing');
+  assert.equal(audio.length,2,'foreign audio is never queued');
   assert.equal(cues.at(-1),null);
+  c.handleMessage({...packet,actor:'yumi_01',request_id:'b'});
+  audio[2].fire('playing');
+  assert.equal(cues.at(-1),'joy');
   audio[2].fire('error');
   assert.equal(cues.at(-1),null);
 });
@@ -159,4 +162,24 @@ test('bootstrap before first segment, live mute and next segment preserve receip
   assert.deepEqual(sent.slice(0,4).map(x=>[x.segment_id,x.phase]),[[1,'playing'],[1,'ended'],[2,'playing'],[2,'ended']]);
   assert.equal(sent.length,5);assert.equal(sent[4].status,'completed');
   assert.deepEqual(sent[4].ended_segments,[1,2]);
+});
+
+test('preview capability follows the configured renderer and available local asset',async()=>{
+  const calls=[];
+  const current={...initial,revision:0,confUid:'extra',preview:'idle'};
+  let present=false;
+  const owner=createPlayback(initial,()=>{},async cmd=>{
+    calls.push(cmd.confUid);
+    return {...current,preview:'playing'};
+  },voice=>{assert.equal(voice,'extra_voice');return 'fixture';},
+  new Map([['extra','extra_voice'],['text_only','']]),voice=>present&&voice==='extra_voice');
+  assert.equal(owner.status(current).previewAvailable,false);
+  present=true;
+  assert.equal(owner.status(current).previewAvailable,true);
+  for (const confUid of ['not_listed','text_only','kuro_01'])
+    assert.equal(owner.status({...current,confUid}).previewAvailable,false);
+  const command={confUid:'extra',agentId:'extra',revision:0,voice:'extra_voice'};
+  assert.equal((await owner.command('preview-voice',command)).ok,true);
+  assert.equal((await owner.command('preview-voice',{...command,agentId:'text_only'})).ok,false);
+  assert.deepEqual(calls,['extra']);
 });

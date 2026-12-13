@@ -40,7 +40,12 @@ class TransportBudgetTests(unittest.TestCase):
             self.assertFalse(result['complete'])
             self.assertIn('source_limitations',result['limitations'])
             self.assertEqual({i['source'] for i in result['items']},set(HUBS))
-            self.assertLess(len(result['items']),80)
+            self.assertEqual(len(result['items']),80)
+            self.assertGreater(len(json.dumps(result, ensure_ascii=False).encode()),65536)
+            for row in result['sourceOverview']:
+                if row['sourceId'] in HUBS:
+                    self.assertEqual((row['evidenceCount'],row['itemCount'],row['returnedCount']),(40,40,40))
+                    self.assertNotIn('output_budget_exceeded',row['limitations'])
             self.assertEqual(result['counts']['total'],len(result['items']))
             ids={i['workId'] for i in result['items']}
             self.assertTrue(all(set(s['itemIds'])<=ids for s in result['sections']))
@@ -54,6 +59,23 @@ class TransportBudgetTests(unittest.TestCase):
                     self.assertLessEqual(len(raw),65536)
                     self.assertEqual(len(raw),int(response.getheader('Content-Length')))
                     data=json.loads(raw)
+                    if route=='/v1/today':
+                        self.assertLess(len(data['items']),80)
+                        self.assertFalse(data['complete'])
+                        self.assertIn('source_limitations',data['limitations'])
+                        shown = {i['workId'] for i in data['items']}
+                        self.assertEqual([i for i in result['items'] if i['workId'] in shown],data['items'])
+                        self.assertEqual(len(shown),data['counts']['total'])
+                        states={r['integrationId']:r for r in data['sourceStates']}
+                        self.assertEqual({i['source'] for i in data['items']},set(HUBS))
+                        self.assertEqual({k for s in data['sections'] for k in s['itemIds']},shown)
+                        for row in data['sourceOverview']:
+                            name=row['sourceId']
+                            if name in HUBS:
+                                self.assertEqual(row['returnedCount'],sum(i['source']==name for i in data['items']))
+                                self.assertEqual(row['itemCount'],40)
+                                self.assertEqual(states[name]['limitationCount'],len(row['limitations']))
+                                self.assertIn('output_budget_exceeded',row['limitations'])
                     if route=='/v1/observations':
                         for source in data['sources']:
                             if source['sourceId'] in HUBS:

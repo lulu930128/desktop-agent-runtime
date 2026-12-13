@@ -84,3 +84,22 @@ test('tool settings distinguish adoption, native pairing, dispatch and owner ref
   assert.match(deliveryLabel({result_received:true,outcome:'owner_denied'}),/已收到並拒絕/);
   assert.match(deliveryLabel({outcome:'receipt_replayed',result_received:true}),/未重送/);
 });
+
+test('Core OMI cache settings require a scoped read-only consumer and report usage',()=>{
+  const {validAssistantSettings,observationSummary}=loaded.exports;
+  const settings = {proactiveVoice:false,omi:{enabled:true,intervalMinutes:30,dailyQueryBudget:5}};
+  const runtime = {consumer:"kuro-core",executionAvailable:true,access:"read_only",paidLlm:false,providerRefresh:false,
+    omi:{requestedEnabled:true,executionAvailable:true,allowed:true,queriesUsedToday:2,reason:"due"},proactiveVoice:{allowed:false}};
+  const snapshot={ok:true,contract:'kuro.core.assistant-settings.v1',revision:'a'.repeat(64),persisted:true,settings,runtime};
+  assert.equal(validAssistantSettings(snapshot),true);
+  assert.match(observationSummary(snapshot),/已用 2 \/ 5/);
+  for(const changed of [{paidLlm:true},{providerRefresh:true},{access:"write"},{proactiveVoice:{allowed:true}}]){
+    assert.equal(validAssistantSettings({...snapshot,runtime:{...runtime,...changed}}),false);
+  }
+  assert.equal(validAssistantSettings({...snapshot,settings:{...settings,omi:{...settings.omi,enabled:false}}}),false);
+  const row={sourceId:"omi",executionAvailable:true,enabled:true,evidenceCount:1,availability:"partial",
+    observation:{noRefreshVerified:true,reason:"daily_budget_reached",breadth:{advance:710,decline:27,unchanged:0}}};
+  assert.match(sourceCopy(row),/上漲 710 家.*下跌 27 家.*持平 0 家.*上限/);
+  assert.doesNotMatch(sourceCopy(row),/待辦/);
+  assert.match(reasonLabel("omi_not_decision_usable"),/不可作為交易決策/);
+});

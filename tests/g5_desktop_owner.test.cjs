@@ -27,7 +27,7 @@ for (const value of ['qt', 'electron', undefined]) {
     // Execute enclosing production statements, not a copied ownership predicate.
     const statements = [
       ...ipc.body.statements.filter(s => calls(s, 'startScheduleNotifications').length),
-      ...ready.statements.filter(s => ['createTray', 'createWindow', 'registerModelProtocol']
+      ...ready.statements.filter(s => ['createTray', 'createWindows', 'registerModelProtocol']
         .some(name => calls(s, name).length)),
     ];
     assert.equal(calls(tree, 'createTray').length, 0, 'Qt is the only tray owner');
@@ -38,7 +38,7 @@ for (const value of ['qt', 'electron', undefined]) {
       scheduleClient: {}, Notification: {}, revealBriefingWindow() {},
       startScheduleNotifications: () => { effects.push('schedule'); return () => {}; },
       createTray: () => effects.push('tray'),
-      createWindow: () => effects.push('pet'),
+      createWindows: () => effects.push('pet'),
       registerModelProtocol: () => effects.push('model'),
       protocol: {}, net: {}, path, repoRoot: 'synthetic',
     };

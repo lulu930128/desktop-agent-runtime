@@ -5,7 +5,7 @@ import type { RendererState } from "./backend/types";
 import { bindPetCommands } from "./commands/pet-command-router";
 import { bindModelPointerControls } from "./interaction/model-pointer-controls";
 import { PetRenderSurfaceController } from "./live2d/pet-render-surface-controller";
-import { resolveInitialZoomScale, storeModelZoomScale } from "./model-zoom";
+import { resolveInitialZoomScale } from "./model-zoom";
 
 const RENDERER_BUILD_TAG = "fixed-desktop-shell-v1";
 const DEFAULT_OUTFIT_PARAMETER_ID = "Param10";
@@ -136,11 +136,10 @@ renderSurface.scheduleTransform(
   renderer.getTransformRevision()
 );
 renderSurface.flushPending();
-storeModelZoomScale(renderer.getZoomScale());
 const initialOutfit = initialConfig.outfit || {};
 const initialOutfitId = String(initialOutfit.outfitId || "normal");
 const initialOutfitParameterId = String(
-  initialOutfit.parameterId || DEFAULT_OUTFIT_PARAMETER_ID
+  initialOutfit.parameterId ?? DEFAULT_OUTFIT_PARAMETER_ID
 );
 const initialOutfitParameterIndex =
   Number.isInteger(initialOutfit.parameterIndex) && initialOutfit.parameterIndex !== null

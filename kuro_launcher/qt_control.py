@@ -12,7 +12,10 @@ from PySide6.QtCore import QTimer
 from PySide6.QtNetwork import QLocalServer
 
 from .config import pet_enabled, set_pet_enabled
-from .desktop_ipc import ACTIONS, LIMIT, PIPE, SESSION, SETTINGS, frame, record_exit
+from .desktop_ipc import ACTIONS, LIMIT, PIPE, SESSION, SETTINGS, Refused, frame, record_exit
+from .qt_web_release import RELEASE_PIN
+from .mail_environment import mail_enabled
+from .runtime_revision import adoption, hot_settings, inventory
 from .utils import get_listening_pid_windows, port_is_open, http_get_json
 
 
@@ -36,13 +39,19 @@ def bridge_status(cfg, owned):
     listener = get_listening_pid_windows(cfg.bridge_port, cfg.bridge_host)
     ownership = "owned" if owned and listener == owned else "unowned"
     valid = False
+    revision = None
     if listener and (not owned or listener == owned):
         try:
-            paths = http_get_json(cfg.bridge_url.rstrip("/") + "/openapi.json", timeout=1)["paths"]
+            schema = http_get_json(cfg.bridge_url.rstrip("/") + "/openapi.json", timeout=1)
+            paths = schema["paths"]
+            revision = (schema.get("info") or {}).get("x-kuro-revision")
             valid = all("post" in paths[path] for path in ("/translate", "/translate_debug", "/render_spoken"))
         except Exception:
             pass
-    return dict(pid=listener, ownership=ownership if listener else "unknown", contract=valid)
+    report = dict(pid=listener, ownership=ownership if listener else "unknown", contract=valid)
+    if ownership == "owned" and valid and isinstance(revision, str) and re.fullmatch("[0-9a-f]{16}", revision):
+        report["revision"] = revision
+    return report
 
 
 def observe(c):
@@ -62,6 +71,14 @@ def observe(c):
     # make an unrelated UI start coalesce with a read. Discard a racing sample.
     checks = {}
     checks["llm"] = bool(pids["llm"] and get_listening_pid_windows(cfg.llm_port, cfg.llm_host) == pids["llm"])
+    llm, core, shell = {}, {}, {}
+    if checks["llm"]:
+        try:
+            report = http_get_json(c.llm_launcher_endpoint("/launcher/status"), timeout=1)
+            if report.get("ok") and report.get("backend_pid") == pids["llm"]:
+                llm = report
+        except Exception:
+            pass  # A timeout is unknown. Never infer the child revision from this process.
     result["bridge"] = bridge_status(cfg, pids["bridge"])
     checks["bridge"] = result["bridge"]["contract"]
     if cfg.core_enabled:
@@ -69,6 +86,7 @@ def observe(c):
             ready=c.core_runtime.ready()
             checks["core"] = True
             if isinstance(ready,dict) and ready.get("instanceId"):
+                core = ready
                 result["coreIdentity"]={"instanceId":ready["instanceId"],"schema":ready["capabilities"]["schedule"]["schema"]}
         except Exception:
             checks["core"] = False
@@ -91,12 +109,28 @@ def observe(c):
     if pids["pet"] or port_is_open(cfg.pet_control_host, cfg.pet_control_port, .2):
         try:
             status = c._read_pet_shell_status()
+            if pids["pet"]:
+                shell = status
             renderer = status.get("renderer") or {}
             pet = ("ready" if pids["pet"] and renderer.get("available") is True
                    and renderer.get("wsConnected") is True else "degraded")
         except Exception:
             pet = "unknown"
     checks["pet"] = pet == ("ready" if result["desired"]["pet"] else "stopped")
+    disabled = set()
+    if not cfg.core_enabled:
+        disabled.add("core")
+    if not mail_enabled(cfg):
+        disabled.add("mail")
+    if not result["desired"]["pet"] and not shell:
+        disabled.update(("pet", "presentation"))
+    disk = inventory(cfg.root)
+    version = adoption(life.boot_inputs, disk, llm=llm, core=core, pet=shell, bridge=result["bridge"],
+                       mail=c.mail_poller_runtime.boot_revision(pids["mail"]) if pids["mail"] else None,
+                       disabled=disabled)
+    version["nextRead"] = hot_settings(cfg.root)
+    result["adoption"] = version
+    result["restartRequired"] = version["state"] == "pending" or None in disk.values()
     if not life.lock.acquire(blocking=False):
         return dict(result, reason="lifecycle_busy")
     try:
@@ -129,6 +163,38 @@ def classify(snapshot, profile_connected, starting, closing):
     if missing:
         return "degraded", "unverified_" + "_".join(missing)
     return "ready", "verified"
+
+
+def desktop_status(port):
+    """Owner-local diagnostics. No messages, filenames, prompts or tool arguments."""
+    status = port.agents.status()
+    keys = ("id", "ready", "active", "state", "paused", "unread", "working",
+            "visible", "presentation", "petState", "headless", "model", "project", "local")
+    actors = [{key: item.get(key) for key in keys} for item in status["agents"]]
+    today = getattr(port, "today_status", None)
+    return dict(bundle=RELEASE_PIN.fingerprint, agents=actors, count=len(actors),
+                today=today if isinstance(today, dict) else None,
+                ready=sum(bool(item["ready"]) for item in actors), workUnread=status["workUnread"],
+                workRequests=len(port.agents.pending), mutationPending=bool(port.broker.mutation_pending),
+                uncertain=bool(port.broker.uncertain))
+
+
+def status_frame(payload):
+    try:
+        return frame(payload)
+    except Refused:
+        # The existing local IPC has a byte limit. Preserve the owner and
+        # aggregate response even if an expanded roster exceeds one frame.
+        slim = dict(payload)
+        for section, key in (("desktop", "today"), ("desktop", "agents"), ("adoption", "sessions")):
+            if slim.get(section, {}).get(key):
+                slim[section] = dict(slim[section], detailsOmitted=True)
+                del slim[section][key]
+                try:
+                    return frame(slim)
+                except Refused:
+                    continue
+        raise
 
 
 class DesktopControl:
@@ -189,7 +255,7 @@ class DesktopControl:
                            hwnd=int(self.w.winId()), visible=self.w.isVisible() and not self.w.isMinimized(),
                            last=self.last)
             try:
-                sock.write(frame(payload))
+                sock.write(status_frame(payload))
                 sock.flush()
                 QTimer.singleShot(5000, sock, sock.abort)
             except RuntimeError:
@@ -245,12 +311,15 @@ class DesktopControl:
         if "phase" not in value:
             reply(dict(error="observation_failed"))
             return
-        chat = self.w.chat_client
+        port = getattr(getattr(self.w, "work_web_candidate", None), "owner_port", None)
+        chat = getattr(getattr(port, "adapter", None), "chat", self.w.chat_client)
         character = self.c.selected_character()
         project = self.c.selected_project()
         value["chat"] = dict(connected=bool(chat.connected), handshake=bool(chat.history_ready),
                              characterMatch=bool(character and chat.conf_uid == character.conf_uid),
                              projectMatch=bool(project and chat.active_project_id == project.project_id))
+        if getattr(port, "agents", None):
+            value["desktop"] = dict(desktop_status(port), taskbar=bool(getattr(self.w, "taskbar_panel", False)))
         connected = all(value["chat"].values())
         state, reason = classify(value, connected, "start-profile" in self.w._lifecycle_tasks,
                                  self.c.lifecycle.closing)

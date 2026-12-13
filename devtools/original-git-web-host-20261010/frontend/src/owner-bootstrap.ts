@@ -2,6 +2,9 @@ import { makeOwnerBridge, OwnerTransport, type Port } from "./owner-bridge";
 import { installPresentationGuards } from "./owner-presentation";
 import { installPresentationPreferences } from "./owner-preferences";
 import "./owner-presentation.css";
+import { installAgentDesk } from "./agent-desk";
+import "./agent-desk.css";
+import "./history-reader.css";
 
 // No import of preview-bridge / synthetic / qt.ts. No renderer until handshake.
 async function boot(): Promise<void> {
@@ -29,6 +32,7 @@ async function boot(): Promise<void> {
   installPresentationGuards(transport);
   installPresentationPreferences(window);
   await import("./work-panel/main");
+  installAgentDesk(transport);
 }
 
 void boot().catch(() => {

@@ -53,6 +53,40 @@ class PlaybackTests(unittest.TestCase):
         post.return_value = response(preview="failed")
         self.assertFalse(self.controller.pet_playback(change, actor="yumi_01")["ok"])
 
+    @patch("kuro_launcher.qt_controller.http_post_json")
+    @patch("kuro_launcher.qt_controller.http_get_json")
+    def test_headless_gain_is_global_but_preview_cannot_control_someone_else(self, get, post):
+        c = self.controller
+        c.desktop_agents = {"mira":SimpleNamespace(headless=True,silent=True)}
+        c.focused_actor = lambda: "mira"
+        get.return_value = post.return_value = response(preview="playing",previewAvailable=True)
+        read = c.pet_playback(actor="mira")
+        self.assertTrue(read["ok"])
+        self.assertFalse(read["previewAvailable"])
+        self.assertEqual(read["confUid"], "mira")
+        self.assertNotEqual(read["preview"], "playing")
+        for action in ("stop-preview", "preview-voice"):
+            change = dict(action=action, instanceId="pet", revision=1)
+            self.assertFalse(c.pet_playback(change, actor="mira")["ok"])
+        post.assert_not_called()
+        self.assertTrue(c.pet_playback(self.change, actor="mira")["ok"])
+        self.assertNotIn("agentId", post.call_args.args[1])
+
+    @patch("kuro_launcher.qt_controller.http_post_json")
+    @patch("kuro_launcher.qt_controller.http_get_json")
+    def test_preview_tracks_current_renderer_and_refuses_a_stale_actor(self, get, post):
+        c = self.controller
+        c.desktop_agents = {"extra":SimpleNamespace(headless=False,silent=False)}
+        c.focused_actor = lambda: "extra"
+        get.return_value = response(confUid="extra",previewAvailable=True)
+        self.assertTrue(c.pet_playback(actor="extra")["previewAvailable"])
+        get.return_value = response(confUid="extra",previewAvailable=False)
+        self.assertFalse(c.pet_playback(actor="extra")["previewAvailable"])
+        get.return_value = response(previewAvailable=True)
+        self.assertFalse(c.pet_playback(actor="extra")["ok"])
+        self.assertFalse(c.pet_playback(dict(action="stop-preview",instanceId="pet",revision=1), actor="old")["ok"])
+        post.assert_not_called()
+
     def test_timeout_readback_stop_chat_and_independent_mutation_fence(self):
         tasks, replies = [], []
         now = [0]

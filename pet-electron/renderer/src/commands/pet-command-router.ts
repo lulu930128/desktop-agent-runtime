@@ -1,7 +1,6 @@
 import { BackendClient } from "../backend/backend-client";
 import type { RendererState } from "../backend/types";
 import { PetLive2DRenderer } from "../live2d/pet-live2d-renderer";
-import { storeModelZoomScale } from "../model-zoom";
 import { applyPetGeometryCommand } from "./pet-command-geometry";
 
 type BindPetCommandsOptions = {
@@ -34,7 +33,6 @@ export function bindPetCommands({
     const geometryResult = applyPetGeometryCommand(renderer, payload);
     if (geometryResult.handled) {
       if (geometryResult.transformAccepted) {
-        storeModelZoomScale(renderer.getZoomScale());
         onTransformAccepted?.();
       }
       if (geometryResult.hostAccepted && payload.petHostBounds) {

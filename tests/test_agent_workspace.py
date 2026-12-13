@@ -278,6 +278,51 @@ class WorkTests(WorkFixture):
         rows[1]["abstract"] += " updated"
         self.assertEqual(len(author.synthesis_evidence(rows, refs)), 3)
 
+    def test_joint_review_names_participants_without_taking_their_private_notes(self):
+        job = self.command(change("create", mode="research", actors=["a","b","third"], topic="行星光譜"))["job"]
+        one = dict(label="S1.1", ref="doi:10.1000/a", title="Observed", url="https://doi.org/10.1000/a",
+                   date="2024", level="abstract", abstract="READ-ONLY-ABSTRACT")
+        papers = [one, dict(one, label="S2.1"), dict(one, label="S3.1", ref="doi:10.1000/c", title="Similar")]
+        for seq, paper in enumerate(papers):
+            self.finish(job, seq, query="spectrum", angle="PRIVATE-ANGLE")
+            self.finish(job, 3+seq, items=[paper])
+            self.finish(job, 6+seq, text="long draft "+str(seq)+" ["+paper["label"]+"]",
+                        citations=[paper["label"]], takeaway="takeaway "+str(seq),
+                        growth={"interest":"PRIVATE-NOTE"}, speech="PRIVATE-VOICE")
+        self.finish(job, 9, text="joint [S1.1]", citations=["S1.1"], takeaway="consensus")
+        question = "回顧上次你們共同研究行星光譜時，哪一篇只有一位引用？"
+        self.assertIsNone(recall.authored_note(self.path, "b", question))
+        self.db.complete(self.db.job(job), papers)
+        self.reopen()
+        own = recall.authored_note(self.path, "b", "回顧上次你個人的行星光譜研究")
+        self.assertNotIn("jointPublication", own)
+        self.assertIsNone(recall.authored_note(self.path, "d", question))
+        work = recall.authored_note(self.path, "b", question)
+        self.assertEqual(work["actor"], "b")
+        self.assertEqual(work["phase"], "write")
+        self.assertEqual(work["text"], "long draft 1 [S2.1]")
+        joint = work["jointPublication"]
+        self.assertEqual(joint["sources"], self.db.detail(job)["sourceCredits"])
+        self.assertEqual((joint["distinctSources"], joint["sharedSources"]), (2, 1))
+        for request in ("你們上次研究的兩份個人稿合計幾篇不同來源？", "只看你們上次的研究，各自引用哪些論文？"):
+            self.assertEqual(recall.authored_note(self.path, "a", request)["jointPublication"], joint)
+        self.assertEqual([row["ref"] for row in joint["sources"]], ["doi:10.1000/a","doi:10.1000/c"])
+        self.assertEqual(joint["sources"][0]["citedBy"], [{"actor":"a","labels":["S1.1"]},
+                                                         {"actor":"b","labels":["S2.1"]}])
+        self.assertEqual(joint["sources"][1]["citedBy"], [{"actor":"third","labels":["S3.1"]}])
+        self.assertEqual([r["actor"] for r in joint["contributions"]], ["a","b","third","a"])
+        self.assertEqual(joint["contributions"][-1],
+                         dict(actor="a",phase="synthesis",takeaway="consensus"))
+        for field in ("PRIVATE-","READ-ONLY-", "long draft 2", "long draft 0"):
+            self.assertNotIn(field, str(work))
+        self.assertEqual(recall.authored_note(self.path, "b", "回顧你們上次的研究彙整")["jointPublication"], joint)
+        self.assertIsNone(recall.authored_note(self.path, "b", "回顧你寫的行星光譜研究彙整"))
+        self.assertNotIn("jointPublication", recall.authored_note(self.path, "third", "你們的研究只看你的個人稿"))
+        with self.db.write():
+            self.db.db.execute("UPDATE jobs SET actors=? WHERE id=?", ('["a","third"]',job))
+        self.assertIsNone(recall.authored_note(self.path, "b", question))
+        self.assertIsNone(recall.authored_note(self.path, "b", "上次的工作成果"))
+
     def test_recall_matches_published_own_work_across_reopen_and_quiet_cycles(self):
         paper = dict(label="S1.1", ref="doi:10.1000/a", title="Example", url="https://doi.org/10.1000/a", level="abstract")
         first = self.command(change("create", mode="research", actors=["a"], topic="行星光譜", repeatDays=1))["job"]

@@ -1,10 +1,9 @@
-﻿const path = require("path");
+const path = require("path");
 const fs = require("fs");
 const {
   app,
   BrowserWindow,
   desktopCapturer,
-  ipcMain,
   screen,
   session
 } = require("electron");
@@ -13,27 +12,7 @@ const { normalizePresentation, registerModelProtocol } = require('./main-process
 const { repairPlacement } = require('./main-process/pet-visibility');
 const { withTimeout, petCapability } = require('./main-process/pet-status');
 protocol.registerSchemesAsPrivileged([{ scheme: 'kuro-model', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
-let localPresentation = null;
-let modelRequestedAt = Date.now();
-let runtimeCapabilities = { pet: { state: 'loading', responsive: false } };
-let latestPetCapabilityInspector = null;
-let latestPetCapabilityObservedAt = 0;
-let capabilityRefreshPending = false;
-let petPlacementRecoveryReason = 'startup';
-
-async function refreshRuntimeCapabilities() {
-  if (capabilityRefreshPending) return;
-  capabilityRefreshPending = true;
-  try {
-    const inspector = await withTimeout(readLive2DInspectorSnapshot(), 600, null);
-    latestPetCapabilityInspector = inspector;
-    latestPetCapabilityObservedAt = Date.now();
-    runtimeCapabilities = { pet: petCapability(inspector, localPresentation,
-      Date.now() - modelRequestedAt, getAllDisplays(), readNativeContentBounds(mainWindow), isPetNativeWindowVisible()) };
-  } finally { capabilityRefreshPending = false; }
-}
-
-const { cloneDefaultState, loadState, mergeState, saveState } = require("./state");
+const { cloneDefaultState, saveState } = require("./state");
 const { startControlServer: createControlServer } = require("./main-process/control-server");
 const { createPetContextMenu } = require("./main-process/menus");
 const { createPetLogger } = require("./main-process/pet-logger");
@@ -98,6 +77,7 @@ if (TEMP_MAX_RENDER_PERFORMANCE) {
 
 const projectRoot = path.resolve(__dirname, "..");
 const repoRoot = path.resolve(projectRoot, "..");
+const bootInputs = require("./main-process/boot-inputs").bootInputs(repoRoot);
 const rendererEntry = path.join(projectRoot, "renderer-dist", "index.html");
 const iconPath = path.join(projectRoot, "src", "assets", "favicon.ico");
 const MIN_PET_ZOOM_SCALE = 0.2;
@@ -105,10 +85,41 @@ const MAX_PET_ZOOM_SCALE = 8;
 const MIN_PET_WINDOW_WIDTH = 280;
 const MIN_PET_WINDOW_HEIGHT = 420;
 
+const petLog = createPetLogger(app);
+
+app.setName(APP_NAME);
+if (process.platform === "win32") {
+  app.setAppUserModelId(APP_USER_MODEL_ID);
+}
+
+const { actorUrl, readBindings, startFleet } = require("./main-process/pet-fleet");
+let fleet = null;
+let controlServer = null;
+
+function makePet(binding, statePath, appState, playback) {
+const presentationInstance = require("node:crypto").randomUUID();
+const backendUrl = value => actorUrl(value || "ws://127.0.0.1:23456/client-ws", binding.id);
+let localPresentation = binding.presentation;
+let modelRequestedAt = Date.now();
+let runtimeCapabilities = { pet: { state: 'loading', responsive: false } };
+let latestPetCapabilityInspector = null;
+let latestPetCapabilityObservedAt = 0;
+let capabilityRefreshPending = false;
+let petPlacementRecoveryReason = 'startup';
+
+async function refreshRuntimeCapabilities() {
+  if (capabilityRefreshPending) return;
+  capabilityRefreshPending = true;
+  try {
+    const inspector = await withTimeout(readLive2DInspectorSnapshot(), 600, null);
+    latestPetCapabilityInspector = inspector;
+    latestPetCapabilityObservedAt = Date.now();
+    runtimeCapabilities = { pet: petCapability(inspector, localPresentation,
+      Date.now() - modelRequestedAt, getAllDisplays(), readNativeContentBounds(mainWindow), isPetNativeWindowVisible()) };
+  } finally { capabilityRefreshPending = false; }
+}
+
 let mainWindow = null;
-let appState = cloneDefaultState();
-let statePath = "";
-let playback;
 let hoveredComponents = new Map();
 let componentHoverLeaseAt = new Map();
 let activeWindowDrag = null;
@@ -116,7 +127,6 @@ let lastPetMousePolicy = null;
 let lastPetWindowPolicy = null;
 let petWindowLayerRefreshGeneration = 0;
 let petWindowLayerRepairScheduled = false;
-let controlServer = null;
 let petCursorBroadcastTimer = null;
 let petInteractionLeaseTimer = null;
 let lastPetCursorPoint = null;
@@ -132,6 +142,7 @@ let fixedPetShellBoundsRejectedCount = 0;
 let lastFixedPetShellBoundsWriteReason = null;
 let lastFixedPetShellBoundsRejectedReason = null;
 let latestPetModelScreenBounds = null;
+let latestPlacementBounds = null;
 let latestPetEnvelopeRevision = 0;
 let petTransformState = null;
 let petInteractionZoomTimer = null;
@@ -149,7 +160,7 @@ let live2dPreviewCaptureInFlight = null;
 let latestFrontendState = {
   wsConnected: false,
   aiState: "idle",
-  wsUrl: process.env.KURO_BACKEND_WS_URL || "",
+  wsUrl: backendUrl(process.env.KURO_BACKEND_WS_URL),
   baseUrl: process.env.KURO_BACKEND_BASE_URL || "",
   confName: "",
   confUid: "",
@@ -166,13 +177,6 @@ let latestFrontendState = {
   live2dInspectorOverlayEnabled: false
 };
 let appIsQuitting = false;
-
-const petLog = createPetLogger(app);
-
-app.setName(APP_NAME);
-if (process.platform === "win32") {
-  app.setAppUserModelId(APP_USER_MODEL_ID);
-}
 
 function normalizePetZoomScale(value) {
   const zoomScale = Number(value);
@@ -216,6 +220,36 @@ function getWindowBoundsForMode(mode) {
   return appState.boundsByMode.pet;
 }
 
+
+function arrangePet(restore = false, prior = null) {
+  if (isPetInteractionActive()) return { ok: false, error: "pet-interaction-active" };
+  const current = ensurePetTransformState();
+  let next;
+  if (restore) {
+    next = appState.previousPlacement;
+    if (!next) return { ok: false, error: "no-previous-placement" };
+    delete appState.previousPlacement;
+  } else {
+    const peers = (prior || fleet.summary()).filter(row => row.agentId !== binding.id && row.visible && row.placement);
+    const reference = peers[0]?.placement;
+    const display = reference
+      ? screen.getDisplayMatching({ x: Math.round(reference.left), y: Math.round(reference.top),
+          width: Math.round(reference.width), height: Math.round(reference.height) })
+      : screen.getPrimaryDisplay();
+    const { placement, samePlacement } = require("./main-process/companion-placement");
+    next = placement(latestPlacementBounds, current, display.workArea, peers.map(row => row.placement),
+      { minZoomScale: MIN_PET_ZOOM_SCALE, maxZoomScale: MAX_PET_ZOOM_SCALE });
+    if (!next) return { ok: false, error: "no-placement-available" };
+    // Repeating the command in the same geometry must retain the undo target.
+    if (samePlacement(current, next, latestPlacementBounds)) {
+      return { ok: true, revision: current.revision, unchanged: true };
+    }
+    appState.previousPlacement = { anchor: { ...current.anchor }, zoomScale: current.zoomScale };
+  }
+  binding.firstPlacement = false;
+  commitPetTransformValues(next, { broadcast: true });
+  return { ok: true, revision: ensurePetTransformState().revision };
+}
 
 function resetPetBoundsToDefault() {
   const defaults = cloneDefaultState().boundsByMode.pet;
@@ -458,7 +492,7 @@ function acceptPetTransformState(nextState, options = {}) {
   appState.petAnchor = { ...petTransformState.anchor };
   appState.petZoomScale = petTransformState.zoomScale;
   clearPetHostShrinkTimer();
-  latestPetModelScreenBounds = null;
+  latestPetModelScreenBounds = latestPlacementBounds = null;
   latestPetEnvelopeRevision = 0;
 
   if (options.deferSave === true) {
@@ -627,7 +661,7 @@ function applyPetHostBounds(bounds, reason = "model-envelope") {
 
 function resetPetHostEnvelope(anchor = null) {
   clearPetHostShrinkTimer();
-  latestPetModelScreenBounds = null;
+  latestPetModelScreenBounds = latestPlacementBounds = null;
   latestPetEnvelopeRevision = 0;
   pendingInteractionHostBounds = null;
   if (PET_FIXED_DESKTOP_SHELL) {
@@ -656,6 +690,23 @@ function handlePetModelEnvelope(payload) {
   }
 
   latestPetModelScreenBounds = modelScreenBounds;
+  // Animation bounds drive clipping. Use the projected neutral pose for layout.
+  latestPlacementBounds = normalizeScreenBounds(payload?.placementScreenBounds) || modelScreenBounds;
+  if (binding.firstPlacement && fleet) {
+    // Never auto-adjust a restored or user-positioned character. Wait for an
+    // earlier sibling's first bounds so fresh windows don't start stacked.
+    if (transform.revision !== 1 || isPetInteractionActive()) binding.firstPlacement = false;
+    else {
+      const rows = fleet.summary();
+      const prior = rows.slice(0, rows.findIndex(row => row.agentId === binding.id));
+      if (prior.every(row => row.placement && !row.placing || row.capability?.state === "unavailable") ||
+          Date.now()-modelRequestedAt > 5000) {
+        binding.firstPlacement = false;
+        const arranged = arrangePet(false, prior);
+        if (arranged.ok && !arranged.unchanged) return true;
+      }
+    }
+  }
   // Envelope heartbeats are observations, not permission to move the pet.
   // Recover once after startup/topology changes, before any user positioning.
   if (!PET_FIXED_DESKTOP_SHELL && petPlacementRecoveryReason && !isPetInteractionActive()) {
@@ -930,7 +981,17 @@ function togglePetGameMode() {
   return setPetGameMode(!appState.petGameMode);
 }
 
+function hidePetWindow() {
+  appState.hidden = true;
+  mainWindow?.hide();
+  saveCurrentState();
+}
+
 function showPetWindow({ focus = true } = {}) {
+  if (appState.hidden) {
+    appState.hidden = false;
+    saveCurrentState();
+  }
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
   }
@@ -1101,7 +1162,7 @@ async function readRendererStatus() {
     "currentOutfitParameterId", "currentOutfitParameterIndex", "currentOutfitValue",
     "currentExpressionId", "currentExpressionLabel", "micEnabled", "micPaused",
     "cameraEnabled", "screenEnabled", "live2dInspectorOverlayEnabled"];
-  return { available: true, petGameMode: appState.petGameMode, playback: await playback.reconcile(state.playback),
+  return { available: true, petGameMode: appState.petGameMode, playback: await playback.reconcile(state.playback, binding.id),
     ...Object.fromEntries(keys.filter(key => key in state).map(key => [key, state[key]])) };
 }
 
@@ -1162,6 +1223,7 @@ async function captureLive2DPreviewImpl(options = {}) {
 }
 
 async function applyRendererBackendConfig(baseUrl, wsUrl, reload = true) {
+  wsUrl = backendUrl(wsUrl);
   const result = await executeRenderer(`window.__kuroPetApplyBackendConfig?.(${JSON.stringify(baseUrl)}, ${JSON.stringify(wsUrl)}, ${JSON.stringify(reload)})`);
   if (!result) return { ok: false, error: "renderer-unavailable" };
   updateFrontendState({ baseUrl, wsUrl });
@@ -1206,7 +1268,7 @@ async function handleControlAction(action, payload = {}) {
       if (payload.expectedInstanceId !== APP_INSTANCE_ID) return { ok: false, error: "PET_IDENTITY_MISMATCH" };
       if (action === "preview-voice" && localPresentation?.confUid !== payload.confUid)
         return { ok: false, error: "preview-unavailable" };
-      return playback.command(action, payload);
+      return playback.command(action, { ...payload, agentId: binding.id });
     case "mic-toggle":
       return { ...(await setFrontendInputEnabled("microphone", Boolean(payload.enabled))), action };
     case "mic-start":
@@ -1224,6 +1286,10 @@ async function handleControlAction(action, payload = {}) {
       return { ok: true, route: "ipc", action };
     case "set-outfit": {
       const outfitId = String(payload.outfitId || "normal");
+      if (binding.controls) {
+        if (!Object.hasOwn(binding.controls.outfits, outfitId)) return { ok: false, error: "outfit-unsupported" };
+        payload = binding.controls.outfits[outfitId];
+      }
       const rawParameterId = String(payload.parameterId || "Param10");
       const parameterId = rawParameterId === "\u5e3dT" ? "Param10" : rawParameterId;
       const parameterIndex = parameterId === "Param10"
@@ -1249,6 +1315,11 @@ async function handleControlAction(action, payload = {}) {
     }
     case "set-expression": {
       const expressionId = String(payload.expressionId || "neutral");
+      if (binding.controls) {
+        if (!Object.hasOwn(binding.controls.expressions, expressionId)) return { ok: false, error: "expression-unsupported" };
+        const preset = binding.controls.expressions[expressionId];
+        payload = { expressionLabel: preset.label, parameters: preset.parameters };
+      }
       const expressionLabel = String(payload.expressionLabel || expressionId);
       const parameters = {};
       if (payload.parameters && typeof payload.parameters === "object") {
@@ -1331,6 +1402,8 @@ async function handleControlAction(action, payload = {}) {
     case "set-presentation": {
       const next = normalizePresentation(path.join(repoRoot, "Open-LLM-VTuber"), payload.presentation);
       if (!next) return { ok: false, error: "invalid-presentation" };
+      if (binding.id && (next.confUid !== binding.id || next.modelUrl !== binding.presentation.modelUrl))
+        return { ok: false, error: "presentation-binding-mismatch" };
       if (JSON.stringify(next) !== JSON.stringify(localPresentation)) {
         localPresentation = next;
         modelRequestedAt = Date.now();
@@ -1341,7 +1414,7 @@ async function handleControlAction(action, payload = {}) {
     case "capture-input":
       return await executeRenderer("window.__kuroPetCaptureInput?.()") || { ok: false, error: "renderer-unavailable" };
     case "hide-pet":
-      mainWindow?.hide();
+      hidePetWindow();
       return { ok: true, action };
     case "show-pet":
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1351,6 +1424,9 @@ async function handleControlAction(action, payload = {}) {
     case "move-next-display":
       moveWindowToNextDisplay();
       return { ok: true, action };
+    case "arrange-pet":
+    case "restore-placement":
+      return arrangePet(action === "restore-placement");
     case "reset-pet-position":
       return { ok: true, action, petAnchor: resetPetBoundsToDefault() };
     case "set-game-mode":
@@ -1506,8 +1582,10 @@ function getMenuActions() {
     },
     moveNextDisplay: moveWindowToNextDisplay,
     resetPosition: resetPetBoundsToDefault,
+    arrange: () => arrangePet(),
+    undoPlacement: appState.previousPlacement ? () => arrangePet(true) : null,
     reloadFrontend: reloadMainWindow,
-    hidePet: () => mainWindow?.hide()
+    hidePet: hidePetWindow
   };
 }
 
@@ -1520,24 +1598,20 @@ function showPetContextMenu() {
   createPetContextMenu(getMenuState(), getMenuActions()).popup({ window: mainWindow });
 }
 
-function startControlServer() {
-  if (controlServer) {
-    return;
-  }
-
-  controlServer = createControlServer({
-    host: CONTROL_HOST,
-    port: CONTROL_PORT,
-    readRendererStatus,
-    readLive2DInspectorSnapshot,
-    captureLive2DPreview,
-    getShellStatus: () => ({
+function getShellStatus() {
+  return {
+      agentId: binding.id || localPresentation?.confUid || "",
+      presentationInstance,
+      canRestorePlacement: Boolean(appState.previousPlacement),
+      petPlacementBounds: latestPlacementBounds,
+      placing: Boolean(binding.firstPlacement),
       capabilities: { pet: observePetCapability() },
       service: CONTROL_SERVICE,
       protocolVersion: CONTROL_PROTOCOL_VERSION,
       pid: process.pid,
       instanceId: APP_INSTANCE_ID,
       sourceRoot: repoRoot,
+      bootInputs,
       startedAt: APP_STARTED_AT,
       mode: appState.mode,
       forceIgnoreMouse: appState.forceIgnoreMouse,
@@ -1610,13 +1684,8 @@ function startControlServer() {
       nativeWindowBounds:
         mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null,
       nativeContentBounds: readNativeContentBounds(mainWindow),
-    }),
-    handleControlAction,
-    applyRendererBackendConfig,
-    log: petLog
-  });
+  };
 }
-
 
 function createWindow() {
   const bounds = resolveTargetBoundsForMode(appState.mode);
@@ -1665,6 +1734,7 @@ function createWindow() {
     backendWsUrl: process.env.KURO_BACKEND_WS_URL || null
   });
 
+  registerIpc(mainWindow.webContents.ipc);
   mainWindow.setMenuBarVisibility(false);
   applyPetWindow();
   reconcilePetNativeShell("startup");
@@ -1718,7 +1788,7 @@ function createWindow() {
       return;
     }
     event.preventDefault();
-    mainWindow.hide();
+    hidePetWindow();
     petLog("pet-window-hidden", { reason: "close-request" });
   });
 
@@ -1758,7 +1828,7 @@ function createWindow() {
     applyPetWindow();
     setTimeout(() => {
       if (mainWindow && !mainWindow.isDestroyed()) {
-        showPetWindow({ focus: false });
+        if (!appState.hidden) showPetWindow({ focus: false });
       }
     }, 180);
   });
@@ -1774,14 +1844,14 @@ function createWindow() {
       ).catch((error) => petLog("Failed to load renderer missing page", error));
       setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed()) {
-          showPetWindow({ focus: false });
+          if (!appState.hidden) showPetWindow({ focus: false });
         }
       }, 180);
     }
   });
 
   mainWindow.webContents.on("console-message", (_event, level, message, line, sourceId) => {
-    petLog("renderer-console", { level, message, line, sourceId });
+    if (level >= 2) petLog("renderer-console", { level, line, actor: binding.id });
   });
 
   mainWindow.webContents.on(
@@ -1820,14 +1890,14 @@ function createWindow() {
   });
 }
 
-function registerIpc() {
+function registerIpc(ipcMain) {
   ipcMain.on("get-bootstrap-config", (event) => {
     const transform = ensurePetTransformState();
     event.returnValue = {
       baseUrl: process.env.KURO_BACKEND_BASE_URL || "http://127.0.0.1:23456",
       presentation: localPresentation,
       playback: playback.bootstrap(),
-      wsUrl: process.env.KURO_BACKEND_WS_URL || "ws://127.0.0.1:23456/client-ws",
+      wsUrl: backendUrl(process.env.KURO_BACKEND_WS_URL),
       zoomScale: transform.zoomScale,
       petTransformRevision: transform.revision,
       petHostMode: PET_HOST_MODE,
@@ -1998,32 +2068,6 @@ function registerIpc() {
   });
 }
 
-const singleInstanceLock = app.requestSingleInstanceLock();
-if (!singleInstanceLock) {
-  app.quit();
-} else {
-  app.on("second-instance", () => {
-    if (!mainWindow) {
-      return;
-    }
-    if (mainWindow.isMinimized()) {
-      mainWindow.restore();
-    }
-    showPetWindow();
-
-  });
-
-  app.whenReady().then(() => {
-    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-      callback(permission === "media" || permission === "display-capture");
-    });
-    statePath = path.join(app.getPath("userData"), "pet-shell-state.json");
-    appState = mergeState(loadState(statePath));
-    playback = require("./main-process/playback").createPlayback(appState.playback, next => {
-      saveState(statePath, { ...appState, playback: next });
-      appState.playback = next;
-    }, command => executeRenderer(`window.__kuroPetPlayback?.(${JSON.stringify(command)})`),
-    voice => fs.readFileSync(path.join(repoRoot, "local_state", "voice-preview", voice + ".wav")).toString("base64"));
     latestFrontendState.currentOutfitId = appState.outfit.outfitId;
     latestFrontendState.currentOutfitParameterId = appState.outfit.parameterId;
     latestFrontendState.currentOutfitParameterIndex = appState.outfit.parameterIndex;
@@ -2046,54 +2090,64 @@ if (!singleInstanceLock) {
       }
     );
     saveCurrentState();
-    petLog("app-ready", { statePath, appState });
-
-    registerIpc();
-    registerModelProtocol(protocol, net, path.join(repoRoot, 'Open-LLM-VTuber'));
-    try {
-      localPresentation = normalizePresentation(path.join(repoRoot, 'Open-LLM-VTuber'), JSON.parse(process.env.KURO_PRESENTATION || 'null'));
-    } catch (error) { petLog('local-model-bootstrap-failed', error); }
-    startControlServer();
     createWindow();
     void refreshRuntimeCapabilities();
-    setInterval(() => { void refreshRuntimeCapabilities(); }, 5000).unref();
+    const capabilityTimer = setInterval(() => { void refreshRuntimeCapabilities(); }, 5000);
+    capabilityTimer.unref();
     startPetCursorTracking();
     startPetInteractionLeaseWatchdog();
 
-    screen.on("display-added", () => refreshLayoutForDisplayTopology("display-added"));
-    screen.on("display-removed", () => refreshLayoutForDisplayTopology("display-removed"));
-    screen.on("display-metrics-changed", () =>
-      refreshLayoutForDisplayTopology("display-metrics-changed")
-    );
-  });
-
-  app.on("activate", () => {
-    if (!mainWindow) {
-      createWindow();
-    }
-  });
-
-  app.on("window-all-closed", () => {
-    petLog("all-windows-closed", { petOnly: true });
-  });
-
-  app.on("before-quit", () => {
-    appIsQuitting = true;
-    flushPetAnchorSave();
-    clearPetHostShrinkTimer();
-    clearPetInteractionTimer();
-    if (controlServer) {
-      try {
-        controlServer.close();
-      } catch (error) {
-        petLog("control-server-close-error", error);
+    return {
+      readRendererStatus, readLive2DInspectorSnapshot, captureLive2DPreview, getShellStatus,
+      handleControlAction, applyRendererBackendConfig, refreshLayoutForDisplayTopology,
+      show: showPetWindow,
+      play: command => executeRenderer('window.__kuroPetPlayback?.(' + JSON.stringify(command) + ')'),
+      setSavedVolume: next => { appState.playback = next; },
+      shutdown() {
+        appIsQuitting = true;
+        flushPetAnchorSave();
+        clearPetHostShrinkTimer();
+        clearPetInteractionTimer();
+        clearInterval(capabilityTimer);
+        clearInterval(petCursorBroadcastTimer);
+        stopPetInteractionLeaseWatchdog();
       }
-      controlServer = null;
+    };
+}
+
+function createWindows() {
+  const bindings = readBindings(process.env, path.join(repoRoot, "Open-LLM-VTuber"), petLog);
+  const previewPath = voice => path.join(repoRoot, "local_state", "voice-preview", voice + ".wav");
+  fleet = startFleet({
+    bindings, makePet, directory: app.getPath("userData"), area: screen.getPrimaryDisplay().workArea,
+    hasSample: voice => fs.existsSync(previewPath(voice)),
+    sample: voice => fs.readFileSync(previewPath(voice)).toString("base64"),
+    log: petLog
+  });
+  controlServer = createControlServer({
+    host: CONTROL_HOST, port: CONTROL_PORT, resolveAgent: fleet.resolve, agentSummary: fleet.summary, log: petLog
+  });
+}
+
+const singleInstanceLock = app.requestSingleInstanceLock();
+if (!singleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => fleet?.each(pet => pet.show()));
+  app.whenReady().then(() => {
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+      callback(permission === "media" || permission === "display-capture");
+    });
+    registerModelProtocol(protocol, net, path.join(repoRoot, 'Open-LLM-VTuber'));
+    createWindows();
+    for (const event of ["display-added", "display-removed", "display-metrics-changed"]) {
+      screen.on(event, () => fleet.each(pet => pet.refreshLayoutForDisplayTopology(event)));
     }
-    if (petCursorBroadcastTimer) {
-      clearInterval(petCursorBroadcastTimer);
-      petCursorBroadcastTimer = null;
-    }
-    stopPetInteractionLeaseWatchdog();
+  });
+  app.on("activate", () => fleet?.each(pet => pet.show()));
+  app.on("window-all-closed", () => petLog("all-windows-closed", { petOnly: true }));
+  app.on("before-quit", () => {
+    controlServer?.close();
+    fleet?.each(pet => pet.shutdown());
   });
 }

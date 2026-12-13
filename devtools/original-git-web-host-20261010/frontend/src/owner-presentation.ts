@@ -97,7 +97,7 @@ export function installPresentationGuards(transport: OwnerTransport): void {
   let notificationWrites = false;
   transport.on("onNotificationCapability", value => { notificationWrites = value?.consumerWriteContract === "kuro.core.notification-command.v1"; queueMicrotask(project); });
   transport.on("onData", value => { data = value; queueMicrotask(project); });
-  transport.on("onChatState", state => { timeline = Array.isArray(state.timeline) ? state.timeline : []; speechStatus = String(state.speechStatus || "");
+  transport.on("onChatState", state => { timeline = Array.isArray(state.timeline) ? state.timeline : []; speechStatus = state.silent ? "" : String(state.speechStatus || "");
     const missing = state.speechMissing || {};
     missingSpeech = [missing.missing_segments?.length ? "音訊段 " + missing.missing_segments.join("、") : "",
       missing.missing_units?.length ? "內容段 " + missing.missing_units.join("、") : ""].filter(Boolean).join("，"); queueMicrotask(project); });
@@ -161,15 +161,10 @@ export function installPresentationGuards(transport: OwnerTransport): void {
       const canonical = data.canonical;
       const spans = document.querySelectorAll<HTMLElement>(".today-summary > span");
       const values = canonical
-        ? [`${canonical.counts?.total ?? "未提供"} 個工作項目`, canonical.complete ? "已採集來源完整" : "來源資料受限", `資料投影時間 ${canonical.generatedAt ?? "時間未提供"}`]
+        ? [`${canonical.counts?.total ?? "未提供"} 個工作項目`, canonical.complete ? "已採集來源完整" : "來源資料受限", `整理於 ${localObservationTime(canonical.generatedAt)}`]
         : ["Core 項目未提供", "無法確認來源", "尚未收到正式 Today"];
       if (!data.ok || data.transportStale) values[1] = "Core 讀取失敗；既有資料尚未重新確認";
       spans.forEach((span, index) => { if (span.textContent !== values[index]) span.textContent = values[index]; });
-      const source = document.querySelector<HTMLElement>(".source-status-copy");
-      if (source && canonical) {
-        const global = `工作清單只呈現來源提供的工作，不代表全部來源正常。資料限制：${(canonical.limitations || []).map(reasonLabel).join("、") || "未提供額外限制"}；各來源狀態請見上方。`;
-        if (source.textContent !== global) source.textContent = global;
-      }
     }
     for (const note of document.querySelectorAll<HTMLElement>(".settings-note")) {
       if (note.textContent?.includes("Electron 會先顯示原生確認視窗"))
@@ -239,7 +234,7 @@ export function installHistoryListGuards(transport: Pick<OwnerTransport, "on">):
 
 type Playback = {
   instanceId:string; revision:number; volume:number; restore:number; persisted:boolean;
-  connected:boolean; busy:boolean; confUid:string; preview:string;
+  connected:boolean; busy:boolean; confUid:string; preview:string; previewAvailable:boolean;
 };
 
 export function installPlayback(transport: Pick<OwnerTransport,"call"|"on">): () => void {
@@ -281,14 +276,15 @@ export function installPlayback(transport: Pick<OwnerTransport,"call"|"on">): ()
     mute.textContent=current && volume===0?"恢復 "+restore+"%":"靜音";
     preview.textContent=playing()?"停止試聽":"試聽目前角色";
     preview.disabled=!current || samplePending || !!sampleAction || (!playing() &&
-      (!current.connected || current.busy || !["kuro_01","yumi_01"].includes(current.confUid)));
+      (!current.connected || current.busy || !current.previewAvailable));
     retry.hidden=!!current && (current.persisted || dirty());
     retry.textContent=current?"儲存音量":"重新讀取";
     const sample=current?.preview;
     status.textContent=warning || (!current?"正在連接桌寵…":editing?"調整中…":dirty()?"正在儲存…":
       sample==="failed"?"試聽失敗":sample==="starting"?"準備播放…":
       playing()?(volume?"試聽中":"試聽中，已靜音"):!current.persisted?"音量尚未儲存":
-      !current.connected?"角色尚未連線":current.busy?"對話中，暫停試聽":volume===0?"已靜音":"音量已套用");
+      !current.previewAvailable?"此角色沒有可用的試聽音檔":!current.connected?"角色尚未連線":
+      current.busy?"對話中，暫停試聽":volume===0?"已靜音":"音量已套用");
     status.classList.toggle("is-error",!!warning || sample==="failed");
   }
   function poll() {
@@ -514,8 +510,30 @@ export function validAssistantSettings(value: any): boolean {
     && typeof omi?.enabled === "boolean" && Number.isSafeInteger(omi.intervalMinutes)
     && omi.intervalMinutes >= 5 && omi.intervalMinutes <= 1440
     && Number.isSafeInteger(omi.dailyQueryBudget) && omi.dailyQueryBudget >= 0 && omi.dailyQueryBudget <= 24
-    && value.runtime?.consumer === "kuro-core" && value.runtime.executionAvailable === false
-    && value.runtime.omi?.allowed === false && value.runtime.proactiveVoice?.allowed === false;
+    && value.runtime?.consumer === "kuro-core" && value.runtime.proactiveVoice?.allowed === false
+    && ((value.runtime.executionAvailable === false && value.runtime.omi?.allowed === false)
+      || (value.runtime.executionAvailable === true && value.runtime.omi?.executionAvailable === true
+        && value.runtime.access === "read_only" && value.runtime.providerRefresh === false && value.runtime.paidLlm === false
+        && value.runtime.omi.requestedEnabled === omi.enabled && typeof value.runtime.omi.allowed === "boolean"
+        && (!value.runtime.omi.allowed || (omi.enabled && omi.dailyQueryBudget > 0))));
+}
+
+function localObservationTime(value: unknown): string {
+  const when = typeof value === "string" ? new Date(value) : null;
+  return when && Number.isFinite(when.valueOf()) ? when.toLocaleString("zh-TW", {hour12:false}) : "未提供";
+}
+
+export function observationSummary(snapshot: any): string {
+  const omi = snapshot?.runtime?.omi;
+  if (!omi) return "";
+  if (!snapshot.settings.omi.enabled) return "自動觀測已關閉。";
+  const state = observationReason(omi.reason) || "自動觀測尚未就緒";
+  const usage = Number.isSafeInteger(omi.queriesUsedToday)
+    ? `今日已用 ${omi.queriesUsedToday} / ${snapshot.settings.omi.dailyQueryBudget} 次` : "";
+  const time = omi.lastObservationAt ? "資料時間 " + localObservationTime(omi.lastObservationAt) : "";
+  const result = omi.lastResult === "unknown" ? "上次查詢缺少回執，已保留扣額"
+    : omi.lastResult === "pending" ? "" : stateNames[omi.lastResult] || "";
+  return [state, usage, result, time].filter(Boolean).join(" · ");
 }
 
 export async function saveAssistantSettings(transport: Pick<OwnerTransport, "call">, snapshot: any, settings: any): Promise<any> {
@@ -555,7 +573,8 @@ export function installAssistantSettings(transport: Pick<OwnerTransport, "call" 
   function render(syncValues = false): void {
     for (const panel of panels.values()) {
       const status = panel.querySelector<HTMLElement>("[data-settings-status]")!;
-      text(status, message);
+      const detail = panel.querySelector("[name='omiEnabled']") ? observationSummary(snapshot) : "";
+      text(status, [message,detail].filter(Boolean).join(" "));
       panel.querySelectorAll<HTMLInputElement>("input").forEach(input => { input.disabled = busy || !snapshot || snapshot.preview === true; });
       const save = panel.querySelector<HTMLButtonElement>("[data-settings-save]")!;
       save.disabled = busy || !snapshot;
@@ -603,7 +622,7 @@ export function installAssistantSettings(transport: Pick<OwnerTransport, "call" 
     } else addInput("主動語音通知", "proactiveVoice", "checkbox");
     const note = document.createElement("p"); note.className = "settings-note";
     note.textContent = isOmi
-      ? "背景觀測尚未可用：設定可保存，但不會啟動排程、不刷新提供者、不呼叫付費 LLM。實際用量及上次觀測時間尚未提供。"
+      ? "開啟後由 Core 定時讀取 OMI 的台股市場廣度快取，在「今天」查看來源時間與涵蓋狀態。每次嘗試先計入額度，失敗也計次。設為 0 即暫停。全程不刷新行情、不使用付費模型、不交易。"
       : "主動語音配送尚未可用。與一般聊天 TTS 分開；此開關目前只儲存偏好，不會立即播報。";
     panel.appendChild(note);
     if (isOmi) {
@@ -634,7 +653,7 @@ export function installAssistantSettings(transport: Pick<OwnerTransport, "call" 
       try {
         const result = await saveAssistantSettings(transport, before, desired);
         if (expected !== generation) return;
-        if (validAssistantSettings(result)) { snapshot = result; message = "偏好已儲存並由 Core 讀回；自動觀測與主動播報仍未啟用。"; }
+        if (validAssistantSettings(result)) { snapshot = result; message = "Core 已儲存並讀回偏好。"; }
         else { snapshot = null; message = result?.cancelled ? "已取消，未儲存。請重新讀取。" : "無法確認儲存結果；請重新讀取，不會自動重送。"; }
       } catch { snapshot = null; message = "無法確認儲存結果；請重新讀取。"; }
       finally { busy = false; render(true); }
@@ -814,9 +833,37 @@ export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>)
 const sourceNames: Record<string,string> = {japanese_study:'日文學習',english_study:'英文學習',mail:'Gmail 郵件',omi:'OMI 市場觀測',study:'舊版學習來源'};
 const stateNames: Record<string,string> = {available:'可取得資料',partial:'部分資料',missing:'尚無資料',unavailable:'尚不可用',offline:'離線',
   connected:'已連線',disconnected:'未連線',auth_required:'需要授權',unknown:'未知',current:'目前有效',stale:'資料過期',expired:'已失效',disabled:'已停用'};
+function observationReason(reason: string): string {
+  const messages: Record<string,string> = {
+    in_progress: "正在讀取台股快取", checking_ledger: "正在核對額度", due: "等待查詢",
+    waiting_interval: "等待下次觀測", daily_budget_reached: "已達今日查詢上限", query_budget_zero: "每日額度為 0，已暫停",
+    ledger_unavailable: "無法核對查詢紀錄，已停止觀測", policy_denied: "工具權限未允許觀測",
+    settings_unavailable: "目前無法讀取設定", cancelled: "觀測已取消", receipt_unknown: "上次查詢缺少回執",
+    omi_contract_unverified: "未能確認快取回執", omi_cache_unavailable: "無法讀取 OMI 快取",
+    omi_quality_partial: "來源僅提供部分資料", omi_breadth_limited: "市場廣度涵蓋不完整",
+    omi_not_decision_usable: "不可作為交易決策依據", omi_counts_unavailable: "漲跌家數未提供",
+    omi_data_unavailable: "OMI 未提供可用快取",
+  };
+  return Object.prototype.hasOwnProperty.call(messages, reason) ? messages[reason] : "";
+}
+
 export function reasonLabel(raw: string): string {
+  if (observationReason(raw)) return observationReason(raw);
   const reasons: Record<string,string> = {disabled:'來源已停用',snapshot_pending:'等待首次取得資料',snapshot_missing:'尚未取得快照',
-    source_missing:'缺少來源資料',source_limitations:'部分來源資料受限',source_stale:'含過期來源',
+    source_missing:'缺少來源資料',source_limitations:'部分來源資料受限',source_stale:'含過期資料',
+    source_unknown:'來源狀態或時效未知',source_partial:'只取得部分資料',source_offline:'來源未連線',
+    source_invalid:'來源回傳格式不符',source_auth_required:'來源需要授權',source_timeout:'讀取來源逾時',
+    source_unavailable:'目前無法讀取來源',source_item_limit:'來源項目超出這個版本支援的範圍',
+    mail_work_missing:'尚未取得郵件摘要',mail_status_missing:'尚未取得郵件狀態',
+    oauth_invalid_grant:'Google 已拒絕更新現有授權，請重新授權 Gmail 唯讀存取。',
+    oauth_client_rejected:'Google 未接受目前設定的 OAuth 用戶端。',oauth_scope_denied:'現有授權未涵蓋這項讀取。',
+    oauth_request_rejected:'Google 未接受這次授權請求。',oauth_state_changed:'讀取期間授權已變更，本次結果未採用。',
+    mail_configuration:'請檢查 Gmail 用戶端設定。',mail_transport:'未能連上 Google，尚無法確認授權狀態。',
+    mail_rate_limited:'已達 Google 的請求頻率或用量限制。',mail_service_unavailable:'Google 暫時無法提供服務。',
+    mail_response_invalid:'郵件服務的回應格式異常。',mail_request_rejected:'Gmail 未接受這次讀取請求。',
+    mail_operation_failed:'本機郵件處理失敗。',mail_permission_denied:'Google 拒絕了這次讀取。',
+    mail_auth_required:'需要授權',mail_provider_error:'上次郵件同步失敗',mail_success_missing_or_invalid:'尚無成功同步的紀錄',
+    mail_work_status_generation_mismatch:'郵件摘要與最新同步時間不一致',
     auth_required:'需要來源授權',provider_error:'來源讀取失敗',timeout:'來源讀取逾時',transport_error:'來源連線失敗',
     output_budget_exceeded:'只呈現輸出預算內的項目',canonical_cache_consumer_unavailable:'安全的唯讀快取介面尚未提供',
     no_refresh_not_verified:'尚未證明不會刷新外部資料',quota_ledger_unavailable:'安全查詢額度機制尚未提供',
@@ -826,23 +873,38 @@ export function reasonLabel(raw: string): string {
     permission_denied:'來源讀取權限被拒絕',invalid_contract:'來源資料格式不符合契約',
     due_page_bounded:'複習清單為有界頁面',plan_page_bounded:'學習計畫為有界頁面',summary_bounded:'摘要僅含受限欄位',
     work_snapshot_missing:'尚未取得工作清單',work_timestamp_invalid:'來源時間無法確認'};
-  return reasons[raw] || '另有來源限制（可展開診斷資料）';
+  return Object.prototype.hasOwnProperty.call(reasons, raw) ? reasons[raw] : '另有來源限制（可展開診斷資料）';
 }
 export function sourceCopy(row: any): string {
-  if (row.sourceId === 'omi' && row.executionAvailable === false) return '背景自動觀測尚未可用；設定可保存，但不會排程查詢。';
-  if (row.enabled === false) return '來源已停用，不參與今日完整性評估。';
-  if (row.availability === 'auth_required' || row.connection === 'auth_required') return '需要授權；未確認目前資料，不能視為沒有待辦。';
-  if (row.connection === 'disconnected') return '來源未連線；既有內容可能是先前取得的資料。';
-  if (row.availability === 'missing') return '尚無可用快照，等待來源提供資料；不代表零筆工作。';
+  if (row.sourceId === 'omi' && row.enabled === false) return '背景觀測已停用，目前不會排程查詢。';
+  if (row.sourceId === 'omi' && row.executionAvailable === false) return observationReason(row.observation?.reason)
+    || '背景自動觀測尚未可用，設定可保存，但不會排程查詢。';
+  if (row.enabled === false) return '來源已停用。';
+  if (row.availability === 'auth_required' || row.connection === 'auth_required') return '需要授權，目前無法確認待辦。';
+  if (row.connection === 'disconnected') return '來源未連線，既有內容可能已過期。';
+  if (row.sourceId === "omi") {
+    const d = row.observation || {}, counts = d.breadth;
+    const reading = counts && [counts.advance,counts.decline,counts.unchanged].every(n => Number.isSafeInteger(n) && n >= 0)
+      ? `台股快取 · 上漲 ${counts.advance} 家、下跌 ${counts.decline} 家、持平 ${counts.unchanged} 家`
+      : d.noRefreshVerified && row.evidenceCount ? "已讀回台股快取的來源與涵蓋紀錄" : "";
+    const state = d.lastResult === "unknown" ? "上次查詢缺少回執，未重送" : observationReason(d.reason);
+    return [reading, state].filter(Boolean).join(" · ") || "尚無可用的台股快取。";
+  }
+  if (row.availability === 'missing') return '尚無可用資料，空白不代表零筆工作。';
   if (row.evidenceCount === 0 && ['available','partial'].includes(row.availability)) return row.freshness === 'stale'
-    ? '先前清單沒有待辦，但資料已過期；目前狀態待確認。' : row.availability === 'partial'
-    ? '本次取得的清單沒有待辦；來源資料仍有限制，請查看時效與說明。' : '本次取得的清單沒有待辦；不等於離線。';
-  if (row.availability === 'partial') return '來源資料不完整；清單僅呈現可驗證的工作。';
-  return row.evidenceCount == null ? '尚無法確認工作數量。' : `來源提供 ${row.evidenceCount} 筆工作證據；去重及顯示預算後的項目數可能不同。`;
+    ? '先前清單沒有待辦，但資料已過期，目前狀態待確認。' : row.availability === 'partial'
+    ? '本次取得的清單沒有待辦，來源資料仍有限制。' : '本次取得的清單沒有待辦。';
+  if (Number.isSafeInteger(row.itemCount) && Number.isSafeInteger(row.returnedCount) && row.evidenceCount != null) {
+    const stale = row.staleItemCount ? `，其中 ${row.staleItemCount} 筆已過期` : "";
+    const partial = row.returnedCount < row.itemCount ? `，目前顯示 ${row.returnedCount} 筆` : "";
+    return `讀取 ${row.evidenceCount} 筆，整理後共 ${row.itemCount} 個工作項目${stale}${partial}。`;
+  }
+  if (row.availability === 'partial') return '來源資料不完整，清單僅呈現可驗證的工作。';
+  return row.evidenceCount == null ? '尚無法確認工作數量。' : `來源提供 ${row.evidenceCount} 筆資料，整理後的項目數可能不同。`;
 }
 export function sourceStatusLabel(row: any): string {
-  if (row.sourceId === 'omi' && row.executionAvailable === false) return '自動觀測未開放';
   if (row.enabled === false) return '已停用';
+  if (row.sourceId === 'omi' && row.executionAvailable === false) return '自動觀測未開放';
   const status = row.availability === 'auth_required' || row.connection === 'auth_required' ? '需要授權'
     : row.connection === 'disconnected' ? '未連線'
     : ['available','partial'].includes(row.availability) && row.evidenceCount === 0
@@ -850,7 +912,8 @@ export function sourceStatusLabel(row: any): string {
     : stateNames[row.availability] || '未知';
   const freshness = row.freshness === 'stale' || row.freshness === 'expired' ? stateNames[row.freshness]
     : row.freshness !== 'current' ? '時效未知' : '';
-  return [status, freshness].filter(Boolean).join(' · ');
+  const stale = row.freshness !== "stale" && row.staleItemCount ? `${row.staleItemCount} 筆過期` : "";
+  return [status, freshness, stale].filter(Boolean).join(' · ');
 }
 
 export function installSourceOverview(): (data: any) => void {
@@ -861,7 +924,7 @@ export function installSourceOverview(): (data: any) => void {
   const statuses = element('ul'); strip.append(notice,statuses);
   const panel = element('details','','owner-source-overview'); panel.dataset.ownerSourceOverview = 'true';
   panel.append(element('summary','來源詳情與限制'));
-  const empty = element('p','目前尚未提供來源概覽；OMI 背景觀測仍未就緒。'); panel.append(empty);
+  const empty = element('p','目前尚未提供來源概覽。'); panel.append(empty);
   const entries = new Map<string, {status: HTMLElement; card: HTMLElement; key: string}>();
   return data => {
     const header = document.querySelector<HTMLElement>('.today-frame > header');
@@ -887,12 +950,13 @@ export function installSourceOverview(): (data: any) => void {
       const key = JSON.stringify(row);
       if (entry.key !== key) {
         entry.key = key;
-        const name = sourceNames[row.sourceId] || '其他來源';
+        const name = Object.prototype.hasOwnProperty.call(sourceNames, row.sourceId) ? sourceNames[row.sourceId] : String(row.sourceId);
         setCopy(entry.status, `${name}：${sourceStatusLabel(row)}`);
         setCopy(entry.card.querySelector('h3')!, name);
         setCopy(entry.card.querySelector('.owner-source-copy')!, sourceCopy(row));
         setCopy(entry.card.querySelector('.owner-source-axes')!, `資料：${stateNames[row.availability] || '未知'} · 連線：${stateNames[row.connection] || '未知'} · 時效：${stateNames[row.freshness] || '未知'}`);
-        setCopy(entry.card.querySelector('.owner-source-time')!, `來源時間：${row.observedAt || '未提供'}；Core 取得／讀取時間：${row.receivedAt || '未提供'}`);
+        const attempt = row.lastAttemptAt ? ` · 最近同步嘗試 ${localObservationTime(row.lastAttemptAt)}` : "";
+        setCopy(entry.card.querySelector('.owner-source-time')!, `來源時間 ${localObservationTime(row.observedAt)} · Core 讀取時間 ${localObservationTime(row.receivedAt)}${attempt}`);
         setCopy(entry.card.querySelector('.owner-source-limits')!, (row.limitations || []).map(reasonLabel).filter((v: string, i: number, a: string[]) => a.indexOf(v) === i).join('；'));
         setCopy(entry.card.querySelector('pre')!, JSON.stringify(row,null,2));
       }

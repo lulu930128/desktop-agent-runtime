@@ -43,7 +43,8 @@ def confirm_tool_operation(owner, review):
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QMessageBox
     box = QMessageBox(owner)
-    box.setWindowTitle("確認 Kuro 工具操作")
+    actor = review.get("actor") or "Kuro"
+    box.setWindowTitle(f"確認 {actor} 工具操作")
     box.setTextFormat(Qt.TextFormat.PlainText)
     box.setText("是否核准這一次工具操作？取消後不會送往服務。\n"
                 + json.dumps(review, ensure_ascii=False, indent=2))
@@ -111,7 +112,7 @@ def _create_host(owner, bundle, *, fixture):
     from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineProfile, QWebEngineSettings, QWebEngineUrlRequestInterceptor, QWebEngineUrlSchemeHandler, QWebEngineUrlRequestJob
     from PySide6.QtWebEngineWidgets import QWebEngineView
     from .qt_web_protocol import RequestBroker, CONTRACT, error
-    from .qt_web_adapter import QtOwnerAdapter
+    from .qt_web_adapter import QtOwnerAdapter, today_diagnostics
     if not isinstance(owner, QMainWindow): raise TypeError("Existing Qt MainWindow owner required")
     if QThread.currentThread() != owner.thread(): raise RuntimeError("Candidate must be created on owner GUI thread")
     def audit(kind, **values):
@@ -200,18 +201,22 @@ def _create_host(owner, bundle, *, fixture):
             self.wire = Wire(self)
             self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kuro-web-owner")
             self.delivered.connect(self.finish_worker, Qt.ConnectionType.QueuedConnection)
-            self.adapter = QtOwnerAdapter(owner.controller, owner.chat_client, self.run_worker,
-                window_action=self.window_action, event=self.publish,
-                request_status=self.request_status,
-                request_data=self.request_data, archive_picker=self.archive_picker,
-                profile_action=getattr(owner, "_submit_web_profile", None))
-            self.status_waiters = []
-            self.status_inflight = False
+            from .qt_agent_views import AgentViews
+            self.agents = AgentViews(self, owner.controller, owner.chat_client)
+            for chat in (owner.chat_client, *getattr(owner.chat_client, "peers", {}).values()):
+                view = QtOwnerAdapter(owner.controller, chat, self.run_worker,
+                    window_action=self.window_action, request_status=self.request_status,
+                    request_data=self.request_data, archive_picker=self.archive_picker,
+                    profile_action=getattr(owner, "_submit_web_profile", None))
+                self.agents.register(view)
+                view.event = lambda name, value, source=view: self.agents.route(source, name, value)
+            self.adapter = self.agents.views[owner.chat_client]
+            self.status_waiters = {}
             self.data_waiters = []
             self.data_inflight = False
             self.broker = RequestBroker(self.adapter, self.confirm, lambda reply: self.wire.response.emit(json.dumps(reply, ensure_ascii=False)))
-            self.bindings = [(owner.chat_client.message_received, self.receive),
-                (owner.chat_client.state_changed, self.state_changed)]
+            self.bindings = [(signal, callback) for chat in self.agents.views for signal, callback in (
+                (chat.message_received, self.receive), (chat.state_changed, self.state_changed))]
             self.connections = [signal.connect(callback, Qt.ConnectionType.QueuedConnection)
                                 for signal, callback in self.bindings]
             self.timer = QTimer(self)
@@ -229,15 +234,28 @@ def _create_host(owner, bundle, *, fixture):
         def receive(self, payload):
             if self.broker.closed:
                 return
+            view = self.agents.views.get(self.sender(), self.agents.views[owner.chat_client])
+            if payload.get("type") in {"agent-work-result", "agent-work-status"}:
+                if view.chat is owner.chat_client:
+                    self.agents.workspace_event(payload)
+                return
             if payload.get("type") == "tool-review":
                 from .tool_review import decide
-                decide(owner.chat_client, payload, self.confirm)
+                actor = view.chat.conf_uid
+                decide(view.chat, payload, lambda action, review:
+                       self.confirm(action, {**review, "actor": actor}))
                 return
-            self.adapter.receive(payload)
+            if view is self.adapter and payload.get("type") == "set-model-and-conf":
+                owner.controller.focused_client_uid = view.chat.client_uid
+            view.receive(payload)
 
         @Slot(str, bool)
         def state_changed(self, state, connected):
-            if not self.broker.closed: self.adapter.on_state(state, connected)
+            if not self.broker.closed:
+                view = self.agents.views.get(self.sender(), self.agents.views[owner.chat_client])
+                if view.chat is owner.chat_client and not connected and not view.chat.connected:
+                    self.agents.disconnected()
+                view.on_state(state, connected)
 
         def publish(self, name, value):
             if self.broker.closed: return
@@ -253,18 +271,26 @@ def _create_host(owner, bundle, *, fixture):
                 except RuntimeError: return
             self.pool.submit(execute)
 
+        @property
+        def status_inflight(self):
+            return bool(self.status_waiters)
+
         def request_status(self, callback):
             if self.broker.closed: return
-            self.status_waiters.append(callback)
-            if self.status_inflight: return
-            self.status_inflight = True
+            view = self.adapter
+            key = (view, view.revision)
+            if key in self.status_waiters:
+                self.status_waiters[key].append(callback)
+                return
+            self.status_waiters[key] = [callback]
             def complete(result):
-                self.status_inflight = False
-                waiters, self.status_waiters = self.status_waiters, []
+                waiters = self.status_waiters.pop(key, [])
+                if key != (self.adapter, self.adapter.revision):
+                    result = error("stale_context")
                 lifecycle = getattr(owner, "_apply_lifecycle_status", None)
                 if result.get("ok") is True and callable(lifecycle): lifecycle(result["status"])
                 for waiter in waiters: waiter(result)
-            self.run_worker(self.adapter.read_status, complete)
+            self.run_worker(view.read_status, complete)
 
         def refresh_status(self):
             context = {"chat": self.adapter.chat_state()}
@@ -284,6 +310,11 @@ def _create_host(owner, bundle, *, fixture):
             def complete(result):
                 self.data_inflight = False
                 waiters, self.data_waiters = self.data_waiters, []
+                try:
+                    self.today_status = today_diagnostics(result)
+                except Exception:
+                    # A diagnostic defect must not strand the actual Today read.
+                    self.today_status = {"ok": False}
                 for waiter in waiters: waiter(result)
             self.run_worker(lambda: self.adapter._owned_call("getData", {}, {}), complete)
 
@@ -328,9 +359,9 @@ def _create_host(owner, bundle, *, fixture):
             elif method == "memoryAction" and payload["action"] in {"backup","restore","reprocess"}:
                 action = payload["action"]
                 if action == "backup":
-                    box.setText(f"匯出本機所有角色的歷史、事件、已保存與待審記憶及其政策？\n目的地 {payload['archive']}")
+                    box.setText(f"匯出本機所有角色的對話、事件、記憶、記憶政策及工作庫？\n工作庫包含群聊、研究、成長筆記與操作回執。封存檔含私人內容，請妥善保管。\n目的地 {payload['archive']}")
                 elif action == "restore":
-                    box.setText(f"驗證封存並還原至新目錄？\n來源 {payload['archive']}\n目的地 {payload['destination']}")
+                    box.setText(f"驗證封存並還原至新目錄？工作庫快照只供檢查，不會啟用排程或替換現行資料。\n來源 {payload['archive']}\n目的地 {payload['destination']}")
                 else:
                     box.setText(f"重新核對此對話的衍生索引？\n角色 {payload['expected_conf_uid']}\n對話 {payload['history_uid']}\n專案 {payload['expected_project_id']}")
             elif method == "historyProjects":
@@ -396,6 +427,9 @@ def _create_host(owner, bundle, *, fixture):
         def shutdown(self):
             if self.broker.closed: return
             self.broker.close()
+            for view in self.agents.views.values():
+                if view is not self.adapter:
+                    view.close()
             self.status_waiters.clear()
             self.data_waiters.clear()
             self.timer.stop()

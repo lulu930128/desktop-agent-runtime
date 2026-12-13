@@ -3,6 +3,7 @@ const path = require("path");
 
 const DEFAULT_STATE = {
   mode: "pet",
+  hidden: false,
   playback: { volume: 50, restore: 50 },
   forceIgnoreMouse: false,
   petSpanAllDisplays: false,
@@ -42,6 +43,7 @@ function mergeState(candidate) {
   }
 
 
+  next.hidden = candidate.hidden === true;
   if (typeof candidate.forceIgnoreMouse === "boolean") {
     next.forceIgnoreMouse = candidate.forceIgnoreMouse;
   }
@@ -129,6 +131,11 @@ function mergeState(candidate) {
 
 
 
+  const saved = candidate.previousPlacement;
+  if (saved && Number.isFinite(saved.anchor?.x) && Number.isFinite(saved.anchor?.y) &&
+      Number.isFinite(saved.zoomScale) && saved.zoomScale > 0) {
+    next.previousPlacement = { anchor: { x: saved.anchor.x, y: saved.anchor.y }, zoomScale: saved.zoomScale };
+  }
   const volume = candidate.playback?.volume;
   const restore = candidate.playback?.restore;
   if (Number.isInteger(volume) && volume >= 0 && volume <= 100) {
