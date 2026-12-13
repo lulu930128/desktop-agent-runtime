@@ -1,5 +1,6 @@
 """Real owner bundle rebuild, without writing to the desktop asset directory."""
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 from unittest import TestCase
@@ -44,6 +45,24 @@ class ReleasePublication(TestCase):
         with self.assertRaisesRegex(ValueError, "manifest hash mismatch"):
             self.tool.build(release=True)
         self.assertEqual(stale.read_bytes(), b"tampered")
+
+    def test_lineage_keeps_explicit_empty_environment_across_subprocesses(self):
+        original = self.tool.subprocess.check_output
+        seen = []
+
+        def inspect(command, **kwargs):
+            if command[0] == "git":
+                seen.append(kwargs.get("env", {}).get("KURO_BUILD_EMPTY"))
+            return original(command, **kwargs)
+
+        with patch.dict(os.environ, {"KURO_BUILD_EMPTY": ""}):
+            # Reproduce tests which replace and restore the process environment.
+            with patch.dict(os.environ, {"KURO_CHANGE": "1"}):
+                pass
+            with patch.object(self.tool.subprocess, "check_output", side_effect=inspect):
+                self.tool.lineage()
+        self.assertTrue(seen)
+        self.assertEqual(seen, [""] * len(self.tool.ORIGINALS))
 
     def test_drift_and_missing_bundle_do_not_publish(self):
         with patch.object(self.tool, "lineage", return_value={"revision":"changed"}):

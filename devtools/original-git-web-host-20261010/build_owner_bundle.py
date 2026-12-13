@@ -35,7 +35,12 @@ def lineage():
     sources = {}
     for name in ORIGINALS:
         current = (FRONTEND / name).read_bytes()
-        pinned = subprocess.check_output(["git", "show", COMMIT + ":pet-electron/renderer/" + name], cwd=ROOT)
+        # Restoring os.environ on Windows can leave empty values missing
+        # from the native environment. Git needs every indexed config value,
+        # including intentionally empty ones. Pass the unmodified mapping.
+        pinned = subprocess.check_output(
+            ["git", "show", COMMIT + ":pet-electron/renderer/" + name], cwd=ROOT, env=os.environ.copy(),
+        )
         if current != pinned:
             raise ValueError("Immutable Git source mismatch: " + name)
         sources[name] = digest(current)
