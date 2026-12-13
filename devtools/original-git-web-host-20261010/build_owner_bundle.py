@@ -48,7 +48,7 @@ def lineage():
         sources[name] = digest((FRONTEND / name).read_bytes())
     tools = {name: json.loads((ROOT / "pet-electron/node_modules" / name / "package.json").read_text(encoding="utf-8"))["version"]
              for name in ("vite", "typescript")}
-    tools["node"] = subprocess.check_output(["node", "--version"], text=True).strip()
+    tools["node"] = subprocess.check_output(["node", "--version"], text=True, env=os.environ.copy()).strip()
     tools["lockSha256"] = digest((ROOT / "pet-electron/package-lock.json").read_bytes())
     return dict(contract="kuro.qt.owner-build.v1", originalCommit=COMMIT, sources=sources,
                 toolchain=tools, builderSha256=digest(Path(__file__).read_bytes()))
@@ -130,7 +130,8 @@ def build(*, verify_only=False, release=False):
 def _compile(target, expected):
     command = ["node", str(ROOT / "pet-electron/node_modules/vite/bin/vite.js"), "build",
                "--config", "vite.owner.config.mjs", "--outDir", str(target)]
-    process = subprocess.run(command, cwd=FRONTEND, capture_output=True, text=True, encoding="utf-8",
+    # Vite also invokes Git to apply the desktop patch in its private staging area.
+    process = subprocess.run(command, cwd=FRONTEND, env=os.environ.copy(), capture_output=True, text=True, encoding="utf-8",
                              timeout=120, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     print(process.stdout, end="")
     print(process.stderr, end="", file=sys.stderr)

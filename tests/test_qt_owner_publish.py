@@ -32,9 +32,22 @@ class ReleasePublication(TestCase):
             self.tool.build(release=True)
         self.assertFalse(target.exists())
         self.assertEqual(list(self.assets.iterdir()), [])
-        with patch("cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey.generate",
-                   side_effect=AssertionError("Must not mint a new release signature")):
+        run_process = self.tool.subprocess.run
+        built = []
+
+        def inspect(command, **kwargs):
+            if command[0] == "node" and "build" in command:
+                built.append(kwargs.get("env", {}).get("KURO_BUILD_EMPTY"))
+            return run_process(command, **kwargs)
+
+        with (
+            patch("cryptography.hazmat.primitives.asymmetric.ed25519.Ed25519PrivateKey.generate",
+                  side_effect=AssertionError("Must not mint a new release signature")),
+            patch.dict(os.environ, {"KURO_BUILD_EMPTY": ""}),
+            patch.object(self.tool.subprocess, "run", side_effect=inspect),
+        ):
             report = self.tool.build(release=True)
+        self.assertEqual(built, [""])
         self.assertTrue(report["releaseVerified"])
         self.assertEqual(report["signature"], RELEASE_PIN.signature)
         self.assertEqual(report["manifestSha256"], RELEASE_PIN.manifest_sha256)
