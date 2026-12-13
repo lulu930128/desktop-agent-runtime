@@ -66,6 +66,7 @@ def build_runtime_conf(
     thinking_power: str = "normal",
     openai_model_override: str = "",
     voice_id: str = "",
+    local_only: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     base_conf_path = find_base_conf(open_llm_dir)
     base = read_yaml_file(base_conf_path)
@@ -155,7 +156,17 @@ def build_runtime_conf(
         )
         or ""
     ).strip()
-    provider = (os.environ.get(llm_provider_env) or char_provider or llm_default_provider).strip()
+    if local_only:
+        from .agent_profiles import validate_local_provider
+        provider = char_provider
+        configured = character_data["character_config"]["agent_config"].get("llm_configs", {}).get(provider, {})
+        validate_local_provider(provider, configured)
+        # Never inherit a cloud bearer or base URL from the global profile.
+        character_cfg["agent_config"]["llm_configs"][provider] = dict(configured)
+        if provider != "llama_cpp_llm":
+            character_cfg["agent_config"]["llm_configs"][provider].setdefault("llm_api_key", "local")
+    else:
+        provider = (os.environ.get(llm_provider_env) or char_provider or llm_default_provider).strip()
 
     agent_cfg = character_cfg.setdefault("agent_config", {})
     agent_settings = agent_cfg.setdefault("agent_settings", {})

@@ -14,6 +14,11 @@ class Config(I18nMixin, BaseModel):
     """
 
     launcher_profile_id: str = ""
+    desktop_agents: Dict[str, dict] = Field(default_factory=dict, repr=False, exclude=True)
+    desktop_aliases: Dict[str, str] = Field(default_factory=dict)
+    local_only: bool = False
+    headless: bool = False
+    silent: bool = False
     system_config: SystemConfig = Field(default=None, alias="system_config")
     character_config: CharacterConfig = Field(..., alias="character_config")
     live_config: LiveConfig = Field(default=LiveConfig(), alias="live_config")

@@ -57,7 +57,8 @@ class AgentFactory:
 
             # Create the stateless LLM
             llm = StatelessLLMFactory.create_llm(
-                llm_provider=llm_provider, system_prompt=system_prompt, **llm_config
+                llm_provider=llm_provider, system_prompt=system_prompt,
+                local_only=kwargs.get("local_only", False), **llm_config
             )
 
             tool_prompts = kwargs.get("system_config", {}).get("tool_prompts", {})

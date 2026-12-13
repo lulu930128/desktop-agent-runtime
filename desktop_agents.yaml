@@ -1,0 +1,8 @@
+# Each entry binds an existing character UID. Network, MCP and memory grants
+# stay with the provider, character configuration and Memory Core.
+version: 1
+agents:
+  - id: kuro_01
+    aliases: [Kuro, クロ]
+  - id: yumi_01
+    aliases: [Yuki, 雪雪]

@@ -1,5 +1,3 @@
-from typing import Type
-
 from loguru import logger
 
 from .stateless_llm.stateless_llm_interface import StatelessLLMInterface
@@ -13,7 +11,20 @@ from .stateless_llm.claude_llm import AsyncLLM as ClaudeLLM
 
 class LLMFactory:
     @staticmethod
-    def create_llm(llm_provider, **kwargs) -> Type[StatelessLLMInterface]:
+    def create_llm(llm_provider, *, local_only=False, **kwargs) -> StatelessLLMInterface:
+        if local_only:
+            from kuro_launcher.agent_profiles import validate_local_provider
+            validate_local_provider(llm_provider, kwargs)
+        llm = LLMFactory._create_llm(llm_provider, **kwargs)
+        if local_only:
+            if llm_provider == "llama_cpp_llm":
+                llm.local_evidence = {"state": "in_process"}
+            else:
+                llm.require_local(llm_provider)
+        return llm
+
+    @staticmethod
+    def _create_llm(llm_provider, **kwargs) -> StatelessLLMInterface:
         """Create an LLM based on the configuration.
 
         Args:

@@ -4,6 +4,9 @@ endpoints for language generation.
 """
 
 import re
+from urllib.parse import urlsplit
+
+import httpx
 from typing import AsyncIterator, List, Dict, Any
 from openai import (
     AsyncStream,
@@ -100,7 +103,18 @@ class AsyncLLM(StatelessLLMInterface):
         self.base_url = base_url
         self.model = model
         self.temperature = temperature
+        self.last_usage = None
+        options = {}
+        endpoint = urlsplit(base_url or "")
+        if endpoint.hostname in {"127.0.0.1", "::1"}:
+            # A local provider must not inherit cloud credentials, proxies or redirects.
+            self._loopback_client = httpx.AsyncClient(trust_env=False, follow_redirects=False)
+            options["http_client"] = self._loopback_client
+            llm_api_key = llm_api_key or "local"
+            organization_id = organization_id or ""
+            project_id = project_id or ""
         self.client = AsyncOpenAI(
+            **options,
             base_url=base_url,
             organization=organization_id,
             project=project_id,
@@ -109,7 +123,7 @@ class AsyncLLM(StatelessLLMInterface):
         self.support_tools = True
         self._uses_responses = model in {
             "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"
-        } and (base_url is None or "api.openai.com" in str(base_url))
+        } and (base_url is None or endpoint.hostname == "api.openai.com")
         self._responses_reasoning_effort = (
             "low" if model in {"gpt-6-astra", "gpt-6.1-sol"} else "none"
         )
@@ -303,6 +317,14 @@ class AsyncLLM(StatelessLLMInterface):
             if stream is not None:
                 await stream.close()
 
+    def require_local(self, provider: str):
+        """Installed by the model factory for explicit local-only actors."""
+        from .local_model import tag_endpoint
+        if not getattr(self, "_loopback_client", None):
+            raise ValueError("local_agent_loopback_required")
+        self._local_catalog = tag_endpoint(provider, self.base_url)
+        self.local_evidence = dict(state="pending" if self._local_catalog else "loopback")
+
     async def chat_completion(
         self,
         messages: List[Dict[str, Any]],
@@ -326,6 +348,16 @@ class AsyncLLM(StatelessLLMInterface):
         - RateLimitError: When a 429 status code is received
         - APIError: For other API-related errors
         """
+        self.last_usage = None
+        if getattr(self, "_local_catalog", None):
+            from .local_model import local_digest
+            self.local_evidence = dict(state="pending")
+            digest = await local_digest(self._loopback_client, self._local_catalog, self.model)
+            if not digest:
+                self.local_evidence = dict(state="unverified")
+                yield ProviderFailure("無法確認本機模型已安裝且在本機執行，未傳送對話。", "local_unverified")
+                return
+            self.local_evidence = dict(state="ollama_catalog", digest=digest)
         if self._uses_responses:
             async for event in self._responses_completion(messages, system, tools):
                 yield event

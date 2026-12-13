@@ -1,5 +1,6 @@
 import atexit
 import requests
+from urllib.parse import urlsplit
 from loguru import logger
 from .openai_compatible_llm import AsyncLLM
 
@@ -27,6 +28,11 @@ class OllamaLLM(AsyncLLM):
             project_id=project_id,
             temperature=temperature,
         )
+        # Local instances are shared by the desktop. Let the server own loading
+        # and lifetime via its compatible endpoint, without side-channel HTTP.
+        if urlsplit(base_url).hostname in {"127.0.0.1", "::1"}:
+            self.unload_at_exit = False
+            return
         try:
             # preload model
             logger.info("Preloading model for Ollama")

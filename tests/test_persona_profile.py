@@ -25,9 +25,19 @@ class ProfileTests(unittest.TestCase):
         self.path.write_bytes(self.old)
         c = self.c = QtLauncherController.__new__(QtLauncherController)
         v = ROOT / "Open-LLM-VTuber"
+        # Runtime character YAML is private. Use the tracked persona packages
+        # with disposable identities so a clean checkout exercises the same path.
+        characters = root / "characters"
+        characters.mkdir()
+        for stem, name, package in [("kuro", "Kuro", "kuro"), ("yumi", "Yuki／雪雪", "yuki")]:
+            role = dict(conf_uid=stem + "_01", conf_name=stem, character_name=name,
+                        live2d_model_name=stem, persona_package_path=f"prompts/persona/{package}/manifest.yaml")
+            (characters / f"{stem}.yaml").write_text(
+                yaml.safe_dump(dict(character_config=role)), encoding="utf-8"
+            )
         c.cfg = NS(
             root=root,
-            characters_dir=v / "characters",
+            characters_dir=characters,
             open_llm_dir=v,
             runtime_conf_path=self.path,
             tts_mode="central",

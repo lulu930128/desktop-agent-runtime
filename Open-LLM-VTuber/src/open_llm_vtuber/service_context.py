@@ -272,6 +272,7 @@ class ServiceContext:
         old, new = self.character_config, config.character_config
         return bool(old and self.agent_engine and
                     new.agent_config.conversation_agent_choice == "basic_memory_agent" and
+                    getattr(self.config, "local_only", False) == getattr(config, "local_only", False) and
                     self.system_config == config.system_config and
                     all(getattr(old, key) == getattr(new, key) for key in (
                         "conf_uid", "active_project_id", "live2d_model_name", "avatar",
@@ -280,6 +281,12 @@ class ServiceContext:
     async def prepare_config(self, config: Config, shared: "ServiceContext | None" = None):
         """Stage outside the live context. A reused agent is updated only at publication."""
         role = config.character_config
+        if getattr(config, "local_only", False):
+            from kuro_launcher.agent_profiles import validate_local_provider
+            if role.agent_config.conversation_agent_choice != "basic_memory_agent":
+                raise ValueError("local_agent_provider_required")
+            provider = role.agent_config.agent_settings.basic_memory_agent.llm_provider
+            validate_local_provider(provider, getattr(role.agent_config.llm_configs, provider).model_dump())
         persona = shared.persona if shared else resolve(role)
         reuse = self.can_reuse_agent(config)
         candidate = copy(self)
@@ -441,6 +448,7 @@ class ServiceContext:
                 conversation_agent_choice=agent_config.conversation_agent_choice,
                 agent_settings=agent_config.agent_settings.model_dump(),
                 llm_configs=agent_config.llm_configs.model_dump(),
+                local_only=getattr(self.config, "local_only", False),
                 system_prompt=system_prompt,
                 live2d_model=self.live2d_model,
                 tts_preprocessor_config=effective_character_config.tts_preprocessor_config,
