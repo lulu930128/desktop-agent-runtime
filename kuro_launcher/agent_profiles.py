@@ -82,6 +82,8 @@ def compose_profile(cfg, character, project, binding, thinking, model, builder=N
         openai_inject_key_env=cfg.openai_inject_key_env, openai_api_key_env=cfg.openai_api_key_env,
         openai_fallback_key_env=cfg.openai_fallback_key_env, thinking_power=thinking,
         openai_model_override=binding.model or model, voice_id=voice, local_only=binding.local_only,
+        attach_schedule=(getattr(cfg, "core_enabled", False) and
+                         binding.uid in getattr(cfg, "core_schedule_mcp_agents", ())),
     )
     if role.get("conf_uid") != binding.uid:
         raise ValueError("agent_identity_changed")
@@ -117,3 +119,68 @@ def presentation_bindings(cfg, records, agents):
                            controls=model_controls(cfg.open_llm_dir, record),
                            defaultOutfit=getattr(cfg, "startup_outfit", "normal")))
     return result
+
+# Only public categories may cross from a profile loader to status consumers.
+# A parser exception or raw provider value can contain the entire YAML line.
+PROFILE_ISSUES = frozenset({
+    "missing_profile", "ambiguous_profile", "invalid_profile", "invalid_persona", "invalid_local_provider",
+})
+
+
+def profile_issue(row):
+    """Return a safe public label, regardless of loader/transport failures."""
+    if row.get("status") != "unavailable":
+        return ""
+    reason = row.get("reason")
+    return reason if isinstance(reason, str) and reason in PROFILE_ISSUES else "startup_failed"
+
+
+def compose_desktop(cfg, primary, project, *, agents, records, projects, thinking, model, builder=None):
+    """Build a complete roster in memory. One invalid peer is not a lost desktop."""
+    from uuid import uuid4
+    from open_llm_vtuber.persona import resolve
+
+    by_uid = {}
+    for record in records.values():
+        by_uid.setdefault(record.conf_uid, []).append(record)
+    uid = primary.conf_uid
+    if agents:
+        if uid not in agents:
+            raise ValueError("agent_not_registered")
+        if len(by_uid.get(uid, ())) != 1:
+            raise ValueError("ambiguous_primary_actor")
+    binding = agents.get(uid, DesktopAgent(uid))
+    runtime, role = compose_profile(cfg, primary, project, binding, thinking, model, builder)
+    resolve(role, root=cfg.open_llm_dir)
+    runtime["launcher_profile_id"] = uuid4().hex
+    if not agents:
+        return runtime, role
+
+    peers, problems = {}, {}
+    for actor, spec in agents.items():
+        if actor == uid:
+            continue
+        matches = by_uid.get(actor, ())
+        if len(matches) != 1:
+            problems[actor] = "ambiguous_profile" if matches else "missing_profile"
+            continue
+        peer, = matches
+        assigned = next((p for p in projects.values() if p.project_id == peer.default_project_id), project)
+        stage = "invalid_profile"
+        try:
+            data, peer_role = compose_profile(cfg, peer, assigned, spec, "normal", cfg.openai_default_model, builder)
+            stage = "invalid_persona"
+            resolve(peer_role, root=cfg.open_llm_dir)
+        except Exception as exc:
+            if (spec.local_only and isinstance(exc, ValueError) and exc.args
+                    and str(exc.args[0]).startswith("local_agent_")):
+                stage = "invalid_local_provider"
+            problems[actor] = stage
+            continue
+        data["launcher_profile_id"] = uuid4().hex
+        peers[actor] = data
+    runtime["desktop_agents"] = peers
+    runtime["desktop_agent_failures"] = problems
+    runtime["desktop_aliases"] = {name.casefold(): key for key, agent in agents.items()
+                                  for name in agent.aliases if key == uid or key in peers}
+    return runtime, role

@@ -1,0 +1,22 @@
+# Local text-only research participant. Register mira_local in desktop_agents.yaml.
+character_config:
+  conf_uid: mira_local
+  conf_name: Mira
+  character_name: Mira
+  avatar: ""
+  live2d_model_name: ""
+  persona_prompt: "你是名叫 Mira 的本機研究員，說話簡潔，以繁體中文回答。"
+  persona_prompt_path: ""
+  persona_package_path: ""
+  agent_config:
+    conversation_agent_choice: basic_memory_agent
+    agent_settings:
+      basic_memory_agent:
+        llm_provider: ollama_llm
+        use_mcpp: false
+        mcp_enabled_servers: []
+    llm_configs:
+      ollama_llm:
+        base_url: http://127.0.0.1:11434/v1
+        model: qwen2.5:7b
+        temperature: 0.15

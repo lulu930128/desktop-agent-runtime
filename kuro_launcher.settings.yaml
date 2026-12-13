@@ -37,6 +37,8 @@ network:
 core:
   # One Core API host; Schedule and read-only integrations retain separate owners.
   enabled: true
+  # Preserve the existing Launcher Schedule binding only for this MCP-enabled role.
+  schedule_mcp_agents: [kuro_01]
   port: 23569
   timezone: "Asia/Taipei"
   db_path: "${ROOT}/local_state/core/work.sqlite3"

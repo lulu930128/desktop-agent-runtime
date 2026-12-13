@@ -350,6 +350,7 @@ class AppConfig:
     tts_mode: str = "legacy"
     voice_ids: tuple[tuple[str, str], ...] = ()
     core_enabled: bool = False
+    core_schedule_mcp_agents: tuple[str, ...] = ()
     core_port: int = 0
     core_db_path: Optional[Path] = None
     core_timezone: str = "UTC"
@@ -480,6 +481,12 @@ def load_config(config_path: Path) -> AppConfig:
         core_mail_work_path,
         core_mail_work_max_bytes,
     ) = _load_core_mail_config(core_cfg, mapping, root)
+    schedule_agents = core_cfg.get("schedule_mcp_agents", [])
+    if not isinstance(schedule_agents, list) or any(
+        not isinstance(uid, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", uid)
+        for uid in schedule_agents
+    ):
+        raise ValueError("core.schedule_mcp_agents must be a list of role IDs")
     core_enabled = _coerce_bool(core_cfg.get("enabled"), False)
     core_port = int(core_cfg.get("port", 0))
     if core_enabled and not 1 <= core_port <= 65535:
@@ -497,6 +504,7 @@ def load_config(config_path: Path) -> AppConfig:
     return AppConfig(
         config_path=config_path.resolve(),
         core_enabled=core_enabled,
+        core_schedule_mcp_agents=tuple(dict.fromkeys(schedule_agents)),
         core_timezone=str(core_cfg.get("timezone", "UTC")),
         core_port=core_port,
         core_db_path=_resolve_path(str(core_cfg.get("db_path") or "${ROOT}/local_state/core/work.sqlite3"), mapping).resolve(),

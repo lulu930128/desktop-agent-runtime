@@ -67,6 +67,7 @@ def build_runtime_conf(
     openai_model_override: str = "",
     voice_id: str = "",
     local_only: bool = False,
+    attach_schedule: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     base_conf_path = find_base_conf(open_llm_dir)
     base = read_yaml_file(base_conf_path)
@@ -91,11 +92,15 @@ def build_runtime_conf(
     translator_cfg["deeplx"]["deeplx_api_endpoint"] = bridge_translate_url
 
     character_cfg = merged.setdefault("character_config", {})
-    # Apply after the role replaces the base list. Respect disabled MCP profiles.
-    agent = character_cfg.get("agent_config", {}).get("agent_settings", {}).get("basic_memory_agent", {})
-    servers = agent.get("mcp_enabled_servers")
-    if agent.get("use_mcpp") and servers and "kuro-schedule" not in servers:
-        agent["mcp_enabled_servers"] = [*servers, "kuro-schedule"]
+    # The base file supplies defaults, never another role's MCP selection.
+    own = (character_data.get("character_config") or {}).get("agent_config") or {}
+    declared = (own.get("agent_settings") or {}).get("basic_memory_agent") or {}
+    servers = declared.get("mcp_enabled_servers") or []
+    if not isinstance(servers, list) or any(not isinstance(s, str) or not s.strip() for s in servers):
+        raise ValueError("invalid_mcp_servers")
+    enabled = declared.get("use_mcpp") is True and bool(servers)
+    if enabled and attach_schedule and "kuro-schedule" not in servers:
+        servers = [*servers, "kuro-schedule"]
     tts_cfg = character_cfg.get("tts_config")
     if isinstance(tts_cfg, dict):
         gsv_cfg = tts_cfg.get("gpt_sovits_tts")
@@ -142,27 +147,14 @@ def build_runtime_conf(
                 project.response_style_prompt_path.as_posix()
             )
 
-    char_provider = str(
-        (
-            (
-                (
-                    (character_data.get("character_config") or {}).get("agent_config")
-                    or {}
-                ).get("agent_settings")
-                or {}
-            )
-            .get("basic_memory_agent", {})
-            .get("llm_provider", "")
-        )
-        or ""
-    ).strip()
+    char_provider = str(declared.get("llm_provider") or "").strip()
     if local_only:
         from .agent_profiles import validate_local_provider
         provider = char_provider
         configured = character_data["character_config"]["agent_config"].get("llm_configs", {}).get(provider, {})
         validate_local_provider(provider, configured)
         # Never inherit a cloud bearer or base URL from the global profile.
-        character_cfg["agent_config"]["llm_configs"][provider] = dict(configured)
+        character_cfg["agent_config"]["llm_configs"] = {provider: dict(configured)}
         if provider != "llama_cpp_llm":
             character_cfg["agent_config"]["llm_configs"][provider].setdefault("llm_api_key", "local")
     else:
@@ -172,6 +164,8 @@ def build_runtime_conf(
     agent_settings = agent_cfg.setdefault("agent_settings", {})
     basic_agent = agent_settings.setdefault("basic_memory_agent", {})
     basic_agent["llm_provider"] = provider
+    basic_agent["use_mcpp"] = enabled
+    basic_agent["mcp_enabled_servers"] = list(servers)
 
     if provider == "openai_llm":
         llm_configs = agent_cfg.setdefault("llm_configs", {})

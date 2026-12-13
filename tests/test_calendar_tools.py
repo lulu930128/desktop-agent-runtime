@@ -42,7 +42,11 @@ class Tools(Fixture, unittest.TestCase):
             asyncio.run(self.chain())
 
     async def chain(self):
-        reg = ServerRegistry()
+        # Limit discovery to this test's Core. A clean checkout has no personal registry.
+        config = self.path.parent / "calendar-mcp.json"
+        config.write_text(json.dumps({"mcp_servers": {"kuro-schedule": {"transport": "core_stdio"}}}),
+                          encoding="utf8")
+        reg = ServerRegistry(config)
         adapter = ToolAdapter(reg)
         _, o, c = await adapter.get_tools(["kuro-schedule"])
         manager = ToolManager(o, c, adapter.get_last_formatted_tools_dict())
@@ -326,6 +330,7 @@ class RoleReload(unittest.IsolatedAsyncioTestCase):
                 model_dump=lambda: {},
                 conf_name="test",
                 conf_uid="test",
+                character_name="Calendar fixture",
             )
 
         current = NS(

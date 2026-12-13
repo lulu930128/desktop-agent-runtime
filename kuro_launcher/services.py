@@ -110,7 +110,7 @@ def _character_tts_cfg(char_cfg: Dict[str, Any]) -> Dict[str, Any]:
     return gsv if isinstance(gsv, dict) else {}
 
 
-def validate_profile_assets(cfg: AppConfig, character_yaml: Path) -> Tuple[list[str], list[str]]:
+def validate_profile_assets(cfg: AppConfig, character_yaml: Path, *, binding=None) -> Tuple[list[str], list[str]]:
     """Return (blocking_errors, warnings) for the selected launcher profile."""
     errors: list[str] = []
     warnings: list[str] = []
@@ -118,7 +118,7 @@ def validate_profile_assets(cfg: AppConfig, character_yaml: Path) -> Tuple[list[
     try:
         data = read_yaml_file(character_yaml)
     except Exception as e:
-        return [f"無法讀取角色 YAML：{character_yaml} ({e})"], warnings
+        return [f"無法讀取角色 YAML：{character_yaml.name} ({type(e).__name__})"], warnings
 
     char_cfg = data.get("character_config") or {}
     if not isinstance(char_cfg, dict):
@@ -128,6 +128,8 @@ def validate_profile_assets(cfg: AppConfig, character_yaml: Path) -> Tuple[list[
     if not conf_uid:
         errors.append("角色缺少 conf_uid，無法穩定分離記憶/chat_history。")
 
+    if binding and binding.headless:
+        return errors, warnings
     live2d_name = str(char_cfg.get("live2d_model_name") or "").strip()
     model_dict_path = cfg.open_llm_dir / "model_dict.json"
     if not live2d_name:
@@ -149,11 +151,13 @@ def validate_profile_assets(cfg: AppConfig, character_yaml: Path) -> Tuple[list[
     else:
         warnings.append(f"找不到 model_dict.json：{model_dict_path}")
 
+    if binding and binding.silent:
+        return errors, warnings
     tts_cfg = char_cfg.get("tts_config") or {}
     if getattr(cfg, "tts_mode", "legacy") == "central":
         voice = dict(cfg.voice_ids).get(character_yaml.stem)
         if not voice:
-            errors.append(f"中央語音尚未設定角色映射：{character_yaml.stem}")
+            (warnings if binding else errors).append(f"中央語音尚未設定角色映射：{character_yaml.stem}")
         return errors, warnings
     tts_model = str(tts_cfg.get("tts_model") or "").strip()
     if tts_model != "gpt_sovits_tts":

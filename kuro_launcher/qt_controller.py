@@ -34,7 +34,6 @@ from .procs import ManagedProc
 from .project_manager import ProjectDefinition, list_project_definitions
 from .records import CharacterRecord, HistoryRecord, MemoryRecord
 from open_llm_vtuber.character_memory_lifecycle import review_digest
-from open_llm_vtuber.persona import resolve
 from .runtime_conf import build_runtime_conf, write_runtime_conf, replace_generated
 from .services import probe_tts, start_bridge, start_llm, start_tts, validate_profile_assets
 from .text_helpers import (
@@ -218,6 +217,8 @@ class QtLauncherController:
         self.reload_profiles()
 
     def reload_profiles(self) -> None:
+        from .agent_profiles import read_agents
+        self.desktop_agents = read_agents(self.cfg.root)
         self.character_records = self._load_character_records()
         self.project_records = {
             str(project.path): project
@@ -245,7 +246,7 @@ class QtLauncherController:
             try:
                 data = read_yaml_file(path)
             except Exception as exc:
-                self.log(f"[{log_ts()}] 角色 YAML 讀取失敗：{path.name} / {exc}")
+                self.log(f"[{log_ts()}] 角色 YAML 讀取失敗：{path.name} / {type(exc).__name__}")
                 continue
             cc = data.get("character_config") or {}
             if not isinstance(cc, dict):
@@ -1827,7 +1828,8 @@ class QtLauncherController:
         character: CharacterRecord,
         project: ProjectDefinition,
     ) -> tuple[Optional[Dict[str, object]], Optional[Dict[str, object]]]:
-        errors, warnings = validate_profile_assets(self.cfg, character.yaml_path)
+        binding = getattr(self, "desktop_agents", {}).get(character.conf_uid)
+        errors, warnings = validate_profile_assets(self.cfg, character.yaml_path, binding=binding)
         for warning in warnings:
             self.log(f"[{log_ts()}] 警告：{warning}")
         if errors:
@@ -1840,30 +1842,14 @@ class QtLauncherController:
             f"[{log_ts()}] 準備 runtime conf：{character.conf_name} / {project.display_name}"
         )
         try:
-            runtime_conf, char_cfg = build_runtime_conf(
-                open_llm_dir=self.cfg.open_llm_dir,
-                character_yaml=character.yaml_path,
-                project_yaml=project.path,
-                llm_host=self.cfg.llm_host,
-                llm_port=self.cfg.llm_port,
-                bridge_translate_url=self.cfg.bridge_translate_url,
-                tts_host=self.cfg.tts_host,
-                tts_port=self.cfg.tts_port,
-                llm_provider_env=self.cfg.llm_provider_env,
-                llm_default_provider=self.cfg.llm_default_provider,
-                openai_model_env=self.cfg.openai_model_env,
-                openai_default_model=self.cfg.openai_default_model,
-                openai_temp_env=self.cfg.openai_temp_env,
-                openai_inject_key_env=self.cfg.openai_inject_key_env,
-                openai_api_key_env=self.cfg.openai_api_key_env,
-                openai_fallback_key_env=self.cfg.openai_fallback_key_env,
-                thinking_power=self.thinking_power,
-                openai_model_override=self.llm_model,
-                voice_id=(dict(self.cfg.voice_ids).get(character.yaml_path.stem, "")
-                          if self.cfg.tts_mode == "central" else ""),
+            from .agent_profiles import compose_desktop
+            runtime_conf, char_cfg = compose_desktop(
+                self.cfg, character, project, agents=getattr(self, "desktop_agents", {}),
+                records=self.character_records, projects=self.project_records,
+                thinking=self.thinking_power, model=self.llm_model, builder=build_runtime_conf,
             )
-            resolve(char_cfg, root=self.cfg.open_llm_dir)
-            runtime_conf["launcher_profile_id"] = uuid.uuid4().hex
+            for actor, reason in runtime_conf.get("desktop_agent_failures", {}).items():
+                self.log(f"Agent {actor} 未載入 ({reason})")
             path = self.cfg.runtime_conf_path
             previous = path.read_bytes() if path.exists() else None
             write_runtime_conf(path, runtime_conf)
@@ -1877,7 +1863,7 @@ class QtLauncherController:
             self.log(f"[{log_ts()}] llm_model: {self.llm_model}")
             return runtime_conf, char_cfg
         except Exception as exc:
-            self.log(f"[{log_ts()}] 準備 runtime conf 失敗：{exc}")
+            self.log(f"[{log_ts()}] 準備 runtime conf 失敗：{type(exc).__name__}")
             return None, None
 
     def _try_hot_switch_profile(
