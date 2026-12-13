@@ -23,7 +23,7 @@ class MemorySnapshot(dict):
 
 @contextmanager
 def store_lock(path: Path, *, wait: bool = False):
-    """Process-safe, non-blocking lock; the OS releases it after a crash."""
+    """Process-safe byte lock. Fail fast by default, queue only explicit waiters."""
     lock_path = path.with_suffix(path.suffix + ".lock")
     with lock_path.open("a+b") as handle:
         handle.seek(0, os.SEEK_END)
@@ -33,10 +33,27 @@ def store_lock(path: Path, *, wait: bool = False):
         handle.seek(0)
         if os.name == "nt":
             import msvcrt
-            try:
-                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
-            except OSError:
-                raise ValueError("Memory store is busy; reload before retrying.") from None
+            native = None
+            if wait:
+                # LK_LOCK polls once per second. A synchronous LockFileEx on
+                # the same range wakes with the preceding writer's release.
+                try:
+                    import win32file
+                    import win32con
+                    import pywintypes
+                except ImportError:
+                    pass  # Stand-alone Python installs without the Qt dependencies
+                else:
+                    native = msvcrt.get_osfhandle(handle.fileno()), pywintypes.OVERLAPPED()
+                    try:
+                        win32file.LockFileEx(native[0], win32con.LOCKFILE_EXCLUSIVE_LOCK, 1, 0, native[1])
+                    except pywintypes.error as exc:
+                        raise OSError("Could not lock memory storage") from exc
+            if native is None:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK, 1)
+                except OSError:
+                    raise ValueError("Memory store is busy; reload before retrying.") from None
         else:
             import fcntl
             try:
@@ -48,7 +65,10 @@ def store_lock(path: Path, *, wait: bool = False):
         finally:
             handle.seek(0)
             if os.name == "nt":
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                if native is not None:
+                    win32file.UnlockFileEx(native[0], 1, 0, native[1])
+                else:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(handle, fcntl.LOCK_UN)
 

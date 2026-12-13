@@ -72,3 +72,66 @@ class Dates(unittest.TestCase):
         api.post.side_effect = pe.httpx.ConnectError("unavailable")
         self.assertIn("central_unavailable", pe.context("a", "p", "昨天發生了什麼？"))
         api.get.assert_not_called()
+
+class ReviewTests(unittest.TestCase):
+    def test_specific_and_open_questions(self):
+        now = datetime.fromisoformat("2026-12-13T18:30:00+08:00")
+        for question, topic in (
+            ("我上次參加杉野木工營是哪天？最早跟誰說的？", "杉野木工營"),
+            ("我讀過飛行日記嗎？", "飛行日記"),
+            ("前回、京都へ行ったのはいつ？", "京都"),
+            ("When did I visit Osaka?", "Osaka"),
+        ):
+            with self.subTest(question=question):
+                self.assertEqual(recall(question, now), {"topic": topic})
+        self.assertEqual(recall("我今年參加了哪些活動？", now), {
+            "start":"2026-01-01T00:00:00+08:00", "end":"2027-01-01T00:00:00+08:00",
+        })
+        self.assertEqual(recall("我平常喝什麼", now), {})
+        self.assertNotIn("topic", recall("還記得我昨天完成了什麼嗎？", now))
+        self.assertIsNone(recall("幫我翻譯「我上次去京都是哪天？」", now))
+        self.assertIsNone(recall("我參加了讀書會。", now))
+
+    def test_history_review_scope_representative_pages_and_inconsistent_offset(self):
+        from unittest.mock import Mock
+        from open_llm_vtuber.experience_review import history_view
+
+        rows = [dict(record_id=str(i), version=1, applicable=i != 8, kind="event",
+                     progress_status="blocked" if i == 44 else "completed",
+                     occurred_start=f"2026-{12-i//28:02d}-{28-i%28:02d}")
+                for i in range(104)]
+        requests = []
+        api = Mock()
+
+        def owner(route, *, json):
+            requests.append(json)
+            self.assertEqual(route, "history/query")
+            self.assertEqual((json["role"], json["project"], json["purpose"], json["external"]),
+                             ("y", "art", "reference", True))
+            offset = json["offset"]
+            reply = Mock()
+            reply.json.return_value = dict(total=104, coverage="visible_records_only",
+                items=rows[offset:offset+100], next_offset=100 if offset == 0 else None)
+            return reply
+
+        api.post.side_effect = owner
+        result = history_view(api, "y", "art", "回顧我今年的進展", {})
+        self.assertEqual([r["offset"] for r in requests], [0, 100])
+        ids = {r["record_id"] for r in result["items"]}
+        self.assertTrue({"0", "44", "103"} <= ids)
+        self.assertNotIn("8", ids)
+        self.assertEqual(len(ids), 12)
+        self.assertEqual(result["omitted_from_prompt"], 92)
+        api.post.side_effect = None
+        api.post.return_value.json.return_value = dict(total=104, items=rows[:100], next_offset=0)
+        with self.assertRaisesRegex(ValueError, "cursor"):
+            history_view(api, "y", "art", "回顧", {})
+
+    def test_registered_receiver_does_not_change_source_identity(self):
+        with patch.object(pe, "_role_labels", {"actor_20": "Mira"}):
+            timeline = dict(items=[dict(sources=[dict(received_by_agent="actor_20"),
+                                                   dict(received_by_agent="unavailable")])])
+            pe._display_sources(timeline)
+            a, b = timeline["items"][0]["sources"]
+            self.assertEqual(a, {"received_by_agent": "actor_20", "receiver_name": "Mira"})
+            self.assertNotIn("receiver_name", b)

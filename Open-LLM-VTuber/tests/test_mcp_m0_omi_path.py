@@ -28,8 +28,7 @@ class OmiAgentPathTests(unittest.IsolatedAsyncioTestCase):
         agent._faster_first_response, agent._segment_method = False, 'regex'
         agent._to_text_prompt = lambda _: 'TSMC stock market'
         agent._compose_tool_route_text = lambda text: text
-        agent._to_messages = lambda _: []
-        agent._format_relevant_memory_prompt = lambda _: ''
+        agent._format_relevant_memory_prompt = lambda _, **kwargs: ''
         agent._llm = object.__new__(agent_module.OpenAICompatibleAsyncLLM)
         offered = []
         async def interaction(messages, tools, **kwargs):

@@ -183,6 +183,7 @@ class ServiceContext:
                     self.mcp_client,
                     self.tool_manager,
                     thinking_power=thinking_power,
+                    actor=getattr(self.character_config, "conf_uid", ""),
                 )
                 logger.info("ToolExecutor initialized for this session.")
             else:
@@ -278,7 +279,7 @@ class ServiceContext:
                         "conf_uid", "active_project_id", "live2d_model_name", "avatar",
                         "agent_config", "tts_preprocessor_config")))
 
-    async def prepare_config(self, config: Config, shared: "ServiceContext | None" = None):
+    async def prepare_config(self, config: Config, shared: "ServiceContext | None" = None, *, force_rebuild=False):
         """Stage outside the live context. A reused agent is updated only at publication."""
         role = config.character_config
         if getattr(config, "local_only", False):
@@ -288,7 +289,7 @@ class ServiceContext:
             provider = role.agent_config.agent_settings.basic_memory_agent.llm_provider
             validate_local_provider(provider, getattr(role.agent_config.llm_configs, provider).model_dump())
         persona = shared.persona if shared else resolve(role)
-        reuse = self.can_reuse_agent(config)
+        reuse = not force_rebuild and self.can_reuse_agent(config)
         candidate = copy(self)
         candidate.system_config = config.system_config
         candidate.character_config = self.character_config.model_copy(deep=True) if self.character_config else role
@@ -299,10 +300,17 @@ class ServiceContext:
                 setattr(candidate, key, getattr(shared, key))
         else:
             if not reuse:
-                candidate.live2d_model = Live2dModel(role.live2d_model_name)
+                try:
+                    candidate.live2d_model = Live2dModel("" if getattr(config, "headless", False) else role.live2d_model_name)
+                except (ValueError, OSError, KeyError):
+                    logger.warning("Live2D unavailable for {}", role.conf_uid)
+                    candidate.live2d_model = Live2dModel("")
             prompt = await candidate.construct_system_prompt(role, role.persona_prompt, persona=persona)
             candidate.init_asr(role.asr_config)
-            candidate.init_tts(role.tts_config)
+            if getattr(config, "silent", False):
+                candidate.tts_engine = None
+            else:
+                candidate.init_tts(role.tts_config)
             candidate.init_vad(role.vad_config)
             candidate.init_translate(role.tts_preprocessor_config.translator_config)
         candidate.config = config

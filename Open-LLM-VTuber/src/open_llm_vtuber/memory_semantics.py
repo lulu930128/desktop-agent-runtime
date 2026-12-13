@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import os
-from functools import lru_cache
 from pathlib import Path
+
+from .memory_profile import LocalProfile
 
 
 class LocalEncoder:
@@ -16,7 +17,15 @@ class LocalEncoder:
         import onnxruntime as ort
         from tokenizers import Tokenizer
 
-        self.tokenizer = Tokenizer.from_file(str(tokenizer))
+        data, vocab = model.read_bytes(), tokenizer.read_bytes()
+        digest = hashlib.sha256(b"masked-mean-v1")
+        digest.update(data)
+        digest.update(vocab)
+        self.revision = digest.hexdigest()
+        if (model.parent.name.casefold() == "companion-e8f8c211"
+                and self.revision != "4643b697e080728286a2344df54c1b10447ddc693f0fd212542c9b37ee5efda3"):
+            raise ValueError("Unverified companion profile")
+        self.tokenizer = Tokenizer.from_str(vocab.decode("utf-8"))
         self.tokenizer.enable_truncation(
             max_length=128
         )  # MiniLM sentence-transformers profile
@@ -26,14 +35,8 @@ class LocalEncoder:
             os.environ.get("KURO_MEMORY_ENCODER_THREADS", "1")
         )
         self.session = ort.InferenceSession(
-            str(model), sess_options=options, providers=["CPUExecutionProvider"]
+            data, sess_options=options, providers=["CPUExecutionProvider"]
         )
-        digest = hashlib.sha256(b"masked-mean-v1")
-        for path in (model, tokenizer):
-            with path.open("rb") as f:
-                for block in iter(lambda: f.read(1024 * 1024), b""):
-                    digest.update(block)
-        self.revision = digest.hexdigest()
 
     def encode(self, texts):
         import numpy as np
@@ -56,35 +59,7 @@ class LocalEncoder:
         ).astype("<f4")
 
 
-@lru_cache(maxsize=1)
-def _load(model, tokenizer, stamps):
-    return LocalEncoder(model, tokenizer)
-
-
-def local_encoder():
-    configured = os.getenv("KURO_MEMORY_ENCODER_DIR")
-    if not configured:
-        return None
-    root = Path(configured).resolve()
-    model, tokenizer = root / "model_quint8_avx2.onnx", root / "tokenizer.json"
-    try:
-        return _load(
-            model,
-            tokenizer,
-            (
-                model.stat().st_mtime_ns,
-                tokenizer.stat().st_mtime_ns,
-                os.getenv("KURO_MEMORY_ENCODER_THREADS"),
-            ),
-        )
-    except Exception as exc:
-        from loguru import logger
-
-        logger.warning(
-            "Local semantic encoder unavailable ({}); lexical retrieval active",
-            type(exc).__name__,
-        )
-        return None
+local_encoder = LocalProfile("ENCODER", LocalEncoder)
 
 
 def vector_schema(conn):

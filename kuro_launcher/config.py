@@ -367,6 +367,10 @@ class AppConfig:
     core_hubs: dict = field(default_factory=dict)
 
     @property
+    def agent_work_file(self) -> Path:
+        return self.open_llm_dir.parent / "local_state" / "agent-work" / "workspace.sqlite3"
+
+    @property
     def voice_url(self) -> str:
         return f"http://{self.tts_host}:{self.tts_port}"
 

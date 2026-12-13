@@ -13,6 +13,48 @@ from threading import Event
 from .qt_web_protocol import Rejected, error, attachments
 
 
+def today_diagnostics(result):
+    """Last native read for desktop diagnostics. No evidence, text or provider payloads."""
+    import re
+    if not isinstance(result, dict) or result.get("ok") is not True:
+        return {"ok": False}
+    data = result.get("canonical")
+    if not isinstance(data, dict) or not isinstance(data.get("sourceOverview"), list):
+        return {"ok": False}
+    def stamp(value):
+        if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z", value):
+            return value
+        return None
+    axes = {"availability": ("available", "partial", "missing", "offline", "auth_required", "unknown"),
+            "connection": ("connected", "disconnected", "auth_required", "unknown"),
+            "freshness": ("current", "stale", "unknown")}
+    items = {}
+    for row in data["sourceOverview"]:
+        if not isinstance(row, dict) or row.get("sourceId") not in (
+                "mail", "japanese_study", "english_study", "study", "omi"):
+            continue
+        source = items[row["sourceId"]] = {}
+        for key, allowed in axes.items():
+            source[key] = row.get(key) if row.get(key) in allowed else "unknown"
+        for key in ("enabled", "executionAvailable"):
+            if type(row.get(key)) is bool:
+                source[key] = row[key]
+        for key in ("evidenceCount", "itemCount", "returnedCount", "staleItemCount"):
+            count = row.get(key)
+            source[key] = count if type(count) is int and count >= 0 else None
+        source.update(observedAt=stamp(row.get("observedAt")), receivedAt=stamp(row.get("receivedAt")))
+        if row["sourceId"] == "mail":
+            source["lastAttemptAt"] = stamp(row.get("lastAttemptAt"))
+            if row.get("errorCode") in (
+                    "oauth_invalid_grant", "oauth_client_rejected", "oauth_scope_denied", "mail_auth_required",
+                    "oauth_request_rejected", "oauth_state_changed", "mail_configuration", "mail_transport",
+                    "mail_rate_limited", "mail_service_unavailable", "mail_response_invalid", "mail_request_rejected",
+                    "mail_operation_failed", "mail_permission_denied"):
+                source["errorCode"] = row["errorCode"]
+    return dict(ok=True, generatedAt=stamp(data.get("generatedAt")), complete=data.get("complete") is True,
+                sources=items)
+
+
 def today_projection(raw):
     if (raw.get("contract") != "kuro.core.today.v1" or type(raw.get("complete")) is not bool
             or not all(isinstance(raw.get(k), list) for k in ("items", "sections", "sourceStates", "limitations"))):

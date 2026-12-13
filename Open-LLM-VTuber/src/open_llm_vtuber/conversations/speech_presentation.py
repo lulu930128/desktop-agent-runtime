@@ -438,7 +438,7 @@ _SEMANTIC_FLAGS = {
     "stale": r"(?:資料|數據|來源|データ|情報).{0,8}(?:過期|陳舊|古い|古く|古かった|古さ)|\bstale\b|out.of.date",
     "partial": r"部分(?:成功|失敗|缺失)|(?:資料|結果|工具|データ).{0,8}(?:不全|不完整|一部のみ)|一部.{0,8}(?:失敗|欠落)|\bpartial(?:ly)?\s+(?:success|failure|data|results?)\b",
     "missing": r"(?:資料|數據|來源|結果|狀態|データ|結果|状態).{0,8}(?:缺失|缺少|不明|欠落|不足)|(?:missing|unknown|unavailable)\s+(?:data|source|results?|status)\b|(?:data|source|results?|status).{0,8}\b(?:missing|unknown|unavailable)\b|無法取得|取得でき(?:ません|ない)",
-    "negative": r"(?:不能|不可|不會|不建議|不要|不得|無法).{0,10}(?:執行|操作|下單|交易|重試|修改|使用|判定|視為|當成)|できません|できない|できず|してはいけません|禁止|\b(?:cannot|can't|mustn't|never|do not|don't)\s+(?:execute|run|trade|retry|modify|use|place|order|confirm)\b",
+    "negative": r"(?:不能|不可|不會|不建議|不要|不得|無法).{0,10}(?:執行|操作|下單|交易|重試|修改|使用|判定|視為|當成|作為)|(?:でき|使え)(?:ません|ない|ず)|してはいけません|禁止|\b(?:cannot|can't|mustn't|never|do not|don't)\s+(?:execute|run|trade|retry|modify|use|place|order|confirm)\b",
 }
 
 
@@ -454,6 +454,26 @@ def _semantic_flags(text: str) -> set[str]:
     return flags
 
 
+# A Japanese description of what's absent often names just the fields,
+# without repeating "data" after a whole list. This is evidence of omitted
+# content only, never of a retrieval failure or unknown execution status.
+_OMITTED_INFO_JA = re.compile(
+    r"(?:データ|結果|出典|情報|資料|項目|記録|手順|方法|根拠|詳細|内訳|条件|説明|内容|基準|注釈|ルール)"
+    r"(?:は|が|も|には|までは)(?:(?:含まれ|記載され|示され|載っ|書かれ)"
+    r"て(?:いない|いません|おらず|いなくて)|欠けてい(?:る|ます|て)|足り(?:ない|ません|ず))"
+    r"(?:ので|ため|から|よ|ね)?(?=[、。！？\s]|$)"
+)
+
+
+def _unspoken_flags(source: str, spoken: str) -> set[str]:
+    gaps = _semantic_flags(source) - _semantic_flags(spoken)
+    if "missing" in gaps and _OMITTED_INFO_JA.search(spoken):
+        markers = re.findall(_SEMANTIC_FLAGS["missing"], source, re.I)
+        if markers and all(m.endswith(("缺少", "缺失", "欠落", "不足")) for m in markers):
+            gaps.remove("missing")
+    return gaps
+
+
 def _status_conflict(source: str, spoken: str) -> bool:
     """Detect explicit reversals, never infer a contradiction from missing words.
 
@@ -467,7 +487,7 @@ def _status_conflict(source: str, spoken: str) -> bool:
         "partial": r"(?:データ|資料|結果).{0,8}(?:完全|全部揃)|\bcomplete data\b",
         "missing": r"(?:データ|資料|結果).{0,8}(?:完全|全部揃)|\bcomplete data\b",
         "stale": r"(?:データ|資料).{0,8}(?:最新です|即時)|\bup.to.date\b",
-        "negative": r"(?:注文|取引|実行|使用|再試行)(?:が)?できます|\bcan (?:trade|execute|retry)\b",
+        "negative": r"(?:注文|取引|実行|使用|再試行)(?:が)?できます|使えます|\bcan (?:trade|execute|retry)\b",
     }
     flags = _semantic_flags(source)
     spoken_flags = _semantic_flags(spoken)
@@ -475,10 +495,29 @@ def _status_conflict(source: str, spoken: str) -> bool:
                for flag in flags)
 
 
+# A counted character is a different fact from a bare number, price or duration.
+# Match the whole numeral. In particular, never turn "一百二十" into "二十".
+_CHARACTER_COUNT = re.compile(
+    r"(?<![A-Za-z0-9_.+\-零〇一二兩两三四五六七八九十百千萬億])"
+    r"(?P<value>\d+|[一二兩两三四五六七八九]?十[一二三四五六七八九]?|[一二兩两三四五六七八九])"
+    r"\s*(?:[個个]字|文字|字元|字(?!不差|一句|一字|經|型|幕))"
+)
+_COUNT_DIGITS = str.maketrans("一二兩两三四五六七八九", "12223456789")
+
+
+def _character_count(match: re.Match) -> str:
+    digits = match["value"].translate(_COUNT_DIGITS)
+    if "十" in digits:
+        tens, units = digits.split("十")
+        return (tens or "1") + (units or "0")
+    return digits.lstrip("0") or "0"
+
+
 def _semantic_numbers(text: str) -> set[str]:
     value = unicodedata.normalize("NFKC", text).replace("−", "-")
     value = re.sub(r"(?<=\d)パーセント", "%", value)
-    numbers = set()
+    numbers = {"chars=" + _character_count(hit) for hit in _CHARACTER_COUNT.finditer(value)}
+    value = _CHARACTER_COUNT.sub(" ", value)
     for match in re.finditer(r"(?<![A-Za-z0-9_.])[-+]?\d+(?:,\d{3})*(?:\.\d+)?\s*%?", value):
         token = match[0].strip()
         percent = token.endswith("%")
@@ -1199,7 +1238,7 @@ class SpeechPolicyEngine:
             source = _semantic_prose(anchor["source"])
             if _status_conflict(source, text):
                 return reject("anchor_status_mismatch", "text")
-            if _semantic_flags(source) - _semantic_flags(text):
+            if _unspoken_flags(source, text):
                 diag.setdefault("soft_failures", []).append(dict(
                     rule_id="anchor_status_unverified", stage="required_anchor", anchor_index=index))
             if (_semantic_flags(source) & {"failure", "blocked"} and not _asserted_success(source)

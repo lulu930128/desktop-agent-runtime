@@ -177,6 +177,7 @@ class MCPClient:
         self.last_call_result: ToolResult | None = None
         self._send_text: Callable = send_text
         self._client_uid: str = client_uid
+        self.history_scope: tuple[str, str, str] | None = None
 
         if isinstance(server_registery, ServerRegistry):
             self.server_registery = server_registery
@@ -255,9 +256,19 @@ class MCPClient:
                 )
             )
         elif server.transport == "stdio":
+            env = stdio_environment(self.server_registery, server)
+            if server_name == "kuro-filesystem":
+                # Discovery has no user scope. Only the per-turn client can read.
+                actor, project, history = self.history_scope or ("", "", "")
+                env = dict(env or {}, KURO_HISTORY_ACTOR=actor, KURO_HISTORY_PROJECT=project,
+                           KURO_HISTORY_CURRENT=history)
+                for key in ("KURO_MEMORY_ROOT", "KURO_MEMORY_ENCODER_DIR",
+                            "KURO_MEMORY_ENCODER_THREADS", "KURO_MEMORY_RERANKER_DIR",
+                            "KURO_MEMORY_RERANKER_THREADS"):
+                    if key in os.environ:
+                        env[key] = os.environ[key]
             server_params = StdioServerParameters(
-                command=server.command, args=server.args,
-                env=stdio_environment(self.server_registery, server), cwd=server.cwd
+                command=server.command, args=server.args, env=env, cwd=server.cwd
             )
             # Server stderr may reflect credentials; keep it out of launcher logs.
             error_sink = connection_stack.enter_context(open(os.devnull, "w", encoding="utf-8"))
@@ -382,6 +393,11 @@ class MCPClient:
         started, monotonic = utc_now(), time.monotonic()
         identity = dict(execution_id=uuid.uuid4().hex, canonical_tool_id=canonical_id(server_name, tool_name),
                         server_id=server_name, wire_name=tool_name, started_at=started)
+        if server_name == "kuro-filesystem" and tool_name == "search_past_conversations":
+            actor = self.history_scope[0] if self.history_scope else ""
+            if not actor or not isinstance(tool_args, dict) or tool_args.get("conf_uid", "self") not in ("self", actor):
+                return ToolResult(**identity, status="failed", is_error=True, reason_code="history_actor_mismatch",
+                                  result_received=False, may_have_executed=False)
         if server_name in HTTP_READ_TOOLS and (tool_name not in HTTP_READ_TOOLS[server_name]
                 or not http_arguments_allowed(server_name, tool_args)):
             return ToolResult(**identity, status="failed", is_error=True, reason_code="http_tool_denied",

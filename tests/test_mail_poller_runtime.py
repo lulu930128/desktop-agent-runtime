@@ -67,6 +67,43 @@ class MailPollerRuntimeTests(unittest.TestCase):
         child.kill.assert_called_once()
         self.assertEqual(child.wait.call_count, 2)
 
+    def test_boot_proof_is_from_the_live_owner_after_lock_and_never_runs_a_provider(self):
+        import time
+        from kuro_launcher.runtime_revision import inventory
+        self.cfg.open_llm_dir = ROOT / "Open-LLM-VTuber"
+        private = self.root / "isolated"
+        runtime = MailPollerRuntime(self.cfg, Mock())
+        with patch.dict(os.environ, {"KURO_GMAIL_PRIVATE_DIR": str(private), "KURO_MAIL_BRIEFING_AUTO": "0"}):
+            try:
+                self.assertTrue(runtime.start())
+                pid = runtime.proc.pid
+                end = time.monotonic() + 15
+                while not runtime.boot_revision(pid) and runtime.proc.poll() is None and time.monotonic() < end:
+                    time.sleep(.02)
+                self.assertIsNone(runtime.proc.poll())
+                self.assertIsNone(runtime.boot_revision(pid + 1))
+                self.assertEqual(runtime.boot_revision(pid), inventory(ROOT, ("mail",))["mail"])
+                self.assertTrue((private / "mail_poller.lock").is_file())
+                self.assertFalse(self.cfg.core_mail_status_path.exists())
+                self.assertFalse(self.cfg.core_mail_work_path.exists())
+            finally:
+                runtime.stop()
+            self.assertIsNone(runtime.boot_revision(pid))
+
+    def test_bad_or_previous_child_receipt_cannot_be_attributed_to_new_process(self):
+        import io
+        runtime = MailPollerRuntime(self.cfg, Mock())
+        child = Mock(pid=12)
+        child.poll.return_value = None
+        runtime.proc = child
+        for line in (b"other-owner", b"kuro-mail-v1 12 shape\n", b"kuro-mail-v1 123 ffffffffffffffff\n"):
+            child.stdout = io.BytesIO(line)
+            runtime._read_boot(child)
+            self.assertIsNone(runtime.boot_revision(12))
+        previous = Mock(pid=12, stdout=io.BytesIO(b"kuro-mail-v1 12 ffffffffffffffff\n"))
+        runtime._read_boot(previous)
+        self.assertIsNone(runtime.boot_revision(12))
+
     def test_actual_synthetic_child_lifecycle_does_not_run_provider(self):
         script = self.cfg.open_llm_dir / "local_mcp/mail_poller.py"
         script.parent.mkdir(parents=True)

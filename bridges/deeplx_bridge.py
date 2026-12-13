@@ -1,6 +1,8 @@
 # bridges/deeplx_bridge.py
 from fastapi import FastAPI, Request
 from fastapi.responses import Response
+import hashlib
+from pathlib import Path
 import httpx
 import os
 import time
@@ -18,6 +20,20 @@ def _failure_reason(error):
 
 
 app = FastAPI()
+_original_openapi = app.openapi
+try:
+    _boot_revision = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
+except OSError:
+    _boot_revision = None
+
+
+def _openapi():
+    schema = _original_openapi()
+    schema["info"]["x-kuro-revision"] = _boot_revision
+    return schema
+
+
+app.openapi = _openapi
 
 # =======================
 # Config

@@ -44,7 +44,7 @@ class LLM(StatelessLLMInterface):
         Yields:
         - str: The content of each chunk from the model response.
         """
-        logger.debug(f"Generating completion for messages: {messages}")
+        logger.debug("Starting local model completion")
 
         try:
             # Add system prompt if provided
@@ -65,12 +65,16 @@ class LLM(StatelessLLMInterface):
             )
 
             # Process chunks
-            for chunk in chat_completion:
+            iterator = iter(chat_completion)
+            while True:
+                chunk = await asyncio.to_thread(next, iterator, None)
+                if chunk is None:
+                    break
                 if chunk.get("choices") and chunk["choices"][0].get("delta"):
                     content = chunk["choices"][0]["delta"].get("content", "")
                     if content:
                         yield content
 
         except Exception as e:
-            logger.error(f"Error in chat completion: {e}")
+            logger.error("Local completion failed ({})", type(e).__name__)
             raise

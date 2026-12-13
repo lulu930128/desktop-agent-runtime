@@ -3,6 +3,7 @@ import asyncio
 import copy
 import io
 import json
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
@@ -11,6 +12,7 @@ import test_speech_semantic_alignment as semantic
 from test_central_voice_client import health_response, audio_response
 from open_llm_vtuber.conversations import speech_recovery as recovery
 from open_llm_vtuber.tts import gpt_sovits_tts as central
+from open_llm_vtuber.conversations.tts_manager import TTSTaskManager
 from open_llm_vtuber.utils import stream_audio
 from pydub import AudioSegment
 
@@ -117,6 +119,48 @@ class RecoveryTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BusyRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_interrupt_releases_chat_but_keeps_voice_until_accepted_request_finishes(self):
+        engine = central.TTSEngine(voice_id="kuro")
+        manager = TTSTaskManager()
+        shared = asyncio.Lock()
+        await shared.acquire()
+        loop = asyncio.get_running_loop()
+        entered, drain = asyncio.Event(), threading.Event()
+
+        def accepted(*args):
+            loop.call_soon_threadsafe(entered.set)
+            if not drain.wait(5):
+                raise TimeoutError()
+            return "discard.wav"
+
+        with patch.object(engine, "_generate_attempt", side_effect=accepted) as generate, \
+             patch.object(engine, "remove_file") as remove:
+            turn = asyncio.create_task(manager._generate_audio(engine, "interrupted"))
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                turn.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(turn, 1)
+                manager.clear()
+                manager.release_speech(shared)
+                peer = asyncio.create_task(shared.acquire())
+                await asyncio.sleep(0)
+                self.assertFalse(peer.done())
+                remove.assert_not_called()
+            finally:
+                drain.set()
+            self.assertTrue(await asyncio.wait_for(peer, 2))
+            generate.assert_called_once()
+            remove.assert_called_once_with("discard.wav")
+            self.assertTrue(shared.locked())
+            shared.release()
+
+    async def test_release_without_inflight_returns_voice_immediately(self):
+        shared = asyncio.Lock()
+        await shared.acquire()
+        TTSTaskManager().release_speech(shared)
+        self.assertFalse(shared.locked())
+
     async def test_only_confirmed_busy_retries_and_cancel_stops_wait(self):
         engine = central.TTSEngine(voice_id='kuro')
         with patch.object(engine, '_generate_attempt', side_effect=[central.CentralVoiceBusy(), 'fixture.wav']) as generate, \

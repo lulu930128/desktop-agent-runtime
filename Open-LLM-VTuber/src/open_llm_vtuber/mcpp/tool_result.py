@@ -266,7 +266,13 @@ def failure_notice(event):
     if event.get("status") not in ("blocked", "error") or event.get("stage") == "provider":
         return ""
     code = event.get("reason_code", "")
-    if code == "confirmation_unavailable":
+    if code == "operation_pending":
+        label = "相同內容已有操作待核對，這次未重送"
+    elif code == "operation_id_conflict":
+        label = "操作識別已用於其他請求，這次未送出"
+    elif code == "operation_journal_unavailable":
+        label = "無法核對操作紀錄，這次未送出"
+    elif code == "confirmation_unavailable":
         label = "目前對話後端未採用此 Qt 啟動器的核准連線，操作未送出。請用原啟動器連回，或在其他工作階段結束後由同一啟動器啟動後端，再提出操作"
     elif code == "confirmation_context_changed":
         label = "核准後工作階段、政策或工具已變更，操作未送出。請在目前對話重新確認"

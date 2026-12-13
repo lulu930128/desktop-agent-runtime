@@ -25,11 +25,11 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
         APIRouter: Configured router with WebSocket endpoint.
     """
 
-    router = APIRouter()
     ws_handler = WebSocketHandler(default_context_cache)
+    router = APIRouter(lifespan=ws_handler.desktop.workspace.lifespan)
 
     @router.websocket("/client-ws")
-    async def websocket_endpoint(websocket: WebSocket, client_role: Optional[str] = None):
+    async def websocket_endpoint(websocket: WebSocket, client_role: Optional[str] = None, agent_id: Optional[str] = None):
         """WebSocket endpoint for client connections"""
         await websocket.accept()
         client_uid = str(uuid4())
@@ -38,7 +38,7 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
             await ws_handler.handle_new_connection(
                 websocket,
                 client_uid,
-                client_role=client_role,
+                client_role=client_role, agent_id=agent_id,
             )
             await ws_handler.handle_websocket_communication(websocket, client_uid)
         except WebSocketDisconnect:
@@ -83,7 +83,7 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
         if payload.get("action") == "settle":
             try:
                 return JSONResponse(await ws_handler.settle_profile_switch(
-                    str(payload.get("request_id") or ""), owner))
+                    str(payload.get("request_id") or ""), owner, target_client_uid))
             except RuntimeError as exc:
                 return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
 

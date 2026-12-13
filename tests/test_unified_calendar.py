@@ -352,7 +352,7 @@ class Unified(Fixture, unittest.TestCase):
                 ),
                 segment_method="regex",
             )
-            agent._format_relevant_memory_prompt = lambda _: ""
+            agent._format_relevant_memory_prompt = lambda _, **kwargs: ""
             return agent
 
         agent = make("first")

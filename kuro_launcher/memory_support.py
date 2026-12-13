@@ -5,6 +5,7 @@ from open_llm_vtuber.character_memory_manager import format_character_memories_f
 from open_llm_vtuber.character_memory_lifecycle import entry_status
 
 from .records import MemoryRecord
+from .memory_profiles import configure_memory_profiles
 
 
 MEMORY_STATUS_LABELS = {
@@ -18,6 +19,7 @@ MEMORY_STATUS_LABELS = {
 
 def ensure_character_memory_root(open_llm_dir: Path) -> None:
     os.environ["KURO_MEMORY_ROOT"] = str((open_llm_dir / "memories").resolve())
+    configure_memory_profiles(os.environ, open_llm_dir)
 
 
 def memory_status_from_entry(entry: dict) -> str:

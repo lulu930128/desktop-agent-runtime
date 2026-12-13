@@ -310,6 +310,18 @@ def infer_memory_delete_plan(user_text: str) -> MemoryDeletePlan:
 
     if re.search(r"(さっき|前の話|直前|前のターン).*(忘れて|覚えないで)",text):
         return MemoryDeletePlan(action="disable_recent_turn",skip_write=True,reasons=["previous user turn"])
+    # An opt-out may be the final sentence after a long account. Only
+    # deletion targets use the shortened command, never the opt-out check.
+    if re.search(
+        r"(?:^|[\s，。！？,;；.!?、])(?:並且|並|也|另外|同時)?\s*"
+        r"(?:這(?:次|件事|一輪|輪|段話|個)?|本次|以上)?(?:請你?|麻煩你?)?也?\s*"
+        r"(?:不要|別|不用)(?:幫我|再)?(?:記憶|記住|記下來|記下|寫入(?:長期)?記憶|存入(?:長期)?記憶)"
+        r"(?=$|[\s，。！？,;；.!?、]|這(?:個|次|件事|段|一輪))"
+        r"|(?:^|[\s。、])(?:これは|今回のことは)?覚えないで(?:ください)?(?:ね)?(?=$|[\s。、！])"
+        r"|\b(?:please\s+)?(?:do not|don['’]?t)\s+(?:save|remember|memorize)\s+(?:this|that)\b",
+        user_text, re.I,
+    ):
+        return MemoryDeletePlan(skip_write=True, reasons=["user asked not to write this turn"])
     skip_write = any(
         term in normalized
         for term in [
@@ -1202,7 +1214,7 @@ def process_character_memory_turn(
     notes = []
     observed_at = observed_at or _now_iso()
     namespaces = memory_namespaces(conf_uid, project_id)
-    delete_plan = infer_memory_delete_plan(user_text)
+    delete_plan = infer_memory_delete_plan(original_text)
     if delete_plan.skip_write:
         if backfill:
             return False, ["excluded:historical-command"]
@@ -1246,7 +1258,11 @@ def process_character_memory_turn(
             candidates = [c for c in candidates if c["source"] != "heuristic"] + semantic
         if backfill:
             candidates = [c for c in candidates if any(c is formed for formed in semantic)]
-        changed = False
+        # Fold the whole turn in order, including conflicts between its own clauses.
+        # Each namespace retains its own snapshot digest and CAS publication. A
+        # partial cross-namespace retry is idempotent by source turn and content.
+        stores = {}
+        modified = {}
         for candidate in candidates:
             content = str(candidate.get("content") or "")
             if _contains_sensitive_data(content):
@@ -1256,7 +1272,9 @@ def process_character_memory_turn(
                 level = "global_user"
             namespace = namespaces[1] if level == "global_user" else namespaces[-1] if level == "project" and project_id else conf_uid
             scope_id = {"global_user":"local-user","project":project_id,"thread":history_uid}.get(level,conf_uid)
-            store = _load_store(namespace)
+            if namespace not in stores:
+                stores[namespace] = _load_store(namespace)
+            store = stores[namespace]
             if turn_id and [conf_uid,history_uid,turn_id] in store.get("suppressed_spans", []):
                 continue
             evidence = dict(candidate.get("evidence") or {}, character_id=conf_uid, turn_id=turn_id,
@@ -1275,8 +1293,7 @@ def process_character_memory_turn(
                 evidence=evidence,
                 status=candidate.get("status", "active"),
             ):
-                _save_store(namespace, store)
-                changed = True
+                modified[namespace] = store
                 note_action = (
                     "pending"
                     if candidate.get("status") == "pending_confirmation"
@@ -1284,7 +1301,9 @@ def process_character_memory_turn(
                 )
                 notes.append(f"{note_action}:{candidate.get('source') or 'heuristic'}")
 
-        return changed, notes
+        for namespace, snapshot in modified.items():
+            _save_store(namespace, snapshot)
+        return bool(modified), notes
 
     if rule and semantic:
         # Revocation and authorization share the policy file lock. Classification
@@ -1405,7 +1424,8 @@ def finish_pending_turns(character, history, current_turn, live_input):
                             identity=user.get("turn_id","")
                             reply=rows[i+1] if i+1<len(rows) else {}
                             if identity and reply.get("turn_id")==identity and reply.get("completion")=="complete":
-                                turns[identity]=dict(user_text=user["content"],assistant_text=reply["content"],
+                                turns[identity]=dict(user_text=user["content"],
+                                    assistant_text="" if "experience_refs" in reply else reply["content"],
                                     previous_turn_id=previous,project_id=user.get("project_id",""),observed_at=user["timestamp"])
                             previous=identity
                         history_cache[uid]=(revision,turns)

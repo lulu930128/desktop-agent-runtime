@@ -3482,13 +3482,14 @@ async def handle_audio_output(
     return full_response
 
 
-async def send_conversation_start_signals(websocket_send: WebSocketSend) -> None:
+async def send_conversation_start_signals(websocket_send: WebSocketSend, *, turn_id: str = "") -> None:
     """Send initial conversation signals"""
     await websocket_send(
         json.dumps(
             {
                 "type": "control",
                 "text": "conversation-chain-start",
+                **({"turn_id": turn_id} if turn_id else {}),
             }
         )
     )
@@ -3524,6 +3525,8 @@ async def finalize_conversation_turn(
         await asyncio.gather(*tts_manager.task_list)
         await tts_manager._payload_queue.join()
         await websocket_send(json.dumps({"type": "backend-synth-complete"}))
+        if isinstance(tts_manager, TTSTaskManager):
+            tts_manager.audio_dispatched()
 
     if tts_manager.audio_output_count:
         try:

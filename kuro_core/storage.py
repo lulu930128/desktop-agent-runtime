@@ -144,51 +144,52 @@ class KuroCoreStore:
             return int(conn.execute("PRAGMA user_version").fetchone()[0])
 
     def ingest_observation(self, observation: Observation) -> IngestResult:
-        record = self._observation_record(observation)
-        with self._connect() as conn:
+        with self._connect() as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            try:
-                existing = conn.execute(
-                    """
-                    SELECT observation_id, semantic_hash
-                    FROM observations
-                    WHERE integration_id = ? AND idempotency_key = ?
-                    """,
-                    (observation.integration_id, observation.idempotency_key),
-                ).fetchone()
-                if existing is not None:
-                    if str(existing["semantic_hash"]) != observation.semantic_hash():
-                        raise IdempotencyConflictError(
-                            "Observation idempotency key was reused for different semantics: "
-                            f"{observation.integration_id}/{observation.idempotency_key}"
-                        )
-                    conn.commit()
-                    return IngestResult(
-                        created=False,
-                        observation_id=str(existing["observation_id"]),
-                    )
-                conn.execute(
-                    """
-                    INSERT INTO observations (
-                        observation_id, integration_id, kind, source_ref, title, summary,
-                        observed_at, received_at, availability_status, declared_freshness,
-                        connection_status, valid_until, idempotency_key, limitations_json,
-                        details_json, semantic_hash, schema_version, created_at
-                    ) VALUES (
-                        :observation_id, :integration_id, :kind, :source_ref, :title,
-                        :summary, :observed_at, :received_at, :availability_status,
-                        :declared_freshness, :connection_status, :valid_until,
-                        :idempotency_key, :limitations_json, :details_json,
-                        :semantic_hash, :schema_version, :created_at
-                    )
-                    """,
-                    record,
+            return self.insert_observation(conn, observation)
+
+    @staticmethod
+    def insert_observation(conn: sqlite3.Connection, observation: Observation) -> IngestResult:
+        """Use an existing owner transaction for atomic admission and accounting."""
+        if not conn.in_transaction:
+            raise RuntimeError("Observation insert requires a write transaction")
+        record = KuroCoreStore._observation_record(observation)
+        existing = conn.execute(
+            """
+            SELECT observation_id, semantic_hash
+            FROM observations
+            WHERE integration_id = ? AND idempotency_key = ?
+            """,
+            (observation.integration_id, observation.idempotency_key),
+        ).fetchone()
+        if existing is not None:
+            if str(existing["semantic_hash"]) != observation.semantic_hash():
+                raise IdempotencyConflictError(
+                    "Observation idempotency key was reused for different semantics: "
+                    f"{observation.integration_id}/{observation.idempotency_key}"
                 )
-                conn.commit()
-                return IngestResult(created=True, observation_id=observation.observation_id)
-            except Exception:
-                conn.rollback()
-                raise
+            return IngestResult(
+                created=False,
+                observation_id=str(existing["observation_id"]),
+            )
+        conn.execute(
+            """
+            INSERT INTO observations (
+                observation_id, integration_id, kind, source_ref, title, summary,
+                observed_at, received_at, availability_status, declared_freshness,
+                connection_status, valid_until, idempotency_key, limitations_json,
+                details_json, semantic_hash, schema_version, created_at
+            ) VALUES (
+                :observation_id, :integration_id, :kind, :source_ref, :title,
+                :summary, :observed_at, :received_at, :availability_status,
+                :declared_freshness, :connection_status, :valid_until,
+                :idempotency_key, :limitations_json, :details_json,
+                :semantic_hash, :schema_version, :created_at
+            )
+            """,
+            record,
+        )
+        return IngestResult(created=True, observation_id=observation.observation_id)
 
     def get_observation(self, observation_id: str) -> Observation | None:
         with self._connect() as conn:
@@ -196,7 +197,7 @@ class KuroCoreStore:
                 "SELECT * FROM observations WHERE observation_id = ?",
                 (observation_id,),
             ).fetchone()
-        return self._row_to_observation(row) if row is not None else None
+        return self.observation_from_row(row) if row is not None else None
 
     def list_observations(
         self,
@@ -215,7 +216,7 @@ class KuroCoreStore:
         args.append(limit)
         with self._connect() as conn:
             rows = conn.execute(sql, args).fetchall()
-        return [self._row_to_observation(row) for row in rows]
+        return [self.observation_from_row(row) for row in rows]
 
     def append_decision_trace(self, trace: DecisionTrace) -> None:
         record = {
@@ -269,7 +270,8 @@ class KuroCoreStore:
             rows = conn.execute(sql, args).fetchall()
         return [self._row_to_decision_trace(row) for row in rows]
 
-    def _observation_record(self, observation: Observation) -> dict[str, object]:
+    @staticmethod
+    def _observation_record(observation: Observation) -> dict[str, object]:
         return {
             "observation_id": observation.observation_id,
             "integration_id": observation.integration_id,
@@ -300,7 +302,8 @@ class KuroCoreStore:
             "created_at": isoformat_utc(utc_now()),
         }
 
-    def _row_to_observation(self, row: sqlite3.Row) -> Observation:
+    @staticmethod
+    def observation_from_row(row: sqlite3.Row) -> Observation:
         return Observation(
             observation_id=str(row["observation_id"]),
             integration_id=str(row["integration_id"]),

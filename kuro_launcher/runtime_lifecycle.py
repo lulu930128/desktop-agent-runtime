@@ -1,34 +1,12 @@
 """Launcher-owned capability state and bounded recovery, independent of the UI."""
-import hashlib
 import json
 import os
-import re
 from pathlib import Path
 import threading
 import time
 import uuid
 
-
-def source_revision(root: Path) -> str:
-    digest = hashlib.sha256()
-    paths = [root / 'launcher_qt.py', *(root / 'kuro_launcher').glob('*.py'),
-             *(root / 'Open-LLM-VTuber/src/open_llm_vtuber').rglob('*.py'),
-             *(root / 'pet-electron/src').rglob('*.js'),
-             *(root / 'pet-electron/renderer-dist/assets').glob('*.js')]
-    paths.extend((root / 'kuro_core').rglob('*.py'))
-    paths.extend((root / 'Open-LLM-VTuber/local_mcp').glob('*.py'))
-    paths.extend(p for p in (root / 'kuro_dpapi.py', root / 'Open-LLM-VTuber/tool_catalog.json') if p.is_file())
-    config = root / 'kuro_launcher.settings.yaml'
-    if config.is_file():
-        paths.append(config)
-    for path in sorted(paths):
-        digest.update(path.relative_to(root).as_posix().encode())
-        data = path.read_bytes()
-        if path == config:
-            # This live preference is read on every launch, including recovery.
-            data = re.sub(rb"(?m)^(?:pet_enabled:[^\n]*\n?)", b"", data.removeprefix(b"\xef\xbb\xbf"))
-        digest.update(data)
-    return digest.hexdigest()[:16]
+from .runtime_revision import inventory, revision, source_revision as source_revision
 
 
 class RuntimeLifecycle:
@@ -36,7 +14,9 @@ class RuntimeLifecycle:
         self.lock = threading.RLock()
         self.root, self.log = root, log
         self.boot_id = uuid.uuid4().hex
-        self.revision = source_revision(root)
+        self.boot_inputs = inventory(root)
+        self.disk_inputs = self.boot_inputs
+        self.revision = revision(self.boot_inputs)
         self.disk_revision = self.revision
         self.closing = False
         self.desired_running = False
@@ -46,6 +26,10 @@ class RuntimeLifecycle:
         self.retry_at = 0.0
         self.checked_at = 0.0
         self.voice = {'state': 'unknown', 'reason': '尚未檢查語音服務'}
+
+    def check_inputs(self, values):
+        self.disk_inputs = values
+        self.disk_revision = revision(values)
 
     def record(self, phase, reason=''):
         self.phase, self.reason = phase, reason
@@ -88,7 +72,7 @@ class RuntimeLifecycle:
     def snapshot(self):
         return {'contractVersion': 1, 'pid': os.getpid(), 'bootId': self.boot_id,
                 'sourceRevision': self.revision, 'diskRevision': self.disk_revision,
-                'restartRequired': self.revision != self.disk_revision,
+                'restartRequired': self.revision != self.disk_revision or None in self.disk_inputs.values(),
                 'desiredRunning': self.desired_running, 'phase': self.phase,
                 'reason': self.reason, 'recoveryAttempts': self.attempts,
                 'recoveryExhausted': self.attempts >= 2,

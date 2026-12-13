@@ -2,6 +2,8 @@ import os
 import re
 import json
 from .mcpp.privacy import safe_text
+from . import history_transcript as transcript
+from . import history_lifecycle as lifecycle
 from functools import wraps
 from pathlib import Path
 import tempfile
@@ -125,8 +127,12 @@ def _write_history(filepath, data):
     path = Path(filepath)
     fd, name = tempfile.mkstemp(prefix=".history-", dir=path.parent)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(data, stream, ensure_ascii=False, indent=2)
+        with os.fdopen(fd, "wb") as stream:
+            if (isinstance(data, list) and len(data) > 1 and isinstance(data[0], dict)
+                    and data[0].get("role") == "metadata" and path.parent.parent.name == "chat_history"):
+                stream.write(transcript.snapshot(data))
+            else:
+                stream.write(json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8"))
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(name, path)
@@ -142,7 +148,9 @@ def _indexed_change(operation):
             return operation(conf_uid, history_uid, *args, **kwargs)
         path = Path(_get_safe_history_path(conf_uid, history_uid))
         path.parent.mkdir(parents=True, exist_ok=True)
+        lifecycle.recover(path.parent)
         with store_lock(path,wait=True):
+            transcript.recover_locked(path)
             pending = path.parent / ".index-pending"
             pending.mkdir(exist_ok=True)
             (pending / path.name).touch()
@@ -166,7 +174,7 @@ def create_new_history(conf_uid: str) -> str:
     # Create history file with empty metadata
     try:
         filepath = os.path.join(conf_dir, f"{history_uid}.json")
-        initial_data = [_build_metadata(now_str)]
+        initial_data = [dict(_build_metadata(now_str), conversation_id=uuid.uuid4().hex)]
         _write_history(filepath, initial_data)
     except Exception as e:
         logger.error('Failed to create new history file; payload details omitted.')
@@ -190,6 +198,8 @@ def store_message(
     project_id: str = "",
     formation_rule: str | None = None,
     capture_live_source: bool = False,
+    experience_refs: tuple[str, ...] | None = None,
+    require_existing: bool = False,
 ):
     """Store a message in a specific history file
 
@@ -211,34 +221,35 @@ def store_message(
     filepath = _get_safe_history_path(conf_uid, history_uid)
     logger.debug(f"Storing {role} message to {filepath}")
 
-    history_data = []
-    previous_stat = Path(filepath).stat() if os.path.exists(filepath) else None
-    if previous_stat:
-        try:
-            with open(filepath, "r", encoding="utf-8") as f:
-                history_data = json.load(f)
-        except Exception:
-            logger.error(f"Failed to load history file: {filepath}")
-            raise ValueError("Unreadable history; preserving original file") from None
+    path = Path(filepath)
+    previous_stat = path.stat() if path.exists() else None
+    if require_existing and previous_stat is None:
+        raise FileNotFoundError("Selected conversation is no longer available")
+    try:
+        cursor, history_data = transcript.for_append(path, previous_stat, role, turn_id)
+    except (ValueError, OSError, TypeError):
+        raise ValueError("Unreadable history; preserving original file") from None
 
     original_content = content
     content = safe_text(content)
-    if not isinstance(history_data,list) or not all(isinstance(row,dict) for row in history_data):
-        raise ValueError("Invalid History source; preserving original")
-    if turn_id:
-        for index in range(len(history_data)-1,-1,-1):
+    if turn_id and (role, turn_id) in cursor.keys:
+        for index in range(len(history_data)-1, -1, -1):
             prior = history_data[index]
-            if prior.get("turn_id")!=turn_id or prior.get("role")!=role:
+            if prior.get("turn_id") != turn_id or prior.get("role") != role:
                 continue
-            if (prior.get("content"),prior.get("completion",""),prior.get("project_id",""))!=(content,completion,project_id):
+            if (prior.get("content"), prior.get("completion", ""), prior.get("project_id", "")) != (content, completion, project_id):
                 raise ValueError("Conflicting History turn identity")
-            previous = next((r.get("turn_id","") for r in reversed(history_data[:index]) if r.get("role")=="human"),"")
-            return {"previous_turn_id":previous,"observed_at":prior.get("timestamp","")}
-    metadata = _ensure_metadata_entry(history_data)
+            previous = next((r.get("turn_id", "") for r in reversed(history_data[:index]) if r.get("role") == "human"), "")
+            return {"previous_turn_id": previous, "observed_at": prior.get("timestamp", "")}
+    previous = cursor.human.get("turn_id", "")
+    metadata = _ensure_metadata_entry([dict(cursor.meta)] if cursor.meta else [])
+    if not metadata.get("conversation_id"):
+        metadata["conversation_id"] = uuid.uuid4().hex
     previous_title = metadata.get("title", "")
 
     now_str = _now_iso()
     new_item = {
+        "message_id": uuid.uuid4().hex,
         "role": role,
         "timestamp": now_str,
         "content": content,
@@ -246,10 +257,14 @@ def store_message(
 
     if turn_id:
         new_item.update(turn_id=turn_id, completion=completion, project_id=project_id)
-        if role == "human" and capture_live_source and original_content == content:
+        if role == "human" and capture_live_source:
             from . import personal_experience
             from .character_memory_manager import _contains_sensitive_data, infer_memory_delete_plan
-            if not _contains_sensitive_data(content) and not infer_memory_delete_plan(content).skip_write:
+            # Do not wait for a completed reply or the formation worker to suppress
+            # an opted-out statement. An interrupted turn may never have either.
+            if infer_memory_delete_plan(content).skip_write:
+                new_item["memory_excluded"] = True
+            elif original_content == content and not _contains_sensitive_data(content):
                 try:
                     grant = personal_experience.capture_grant(conf_uid, project_id, now_str)
                 except (OSError, ValueError, KeyError, TypeError):
@@ -259,8 +274,18 @@ def store_message(
                     new_item["central_grant"] = grant
                     new_item["source_history_id"] = history_uid
         elif role == "ai":
-            grant = next((row.get("central_grant") for row in reversed(history_data)
-                          if row.get("turn_id") == turn_id and row.get("role") == "human"), None)
+            if experience_refs is not None:
+                new_item["experience_refs"] = list(experience_refs)
+            source = {}
+            if previous == turn_id:
+                source = cursor.human
+            elif ("human", turn_id) in cursor.keys:
+                rows = history_data or json.loads(path.read_bytes())
+                source = next((r for r in reversed(rows)
+                               if r.get("turn_id") == turn_id and r.get("role") == "human"), {})
+            if source.get("memory_excluded"):
+                new_item["memory_excluded"] = True
+            grant = source.get("central_grant")
             if grant:
                 new_item["central_grant"] = grant
                 formation_rule = None
@@ -271,22 +296,12 @@ def store_message(
     if avatar is not None:
         new_item["avatar"] = avatar
 
-    history_data.append(new_item)
-
-    actual_messages = [msg for msg in history_data if msg.get("role") != "metadata"]
     metadata["updated_at"] = now_str
     metadata["last_message_at"] = now_str
-    metadata["message_count"] = len(actual_messages)
+    metadata["message_count"] = cursor.count + 1
     metadata["last_preview"] = _compact_text(content, max_len=88)
 
-    first_human = next(
-        (
-            msg
-            for msg in actual_messages
-            if msg.get("role") == "human" and isinstance(msg.get("content"), str)
-        ),
-        None,
-    )
+    first_human = cursor.first or (new_item if role == "human" else None)
     if first_human:
         if not metadata.get("title"):
             title = _derive_history_title(first_human.get("content", ""))
@@ -301,7 +316,7 @@ def store_message(
     created_intent = None
     if role == "human" and new_item.get("central_grant"):
         created_intent = personal_experience.stage(
-            conf_uid, history_uid, turn_id, project_id, now_str, new_item["central_grant"]
+            conf_uid, history_uid, turn_id, project_id, now_str, new_item["central_grant"], text=content
         )
     if role == "ai" and completion == "complete" and formation_rule is not None:
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", turn_id):
@@ -317,7 +332,7 @@ def store_message(
             _write_history(marker, job)
             created_intent = marker
     try:
-        _write_history(filepath, history_data)
+        cursor = transcript.publish(path, cursor, history_data, metadata, new_item, _write_history)
     except (OSError, ValueError, TypeError):
         # We still own the transcript lock. Only undo a new intent on a known
         # pre-replace failure. Never discard a prior retry or an uncertain commit.
@@ -326,7 +341,7 @@ def store_message(
                 path = Path(filepath)
                 unchanged = (not path.exists() if previous_stat is None
                              else os.path.samestat(previous_stat, path.stat()))
-                if unchanged:
+                if unchanged and not transcript.journal(path).exists():
                     created_intent.unlink(missing_ok=True)
             except OSError:
                 logger.warning("History publish failed; formation intent requires reconciliation")
@@ -335,13 +350,14 @@ def store_message(
         personal_experience.notify_worker()
     try:
         from .conversation_history_index import _CONVERSATION_HISTORY_INDEX
-        _CONVERSATION_HISTORY_INDEX.record_append(conf_uid,history_uid,previous_stat,Path(filepath),
-                                                   actual_messages,metadata.get("title",""),previous_title)
+        from .memory_episode import history_title
+        _CONVERSATION_HISTORY_INDEX.record_append(
+            conf_uid, history_uid, previous_stat, path, list(cursor.recent),
+            history_title(first_human, metadata.get("title", "")),
+            history_title(first_human, previous_title), start=cursor.count - len(cursor.recent))
     except Exception as exc:
         logger.warning("History index append pending ({})", type(exc).__name__)
     logger.debug(f"Successfully stored {role} message")
-    previous = next((m.get("turn_id", "") for m in reversed(actual_messages[:-1])
-                     if m.get("role") == "human"), "")
     return {"previous_turn_id": previous, "observed_at": now_str}
 
 
@@ -354,6 +370,7 @@ def read_memory_source(root: Path, actor: str, history: str, turn: str):
         return None
     candidates=[history]
     directory = (root / _get_safe_history_path(actor, history)).parent
+    lifecycle.recover(directory)
     from uuid import UUID
     try:
         identity = str(UUID(turn))
@@ -375,7 +392,8 @@ def read_memory_source(root: Path, actor: str, history: str, turn: str):
     for uid in dict.fromkeys(candidates):
         path = root / _get_safe_history_path(actor,uid)
         if path.is_file():
-            rows=json.loads(path.read_bytes())
+            current = transcript.recent(path, human_turn=turn)
+            rows = [current] if current else transcript.read_rows(path)
             for row in rows:
                 if row.get("role") in {"human","user"} and row.get("turn_id")==turn:
                     return {"history":uid,"observed_at":row.get("timestamp",""),"project_id":row.get("project_id",""),
@@ -394,9 +412,7 @@ def get_metadata(conf_uid: str, history_uid: str) -> dict:
         return {}
 
     try:
-        with open(filepath, "r", encoding="utf-8") as f:
-            history_data = json.load(f)
-
+        history_data = transcript.recent(Path(filepath), listing=True) or transcript.read_rows(filepath)
         if history_data and history_data[0]["role"] == "metadata":
             return history_data[0]
     except Exception as e:
@@ -424,6 +440,8 @@ def update_metadate(conf_uid: str, history_uid: str, metadata: dict) -> bool:
 
         if history_data and history_data[0]["role"] == "metadata":
             # Update existing metadata while preserving other fields
+            if "conversation_id" in metadata and metadata["conversation_id"] != history_data[0].get("conversation_id"):
+                return False
             history_data[0].update(metadata)
         else:
             # Create new metadata with timestamp if none exists
@@ -463,6 +481,7 @@ def get_history(conf_uid: str, history_uid: str, *, strict: bool = False) -> Lis
         return []
 
     filepath = _get_safe_history_path(conf_uid, history_uid)
+    lifecycle.recover(Path(filepath).parent)
 
     if not os.path.exists(filepath):
         if strict:
@@ -471,10 +490,7 @@ def get_history(conf_uid: str, history_uid: str, *, strict: bool = False) -> Lis
         return []
 
     try:
-        with open(filepath, "r", encoding="utf-8") as f:
-            history_data = json.load(f)
-            # Filter out metadata
-            return [msg for msg in history_data if msg["role"] != "metadata"]
+        return [msg for msg in transcript.read_rows(filepath) if msg["role"] != "metadata"]
     except Exception:
         if strict:
             raise
@@ -485,40 +501,111 @@ def get_history_timeline(conf_uid: str, history_uid: str, *, limit: int = 120, s
     """Canonical transcript projection including runtime-owned tool/memory events."""
     from .chat_event_manager import read_history_events
 
-    rows = [dict(message) for message in get_history(conf_uid, history_uid, strict=strict)
-            if message.get("role") not in {"metadata", "system"}]
-    for event in read_history_events(conf_uid, history_uid, limit=limit, strict=strict):
+    try:
+        rows = transcript.recent(Path(_get_safe_history_path(conf_uid, history_uid)), limit=limit)
+    except FileNotFoundError:
+        rows = None
+    if rows is None:
+        rows = [dict(message) for message in get_history(conf_uid, history_uid, strict=strict)
+                if message.get("role") not in {"metadata", "system"}]
+    events = read_history_events(conf_uid, history_uid, limit=limit, strict=strict)
+    return _timeline(rows, events, limit)
+
+
+def _timeline(rows, events, limit):
+    for event in events:
         title = str(event.get("title") or event.get("type") or "事件")
         state = str(event.get("status") or "")
         summary = str(event.get("summary") or "")
         rows.append({"role": "event", "timestamp": event.get("timestamp", ""),
                      "content": f"{title} · {state}\n{summary}".strip(), "event": event})
 
-    def order(row):
-        try:
-            timestamp = datetime.fromisoformat(str(row.get("timestamp") or "").replace("Z", "+00:00")).timestamp()
-        except (ValueError, TypeError, OverflowError, OSError):
-            timestamp = 0.0
-        priority = 0 if row.get("role") in {"human", "user"} else 1 if row.get("role") == "event" else 2
-        return timestamp, priority
+    rows.sort(key=transcript.order)
+    return rows if limit is None else rows[-max(1, min(limit, 500)):]
 
-    return sorted(rows, key=order)[-max(1, min(limit, 500)):]
+
+def get_history_page(conf_uid: str, history_uid: str, *, page: int, revision: str, query: str):
+    """Local, explicit access to older entries. Index 0 is the newest page."""
+    from hashlib import sha256
+    from .chat_event_manager import read_history_events
+
+    if type(page) is not int or page < -1 or not isinstance(revision, str) or not isinstance(query, str):
+        raise ValueError("Invalid history page")
+    path = Path(_get_safe_history_path(conf_uid, history_uid))
+    events_path = path.with_suffix(".events.jsonl")
+    lifecycle.recover(path.parent)
+    with store_lock(path, wait=True):
+        transcript.recover_locked(path)
+        versions = (transcript.stamp(path.stat()),
+                    transcript.stamp(events_path.stat()) if events_path.is_file() else None)
+        digest = sha256(repr((conf_uid, history_uid, versions)).encode()).hexdigest()
+        if revision and revision != digest:
+            return {"changed": True}
+        raw = path.read_bytes()
+        events = read_history_events(conf_uid, history_uid, limit=None, strict=True, locked=True)
+    rows = _timeline([row for row in json.loads(raw) if row.get("role") not in {"metadata", "system"}],
+                     events, None)
+    size = 120
+    needle = query.strip().casefold()
+    matches = [i for i, row in enumerate(rows) if not needle or needle in str(row.get("content", "")).casefold()]
+    last = max(0, (len(matches) - 1) // size)
+    page = last if page == -1 else min(last, page)
+    end = len(matches) - page * size
+    start = max(0, end - size)
+    return dict(revision=digest, page=page, last=last, total=len(matches),
+                start=start+1 if matches else 0, end=end,
+                rows=[dict(role=rows[i].get("role"), timestamp=rows[i].get("timestamp"),
+                           content=rows[i].get("content", ""), number=i+1,
+                           contextPage=(len(rows)-1-i)//size) for i in matches[start:end]])
+
+
+def prepare_desktop_selection(conf_uid, history_uid, prepare_memory):
+    """Load one coherent conversation for both the UI and the model.
+
+    This runs outside the WS loop. A re-selection of the current conversation
+    does not replace the running context or touch the transcript again.
+    """
+    from .chat_event_manager import read_history_events
+    path = Path(_get_safe_history_path(conf_uid, history_uid))
+    lifecycle.recover(path.parent)
+    if path.is_symlink() or not path.is_file() or path.name not in os.listdir(path.parent):
+        raise FileNotFoundError("history_not_found_for_profile")
+    if prepare_memory is None:
+        return (dict(timeline=get_history_timeline(conf_uid, history_uid, strict=True),
+                     title=get_metadata(conf_uid, history_uid).get("title", "")), None)
+
+    with store_lock(path, wait=True):
+        transcript.recover_locked(path)
+        info = path.stat()
+        raw = path.read_bytes()
+        messages = json.loads(raw)
+        if not isinstance(messages, list) or not all(isinstance(m, dict) for m in messages):
+            raise ValueError("Invalid history source")
+        cursor = transcript.Cursor(path, info, raw, messages)
+        events = read_history_events(conf_uid, history_uid, limit=120, strict=True, locked=True)
+        metadata = _ensure_metadata_entry([dict(cursor.meta)] if cursor.meta else [])
+        metadata["last_opened_at"] = _now_iso()
+        pending = path.parent / ".index-pending"
+        pending.mkdir(exist_ok=True)
+        (pending / path.name).touch()
+        current = transcript.publish(path, cursor, messages, metadata, None, _write_history)
+        visible = [row for _, _, row in current.visible[-120:]]
+        try:
+            from .conversation_history_index import _CONVERSATION_HISTORY_INDEX
+            _CONVERSATION_HISTORY_INDEX.record_touch(conf_uid, history_uid, info, path)
+        except Exception as exc:
+            logger.warning("History touch pending index reconciliation ({})", type(exc).__name__)
+
+    memory = prepare_memory(messages, [e for e in events[-80:] if e.get("type") in {"omi_evidence", "tool_call"}])
+    return dict(timeline=_timeline(visible, events, 120), title=metadata.get("title", "")), memory
 
 
 def delete_history_path(path: Path) -> int:
     """Remove the paired transcript and events and invalidate derived recall under the same lock."""
     if not path.parent.is_dir():
         return 0
-    with store_lock(path,wait=True):
-        pending = path.parent / ".index-pending"
-        pending.mkdir(exist_ok=True)
-        (pending / path.name).touch()
-        count = 0
-        for source in (path.with_suffix(".events.jsonl"),path):
-            if source.exists():
-                source.unlink()
-                count += 1
-        return count
+    with lifecycle.changing(path):
+        return lifecycle.commit(path, None, _write_history)
 
 
 def delete_history(conf_uid: str, history_uid: str) -> bool:
@@ -578,6 +665,7 @@ def _history_list(conf_uid: str, *, strict: bool, resume_keys=None) -> List[dict
 
     histories = []
     conf_dir = _ensure_conf_dir(conf_uid)
+    lifecycle.recover(conf_dir)
     try:
         for filename in os.listdir(conf_dir):
             if not filename.endswith(".json"):
@@ -587,73 +675,72 @@ def _history_list(conf_uid: str, *, strict: bool, resume_keys=None) -> List[dict
             filepath = os.path.join(conf_dir, filename)
 
             try:
-                with open(filepath, "r", encoding="utf-8") as f:
-                    messages = json.load(f)
-                    if resume_keys is not None:
-                        resume_keys[history_uid] = _resume_key(messages, history_uid)
-                    metadata = _ensure_metadata_entry(messages)
+                messages = transcript.recent(Path(filepath), listing=True) or transcript.read_rows(filepath)
+                if resume_keys is not None:
+                    resume_keys[history_uid] = _resume_key(messages, history_uid)
+                metadata = _ensure_metadata_entry(messages)
 
-                    # Filter out metadata for checking if history is empty
-                    actual_messages = [
-                        msg for msg in messages if msg["role"] != "metadata"
-                    ]
+                # Filter out metadata for checking if history is empty
+                actual_messages = [
+                    msg for msg in messages if msg["role"] != "metadata"
+                ]
 
-                    latest_message = actual_messages[-1] if actual_messages else None
-                    first_human = next(
-                        (
-                            msg
-                            for msg in actual_messages
-                            if msg.get("role") == "human"
-                            and isinstance(msg.get("content"), str)
-                        ),
-                        None,
+                latest_message = actual_messages[-1] if actual_messages else None
+                first_human = next(
+                    (
+                        msg
+                        for msg in actual_messages
+                        if msg.get("role") == "human"
+                        and isinstance(msg.get("content"), str)
+                    ),
+                    None,
+                )
+                title = str(metadata.get("title") or "").strip()
+                if not title:
+                    title_seed = ""
+                    if first_human:
+                        title_seed = first_human.get("content", "")
+                    elif latest_message:
+                        title_seed = latest_message.get("content", "")
+                    title = _derive_history_title(title_seed) or "新對話"
+
+                summary_short = str(metadata.get("summary_short") or "").strip()
+                if not summary_short:
+                    summary_seed = ""
+                    if first_human:
+                        summary_seed = first_human.get("content", "")
+                    elif latest_message:
+                        summary_seed = latest_message.get("content", "")
+                    summary_short = _compact_text(summary_seed, max_len=72)
+
+                last_preview = str(metadata.get("last_preview") or "").strip()
+                if not last_preview and latest_message:
+                    last_preview = _compact_text(
+                        latest_message.get("content", ""), max_len=88
                     )
-                    title = str(metadata.get("title") or "").strip()
-                    if not title:
-                        title_seed = ""
-                        if first_human:
-                            title_seed = first_human.get("content", "")
-                        elif latest_message:
-                            title_seed = latest_message.get("content", "")
-                        title = _derive_history_title(title_seed) or "新對話"
 
-                    summary_short = str(metadata.get("summary_short") or "").strip()
-                    if not summary_short:
-                        summary_seed = ""
-                        if first_human:
-                            summary_seed = first_human.get("content", "")
-                        elif latest_message:
-                            summary_seed = latest_message.get("content", "")
-                        summary_short = _compact_text(summary_seed, max_len=72)
-
-                    last_preview = str(metadata.get("last_preview") or "").strip()
-                    if not last_preview and latest_message:
-                        last_preview = _compact_text(
-                            latest_message.get("content", ""), max_len=88
-                        )
-
-                    sort_ts = (
-                        str(metadata.get("updated_at") or "").strip()
-                        or (
-                            latest_message["timestamp"]
-                            if latest_message and latest_message.get("timestamp")
-                            else ""
-                        )
-                        or str(metadata.get("timestamp") or "").strip()
+                sort_ts = (
+                    str(metadata.get("updated_at") or "").strip()
+                    or (
+                        latest_message["timestamp"]
+                        if latest_message and latest_message.get("timestamp")
+                        else ""
                     )
-                    history_info = {
-                        "uid": history_uid,
-                        "title": title,
-                        "summary_short": summary_short,
-                        "last_preview": last_preview,
-                        "latest_message": latest_message,
-                        "timestamp": sort_ts or None,
-                        "created_at": metadata.get("created_at"),
-                        "updated_at": metadata.get("updated_at"),
-                        "last_opened_at": metadata.get("last_opened_at"),
-                        "is_empty": len(actual_messages) == 0,
-                    }
-                    histories.append(history_info)
+                    or str(metadata.get("timestamp") or "").strip()
+                )
+                history_info = {
+                    "uid": history_uid,
+                    "title": title,
+                    "summary_short": summary_short,
+                    "last_preview": last_preview,
+                    "latest_message": latest_message,
+                    "timestamp": sort_ts or None,
+                    "created_at": metadata.get("created_at"),
+                    "updated_at": metadata.get("updated_at"),
+                    "last_opened_at": metadata.get("last_opened_at"),
+                    "is_empty": len(actual_messages) == 0,
+                }
+                histories.append(history_info)
             except Exception as e:
                 logger.error('Error reading history file; payload details omitted.')
                 if strict:
@@ -727,16 +814,10 @@ def rename_history_file(
     new_filepath = _get_safe_history_path(conf_uid, new_history_uid)
 
     try:
+        lifecycle.recover(Path(old_filepath).parent)
         if os.path.exists(old_filepath):
-            from contextlib import ExitStack
-            with ExitStack() as locks:
-                for path in sorted({Path(old_filepath), Path(new_filepath)}):
-                    locks.enter_context(store_lock(path,wait=True))
-                    pending = path.parent / ".index-pending"
-                    pending.mkdir(exist_ok=True)
-                    (pending / path.name).touch()
+            with lifecycle.changing(Path(old_filepath), Path(new_filepath)):
                 directory = Path(old_filepath).parent
-                old_events = Path(old_filepath).with_suffix(".events.jsonl")
                 new_events = Path(new_filepath).with_suffix(".events.jsonl")
                 if not Path(old_filepath).is_file() or Path(new_filepath).exists() or new_events.exists():
                     return False
@@ -750,15 +831,7 @@ def rename_history_file(
                             locations.mkdir(parents=True, exist_ok=True)
                             location = locations / (str(UUID(row["turn_id"])) + ".json")
                             _write_history(location, {"histories": [new_history_uid, old_history_uid]})
-                moved_events = old_events.is_file()
-                if moved_events:
-                    os.rename(old_events, new_events)
-                try:
-                    os.rename(old_filepath, new_filepath)
-                except OSError:
-                    if moved_events:
-                        os.rename(new_events, old_events)
-                    raise
+                lifecycle.commit(Path(old_filepath), Path(new_filepath), _write_history)
             logger.info(
                 f"Renamed history file from {old_history_uid} to {new_history_uid}"
             )

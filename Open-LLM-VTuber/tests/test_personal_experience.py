@@ -34,6 +34,62 @@ class PersonalExperienceTests(unittest.TestCase):
                               project_id=project,capture_live_source=live)
         return turn
 
+    def test_role_preference_pins_only_declared_names_before_worker_restart(self):
+        original = {"mira": "old", "yuki": "peer", "other": "elsewhere"}
+        with patch.object(experience, "_role_aliases", original):
+            self.save("Mira可以叫我青禾，Yuki用正常名字就好。")
+            path, = experience.pending_dir(self.actor).glob("*.json")
+            job = json.loads(path.read_bytes())
+            self.assertNotIn("青禾", path.read_text(encoding="utf-8"))
+            self.assertNotIn("elsewhere", path.read_text(encoding="utf-8"))
+            source = experience.source_data(job)
+            with patch.object(experience, "_role_aliases", {"mira": "new", "yuki": "new_peer"}):
+                items = experience.findings(source["text"], job)
+                self.assertEqual([r["applies_to_roles"] for r in items], [["old"], ["peer"]])
+
+    def test_unregistered_nickname_before_restart_stays_unregistered(self):
+        with patch.object(experience, "_role_aliases", {}):
+            self.save("Mira可以叫我青禾。")
+        path, = experience.pending_dir(self.actor).glob("*.json")
+        job = json.loads(path.read_bytes())
+        with patch.object(experience, "_role_aliases", {"mira": "new"}):
+            self.assertEqual(experience.findings(experience.source_data(job)["text"], job), [])
+
+    def test_empty_roster_does_not_keep_a_prior_hosts_aliases(self):
+        from types import SimpleNamespace as NS
+        from open_llm_vtuber.desktop_sessions import DesktopSessions
+
+        primary = NS(conf_uid="a", character_name="A")
+        desktop = DesktopSessions.__new__(DesktopSessions)
+        desktop.profiles, desktop.failures = None, {}
+        config = NS(desktop_aliases={}, model_fields_set={"desktop_aliases"})
+        desktop.host = NS(default_context_cache=NS(character_config=primary, config=config))
+        with patch.object(experience, "_role_aliases", {"yuki": "former"}), patch.object(experience, "_role_labels", {}):
+            desktop.peers()
+            self.assertEqual(experience._role_aliases, {})
+            self.assertEqual(experience._role_labels, {"a":"A"})
+
+    def test_opt_out_never_reaches_capture_or_search_even_before_reply(self):
+        from open_llm_vtuber.conversation_history_index import ConversationHistoryIndex
+        index = ConversationHistoryIndex()
+        index.sync(self.actor)
+        for suffix, code in (("也不要記憶這次測試。", "nacre4318"), ("請不要記憶。", "hazel8770")):
+            with self.subTest(suffix=suffix):
+                prompt = "我今天完成了 " + code + " 的畫，不要另找資料，" + suffix
+                turn = self.save(prompt)
+                self.assertIsNone(history.get_history(self.actor, self.thread, strict=True)[-1].get("central_grant"))
+                self.assertNotIn(turn, (json.loads(p.read_bytes())["turn"]
+                                        for p in experience.pending_dir(self.actor).glob("*.json")))
+                self.assertFalse(index.search(self.actor, code, project_id=self.project))
+                # A different request can arrive while the first one has no reply yet.
+                self.save("我另有一個問題。", live=False)
+                history.store_message(self.actor, self.thread, "ai", "已經看到 " + code, turn_id=turn,
+                                      project_id=self.project, completion="complete")
+                self.assertFalse(index.search(self.actor, code, project_id=self.project))
+                index.sync(self.actor)
+                self.assertFalse(index.search(self.actor, code, project_id=self.project))
+                self.assertIn(prompt, [m["content"] for m in history.get_history(self.actor, self.thread, strict=True)])
+
     def test_only_live_selected_source_binds_ownership_before_reply(self):
         self.save("Synthetic replay",live=False)
         self.save("Wrong scope",project="other")
@@ -114,3 +170,91 @@ class PersonalExperienceTests(unittest.TestCase):
             self.assertNotIn("KURO_PERSONAL_EXPERIENCE_TOKEN", os.environ)
             with experience.client(experience.settings()) as api:
                 self.assertEqual(api.headers["X-Memory-Core-Token"],"fixture-only")
+
+    def dialogue(self):
+        from open_llm_vtuber.agent.agents.basic_memory_agent import BasicMemoryAgent
+        agent = BasicMemoryAgent.__new__(BasicMemoryAgent)
+        agent._short_term_memory_token_budget = 4200
+        agent._short_term_memory_min_recent_messages = 8
+        agent._memory_project_id = self.project
+        agent.set_memory_from_history(self.actor, self.thread)
+        return agent
+
+    def receipt(self, turn, status="no_new_record", **override):
+        from uuid import UUID, uuid5
+        path = experience.pending_dir(self.actor) / (str(UUID(turn)) + ".json")
+        job = json.loads(path.read_bytes())
+        source = experience.source_id(job)
+        receipt = dict(source_event_id=source, formation_revision=job["revision"],
+                       operation_id=str(uuid5(UUID(source), str(job["revision"]))), status=status, outputs=[])
+        experience.finish(path, {**receipt, **override})
+
+    def test_interrupt_and_aborted_generations_are_not_assistant_messages(self):
+        turn = self.save("只幫我取一個標題")
+        history.store_message(self.actor, self.thread, "ai", "incomplete", turn_id=turn,
+                              completion="interrupted", project_id=self.project)
+        history.store_message(self.actor, self.thread, "system", "[Interrupted by user]")
+        self.receipt(turn)
+        rows = self.dialogue()._pack_short_term_memory()
+        self.assertEqual([(r["role"], r["content"]) for r in rows], [("user", "只幫我取一個標題")])
+
+    def test_granted_work_is_scoped_short_term_dialogue_not_a_local_fact(self):
+        text, answer = "標題請用「晨星」開頭。", "晨星共研"
+        agent = self.dialogue()
+        turn = self.save(text)
+        agent._memory_turn_id = turn
+        agent._add_message(text, "user")
+        agent._add_message(answer, "assistant")
+        history.store_message(self.actor, self.thread, "ai", answer, turn_id=turn, completion="complete",
+                              project_id=self.project)
+        self.assertEqual([m["content"] for m in agent._pack_short_term_memory()], [text, answer])
+        self.receipt(turn)
+        for current in (agent, self.dialogue()):
+            self.assertEqual([m["content"] for m in current._pack_short_term_memory()], [text, answer])
+            self.assertIn(answer, current._compose_tool_route_text("上一個標題"))
+            current._memory_project_id = "other"
+            self.assertFalse(current._pack_short_term_memory())
+        self.assertTrue(experience.centrally_managed_turn(self.actor, turn))
+        self.assertFalse(experience.permits_dialogue("yumi_01", self.thread, self.project, turn))
+        self.assertTrue(history.rename_history_file(self.actor, self.thread, "renamed"))
+        agent.set_memory_from_history(self.actor, "renamed")
+        agent._memory_project_id = self.project
+        self.assertEqual([m["content"] for m in agent._pack_short_term_memory()], [text, answer])
+        agent.set_memory_from_history(self.actor, history.create_new_history(self.actor))
+        self.assertFalse(agent._pack_short_term_memory())
+
+    def test_submitted_experience_is_not_replayed_after_correction_or_exclusion(self):
+        text = "昨天我跟朋友吃飯。"
+        turn = self.save(text)
+        history.store_message(self.actor, self.thread, "ai", "【日文語練習｜jp-old】", turn_id=turn,
+                              completion="complete", project_id=self.project)
+        agent = self.dialogue()
+        self.assertFalse(agent._pack_short_term_memory())
+        self.assertIsNone(agent._open_japanese_exercise())
+        self.receipt(turn, "committed", outputs=[dict(id="record")])
+        self.assertFalse(agent._pack_short_term_memory())
+        self.assertNotIn(text, agent._compose_tool_route_text("剛才"))
+        for status, updates in (("excluded", {}), ("source_excluded", {}),
+                                ("no_new_record", {"operation_id": str(uuid4())}),
+                                ("no_new_record", {"outputs": [dict(id="hidden")]})):
+            turn = self.save("保護被排除的來源")
+            self.receipt(turn, status, **updates)
+            self.assertFalse(self.dialogue()._pack_short_term_memory())
+
+    def test_reformation_invalidates_cached_work_without_switching_threads(self):
+        turn = self.save("請整理標題")
+        self.receipt(turn)
+        agent = self.dialogue()
+        self.assertTrue(agent._pack_short_term_memory())
+        experience.reform_empty(self.actor, self.thread, turn, 1)
+        self.assertFalse(agent._pack_short_term_memory())
+        self.receipt(turn, "committed", outputs=[dict(id="formed")])
+        self.assertFalse(agent._pack_short_term_memory())
+
+    def test_no_other_history_for_immediate_reference(self):
+        agent = self.dialogue()
+        with patch("open_llm_vtuber.agent.agents.basic_memory_agent.format_past_conversations_for_prompt",
+                   return_value="UNRELATED") as snippets:
+            self.assertNotIn("UNRELATED", agent._format_relevant_memory_prompt("上一則題目是什麼？"))
+            snippets.assert_not_called()
+            self.assertIn("UNRELATED", agent._format_relevant_memory_prompt("上次其他討論提過什麼？"))

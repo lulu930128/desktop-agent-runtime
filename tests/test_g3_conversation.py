@@ -150,7 +150,12 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.handler.primary_outputs["qt"] = output
         task = asyncio.create_task(asyncio.sleep(60))
         self.handler.current_conversation_tasks["qt"] = task
-        await self.handler._handle_interrupt(self.qt, "qt", {"text": "launcher-interrupt"})
+        await self.handler._handle_interrupt(self.qt, "qt", {"speech_request_id": "late-stop"})
+        await asyncio.sleep(0)
+        self.assertFalse(task.done())
+        self.qt.send_text.assert_not_awaited()
+        await self.handler._handle_interrupt(self.qt, "qt", {"text": "launcher-interrupt",
+                                                              "speech_request_id": output.request_id})
         await asyncio.gather(task, return_exceptions=True)
         status = json.loads(self.qt.send_text.await_args.args[0])
         self.assertEqual((status["speech_request_id"], status["status"]), (output.request_id, "interrupted"))

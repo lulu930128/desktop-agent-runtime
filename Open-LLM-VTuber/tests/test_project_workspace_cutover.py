@@ -103,10 +103,17 @@ class WorkspaceCutoverTests(unittest.TestCase):
         spec.loader.exec_module(module)
         self.assertEqual([tool.name for tool in asyncio.run(module.mcp.list_tools())], ['search_past_conversations'])
         search = Mock(return_value=[{'history_uid': 'past', 'message_index': 2, 'content': 'fixture result'}])
-        with patch.object(module, '_search_past_conversations', search):
+        with patch.object(module, '_search_past_conversations', search), patch.dict(
+                module.os.environ, KURO_HISTORY_ACTOR='character-A', KURO_HISTORY_PROJECT='project-A'):
             result = module.search_past_conversations('query', 'character-A', 'current-history', 99)
+            with self.assertRaisesRegex(ValueError, 'history_actor_mismatch'):
+                module.search_past_conversations('query', 'character-B')
+            with patch.dict(module.os.environ, KURO_HISTORY_ACTOR=''):
+                with self.assertRaisesRegex(ValueError, 'history_actor_mismatch'):
+                    module.search_past_conversations('query', 'self')
         search.assert_called_once_with('character-A', 'query', exclude_history_uid='current-history',
-                                      include_current_history=False, max_snippets=12, token_budget=1200)
+                                      project_id='project-A', include_current_history=False,
+                                      max_snippets=12, token_budget=1200)
         self.assertIn('past#2', result)
         self.assertIn('conf_uid: character-A', result)
 

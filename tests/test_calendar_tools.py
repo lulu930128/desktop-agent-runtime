@@ -114,6 +114,23 @@ class Tools(Fixture, unittest.TestCase):
                 self.model = rows[-1]["results"][0]["content"]
                 return rows[-2]
 
+        from open_llm_vtuber.agent_workspace.store import Journal
+        from open_llm_vtuber.mcpp.operation_journal import OperationJournal
+
+        previous = None
+
+        def reconnect():
+            nonlocal previous, executor
+            if previous:
+                previous.close()
+            previous = Journal(self.path.parent / "agent-work.sqlite3")
+            self.addCleanup(previous.close)
+            connection = ToolExecutor(client, manager)
+            connection.reviews = executor.reviews
+            connection.bind_operations(OperationJournal(previous), "test")
+            executor = connection
+
+        reconnect()
         original = client.call_tool
 
         async def drop(*args, **kw):
@@ -150,6 +167,8 @@ class Tools(Fixture, unittest.TestCase):
         with patch.object(client, "call_tool", drop):
             await call("google_write", g)
         self.assertEqual(len(self.writes), 1)
+        reconnect()
+        self.assertEqual(len(executor.operations.pending("test")), 1)
         fresh = dict(
             g, operationId=str(uuid.uuid4()), scope="event", eventId=None, etag=None, originalStartTime=None
         )
@@ -170,6 +189,8 @@ class Tools(Fixture, unittest.TestCase):
         )
         with patch.object(client, "call_tool", drop):
             await call("local_schedule_write", local)
+        reconnect()
+        self.assertEqual(len(executor.operations.pending("test")), 1)
         new = dict(
             local, idempotencyKey="new", id=None, scope=None, expectedRevision=None, occurrenceDate=None
         )

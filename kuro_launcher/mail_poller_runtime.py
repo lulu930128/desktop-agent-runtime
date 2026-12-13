@@ -1,5 +1,6 @@
 """Launcher lifecycle owner for one exact Mail poller child; no provider imports."""
 import os
+import re
 import subprocess
 import threading
 
@@ -13,6 +14,30 @@ class MailPollerRuntime:
         self.cfg, self.log = cfg, log
         self.proc = None
         self.lock = threading.RLock()
+        self._boot = None
+
+    def _read_boot(self, child):
+        # The exact child's private stdout sends one receipt only after taking
+        # the owner lock. Do not infer adoption from a live PID or another MCP.
+        try:
+            line = child.stdout.readline(96)
+            if not isinstance(line, bytes):
+                return
+            match = re.fullmatch(rb"kuro-mail-v1 ([0-9]+) ([0-9a-f]{16})\r?\n", line)
+            if match and int(match[1]) == child.pid:
+                with self.lock:
+                    if self.proc is child:
+                        self._boot = match[2].decode("ascii")
+        except (OSError, ValueError):
+            pass  # Unknown is explicit in adoption status.
+        finally:
+            child.stdout.close()
+
+    def boot_revision(self, pid):
+        with self.lock:
+            if self.proc and self.proc.pid == pid and self.proc.poll() is None:
+                return self._boot
+        return None
 
     def child_environment(self):
         # Always suppress the Electron owner, including when Mail is disabled.
@@ -30,10 +55,13 @@ class MailPollerRuntime:
             env.update(self.child_environment())
             env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", LOGURU_LEVEL="ERROR")
             script = self.cfg.open_llm_dir / "local_mcp" / "mail_poller.py"
+            env["KURO_MAIL_BOOT_RECEIPT"] = "1"
+            self._boot = None
             self.proc = subprocess.Popen([_env_python(self.cfg.env_llm), "-B", str(script)],
                 cwd=self.cfg.root, env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 **windows_hidden_subprocess_kwargs())
+            threading.Thread(target=self._read_boot, args=(self.proc,), daemon=True, name="mail-boot").start()
             self.log(f"Mail poller child started: pid={self.proc.pid}")
             return True
 

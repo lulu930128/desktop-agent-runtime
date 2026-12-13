@@ -16,6 +16,7 @@ class Config(I18nMixin, BaseModel):
     launcher_profile_id: str = ""
     desktop_agents: Dict[str, dict] = Field(default_factory=dict, repr=False, exclude=True)
     desktop_aliases: Dict[str, str] = Field(default_factory=dict)
+    desktop_agent_failures: Dict[str, str] = Field(default_factory=dict)
     local_only: bool = False
     headless: bool = False
     silent: bool = False

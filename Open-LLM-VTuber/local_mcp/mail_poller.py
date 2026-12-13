@@ -155,9 +155,15 @@ def main() -> int:
     root.mkdir(parents=True, exist_ok=True)
     try:
         with _commit_lock(root / "mail_poller.lock", timeout=0.05):
+            args.owner_receipt = os.getenv("KURO_MAIL_BOOT_RECEIPT") == "1"
+            if args.owner_receipt:
+                from kuro_launcher.runtime_revision import inventory
+                stamp = inventory(CURRENT_DIR.parents[1], ("mail",))["mail"]
+                print(f"kuro-mail-v1 {os.getpid()} {stamp}", flush=True)
             run_loop(args)
     except MailStatusWriteError:
-        _print_json({"ok": False, "error_type": "mail_poller_already_owned"})
+        if os.getenv("KURO_MAIL_BOOT_RECEIPT") != "1":
+            _print_json({"ok": False, "error_type": "mail_poller_already_owned"})
         return 2
     return 0
 

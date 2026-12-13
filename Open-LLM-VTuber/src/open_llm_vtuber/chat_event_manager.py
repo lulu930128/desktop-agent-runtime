@@ -1,8 +1,12 @@
 import json
 import os
 import uuid
+import tempfile
+import shutil
+from contextlib import nullcontext
 from pathlib import Path
 from .character_memory_repository import store_lock
+from . import history_lifecycle as lifecycle
 from .mcpp.privacy import project, safe_text
 from datetime import datetime
 from typing import Any, Literal
@@ -18,11 +22,12 @@ HistoryEventType = Literal[
     "memory_update",
     "memory_skipped",
     "memory_deferred",
+    "conversation_interrupted",
 ]
 
 
 def _now_iso() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return datetime.now().astimezone().isoformat(timespec="microseconds")
 
 
 def _compact_text(value: Any, max_len: int = 360) -> str:
@@ -79,14 +84,32 @@ def store_history_event(
         transcript = Path(_get_safe_history_path(conf_uid, history_uid))
         if not transcript.parent.is_dir():
             return False
+        lifecycle.recover(transcript.parent)
         with store_lock(transcript, wait=True):
             if not transcript.is_file():
                 return False
-            with transcript.with_suffix(".events.jsonl").open("a", encoding="utf-8") as f:
-                f.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
+            # A partial JSONL record used to break strict reload of the entire
+            # conversation. Publish only complete events. Preserve prior bytes.
+            path = transcript.with_suffix(".events.jsonl")
+            fd, name = tempfile.mkstemp(prefix=".events-", dir=path.parent)
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    if path.is_file():
+                        with path.open("rb") as previous:
+                            shutil.copyfileobj(previous, stream)
+                            if stream.tell():
+                                previous.seek(-1, os.SEEK_END)
+                                if previous.read(1) != b"\n":
+                                    stream.write(b"\n")
+                    stream.write((json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.replace(name, path)
+            finally:
+                Path(name).unlink(missing_ok=True)
         return True
     except Exception as e:
-        logger.warning(f"Failed to store history event: {e}")
+        logger.warning("Failed to store history event ({})", type(e).__name__)
         return False
 
 
@@ -95,14 +118,17 @@ def read_history_events(
     history_uid: str,
     *,
     event_types: set[str] | None = None,
-    limit: int = 80,
+    limit: int | None = 80,
     strict: bool = False,
+    locked: bool = False,
 ) -> list[dict[str, Any]]:
     if not conf_uid or not history_uid:
         return []
 
     try:
         path = _event_path(conf_uid, history_uid)
+        if not locked:
+            lifecycle.recover(Path(path).parent)
     except Exception:
         if strict:
             raise
@@ -112,16 +138,18 @@ def read_history_events(
         return []
 
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            lines = f.read().splitlines()
+        owner = Path(_get_safe_history_path(conf_uid, history_uid))
+        with nullcontext() if locked else store_lock(owner, wait=True), open(path, "r", encoding="utf-8") as f:
+            # U+2028 and U+0085 are legitimate in JSON text. Only LF separates records.
+            lines = f.read().rstrip("\n").split("\n")
     except Exception as e:
-        logger.warning(f"Failed to read history events: {e}")
+        logger.warning("Failed to read history events ({})", type(e).__name__)
         if strict:
             raise
         return []
 
     events: list[dict[str, Any]] = []
-    for line in lines[-max(1, limit) :]:
+    for line in (lines if limit is None else lines[-max(1, limit) :]):
         line = line.strip()
         if not line:
             continue

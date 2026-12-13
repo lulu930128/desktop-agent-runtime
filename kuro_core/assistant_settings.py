@@ -1,7 +1,7 @@
 """Core-owned assistant preferences; no provider, speech or scheduler side effects.
 
 The existing Core database lease also owns this adjacent settings file. Reads do
-not create state. G1 persists intent; execution admission stays closed until G2.
+not create state. Execution needs an explicitly bound consumer.
 """
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ class AssistantSettings:
     def __init__(self, db_path):
         self.path = Path(db_path).absolute().with_suffix('.settings.json')
         self.lock = threading.RLock()
+        self.omi_status = None
 
     def _record(self):
         if self.path.resolve() != self.path or self.path.is_symlink():
@@ -65,18 +66,23 @@ class AssistantSettings:
         validate_settings(record['settings'])
         return record
 
-    @staticmethod
-    def _admission(settings, action):
+    def observation_policy(self):
+        with self.lock:
+            return self._record()["settings"]["omi"]
+
+    def _admission(self, settings, action):
         if action not in {'omi-observation', 'proactive-voice'}:
             return {'allowed': False, 'reason': 'unknown_action'}
         requested = settings['proactiveVoice'] if action == 'proactive-voice' else settings['omi']['enabled']
         reason = 'disabled' if not requested else 'execution_not_available_g1'
+        if action == 'omi-observation' and self.omi_status is not None:
+            return self.omi_status(settings["omi"])
         if action == 'omi-observation' and requested and settings['omi']['dailyQueryBudget'] == 0:
             reason = 'query_budget_zero'
         return {'allowed': False, 'requestedEnabled': requested, 'reason': reason}
 
     def admission(self, action):
-        """Backend decision boundary; an enabled preference never starts work in G1."""
+        """Report the effective owner gate without starting any work."""
         with self.lock:
             try:
                 return self._admission(self._record()['settings'], action)
@@ -85,12 +91,14 @@ class AssistantSettings:
 
     def runtime_policy(self):
         # Read persisted owner policy for every backend status/admission decision.
-        return {'consumer': 'kuro-core', 'executionAvailable': False,
-                'omi': self.admission('omi-observation'),
+        omi = self.admission('omi-observation')
+        return {'consumer': 'kuro-core', 'executionAvailable': omi.get('executionAvailable', False),
+                'omi': omi,
                 'proactiveVoice': self.admission('proactive-voice'),
                 'access': 'read_only', 'writes': 'confirmation_required',
                 'providerRefresh': False, 'paidLlm': False,
-                'queriesUsedToday': None, 'lastObservationAt': None}
+                'queriesUsedToday': omi.get('queriesUsedToday'),
+                'lastObservationAt': omi.get('lastObservationAt')}
 
     def read(self, query):
         if query:

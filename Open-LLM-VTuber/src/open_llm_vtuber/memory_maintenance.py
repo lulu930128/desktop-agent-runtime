@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import zipfile
 
@@ -29,6 +30,7 @@ from .character_memory_repository import (
     memory_namespaces,
 )
 from .chat_history_manager import _get_safe_history_path, _write_history
+from . import history_transcript as transcript
 from .conversation_history_index import (
     _CONVERSATION_HISTORY_INDEX,
     ConversationHistoryIndex,
@@ -167,7 +169,9 @@ def backfill(
                         if cached["status"] != "failed":
                             results[uid] = cached
                             continue
-                rows = json.loads(path.read_bytes())
+                rows = transcript.read_rows(path)
+                if file_digest(path) != revision:
+                    raise ValueError("source_changed")
                 selected, excluded, changed = _prepare(
                     rows, character, uid, project, include_legacy
                 )
@@ -197,6 +201,7 @@ def backfill(
                 written = eligible = 0
                 if apply and changed:
                     with store_lock(path):
+                        transcript.recover_locked(path)
                         if file_digest(path) != revision:
                             raise ValueError("source_changed")
                         pending = directory / ".index-pending"
@@ -357,7 +362,8 @@ def processing_status(root, character, project):
         }
 
 
-_ARCHIVE_VERSION = 2
+_ARCHIVE_VERSION = 3
+_WORK_MEMBER = "agent-work/workspace.snapshot.sqlite3"
 _TURN_FILE = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json"
 # Introduced version, discovery pattern, exact archive member grammar. Never
 # recursively collect private state, lock files, credentials or derived indexes.
@@ -376,6 +382,19 @@ _ARCHIVE_PATHS = (
 
 
 def _sources(root):
+    from . import history_lifecycle as lifecycle
+    for marker in root.glob("chat_history/*/" + lifecycle.PENDING):
+        if marker.resolve() != marker:
+            raise ValueError("History operation redirects")
+        lifecycle.recover(marker.parent)
+    # A backup must not certify a partially appended transcript or omit a
+    # durable intent. Join the owner before taking either inventory.
+    for marker in root.glob("chat_history/*/.append-pending/*.json"):
+        path = marker.parent.parent / marker.name
+        if marker.resolve() != marker or path.resolve() != path:
+            raise ValueError("History append source redirects")
+        with store_lock(path, wait=True):
+            transcript.recover_locked(path)
     files = sorted({p for _, pattern, _ in _ARCHIVE_PATHS for p in root.glob(pattern)})
     for path in files:
         if path.resolve() != path or not path.is_file():
@@ -383,18 +402,56 @@ def _sources(root):
     return files
 
 
-def backup(root, archive):
+def snapshot_workspace(source, target):
+    """SQLite online backup includes committed WAL frames and no live sidecars."""
+    from .agent_workspace.store import validate_database
+
+    source, target = Path(source).absolute(), Path(target)
+    if source.resolve(strict=True) != source or not source.is_file():
+        raise ValueError("Workspace source redirects")
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as live:
+        live.execute("PRAGMA query_only=ON")
+        live.execute("PRAGMA trusted_schema=OFF")
+        live.execute("BEGIN")
+        validate_database(live, full=True)
+        with target.open("xb"):
+            pass
+        with closing(sqlite3.connect(target)) as snapshot:
+            live.backup(snapshot)
+            if snapshot.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                raise ValueError("Workspace snapshot requires a single database")
+    _check_workspace(target)
+
+
+def _check_workspace(path):
+    from .agent_workspace.store import validate_database
+    # Check an isolated, closed copy. No worker, recovery, credentials or live requests.
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA query_only=ON")
+        validate_database(db, full=True)
+
+
+def backup(root, archive, *, workspace=None):
     root, archive = Path(root).resolve(strict=True), Path(archive).absolute()
-    if not (root / "chat_history").is_dir() and not (root / "memories").is_dir():
+    if workspace is None and not (root / "chat_history").is_dir() and not (root / "memories").is_dir():
         raise ValueError("Missing source roots")
     files = _sources(root)
-    manifest = {p.relative_to(root).as_posix(): file_digest(p) for p in files}
+    memory = {p.relative_to(root).as_posix(): file_digest(p) for p in files}
+    manifest = dict(memory)
+    version = _ARCHIVE_VERSION if workspace is not None else 2
     with tempfile.TemporaryDirectory(dir=archive.parent) as tmp:
         staging = Path(tmp) / "snapshot.zip"
+        if workspace is not None:
+            snapshot = Path(tmp) / "workspace.snapshot.sqlite3"
+            snapshot_workspace(workspace, snapshot)
+            manifest[_WORK_MEMBER] = file_digest(snapshot)
         with zipfile.ZipFile(staging, "x", compression=zipfile.ZIP_DEFLATED) as out:
             for path in files:
                 out.write(path, path.relative_to(root).as_posix())
-            if manifest != {
+            if workspace is not None:
+                out.write(snapshot, _WORK_MEMBER)
+            if memory != {
                 p.relative_to(root).as_posix(): file_digest(p) for p in _sources(root)
             }:
                 raise ValueError(
@@ -402,7 +459,7 @@ def backup(root, archive):
                 )
             out.writestr(
                 "manifest.json",
-                json.dumps({"version": _ARCHIVE_VERSION, "files": manifest}, sort_keys=True),
+                json.dumps({"version": version, "files": manifest}, sort_keys=True),
             )
         _verify_archive(staging)
         if os.name == "nt":
@@ -411,7 +468,8 @@ def backup(root, archive):
             )  # Windows rejects a destination created concurrently.
         else:
             os.link(staging, archive)
-    return {"files": len(files), "sha256": file_digest(archive)}
+    return {"files": len(manifest), "sha256": file_digest(archive),
+            "archive_version": version, "workspace": workspace is not None}
 
 
 def _verify_archive(archive):
@@ -421,15 +479,17 @@ def _verify_archive(archive):
             raise ValueError("Invalid archive manifest")
         version = manifest.get("version")
         files = manifest["files"]
-        if type(version) is not int or version not in (1, _ARCHIVE_VERSION) or sorted(src.namelist()) != sorted(
+        if type(version) is not int or version not in (1, 2, _ARCHIVE_VERSION) or sorted(src.namelist()) != sorted(
             [*files, "manifest.json"]
         ):
             raise ValueError("Archive inventory mismatch")
+        if (version >= 3) != (_WORK_MEMBER in files):
+            raise ValueError("Archive workspace coverage mismatch")
         allowed = re.compile("|".join(pattern for since, _, pattern in _ARCHIVE_PATHS if since <= version))
         seen = set()
         for name, expected in files.items():
             if (
-                not allowed.fullmatch(name)
+                (name != _WORK_MEMBER and not allowed.fullmatch(name))
                 or any(c in name for c in "\\:")
                 or any(
                     p in {".", ".."} or p.endswith((".", " ")) or Path(p).is_reserved()
@@ -439,7 +499,11 @@ def _verify_archive(archive):
             ):
                 raise ValueError("Invalid archive member")
             seen.add(name.casefold())
-            if hashlib.sha256(src.read(name)).hexdigest() != expected:
+            digest = hashlib.sha256()
+            with src.open(name) as member:
+                while chunk := member.read(1024 * 1024):
+                    digest.update(chunk)
+            if digest.hexdigest() != expected:
                 raise ValueError("Archive digest mismatch")
         return version, files
 
@@ -458,12 +522,14 @@ def restore(archive, destination):
             for name, expected in files.items():
                 target = staging / name
                 target.parent.mkdir(parents=True, exist_ok=True)
-                with target.open("xb") as out:
-                    out.write(src.read(name))
+                with src.open(name) as member, target.open("xb") as out:
+                    shutil.copyfileobj(member, out)
                 if file_digest(target) != expected:
                     raise ValueError("Restore verification failed")
+                if name == _WORK_MEMBER:
+                    _check_workspace(target)
         staging.rename(destination)
-    return {"files": len(files), "verified": True, "archive_version": version,
+    return {"files": len(files), "verified": True, "archive_version": version, "workspace": version >= 3,
             "limitations": ["experience_state_not_covered"] if version == 1 else []}
 
 
@@ -596,6 +662,9 @@ def main():
         cmd = commands.add_parser(action)
         cmd.add_argument("root", type=Path)
         cmd.add_argument("archive", type=Path)
+        if action == "backup":
+            cmd.add_argument("--workspace", type=Path, metavar="DB",
+                             help="Include a verified snapshot of this desktop work journal.")
     recovery = commands.add_parser("rebuild-copy")
     recovery.add_argument("root", type=Path)
     recovery.add_argument("destination", type=Path)
@@ -615,7 +684,7 @@ def main():
     cmd.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if args.action == "backup":
-        result = backup(args.root, args.archive)
+        result = backup(args.root, args.archive, workspace=args.workspace)
     elif args.action == "rebuild-copy":
         result = rebuild_copy(
             args.root, args.destination, args.character, projects=args.project

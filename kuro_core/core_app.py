@@ -18,10 +18,11 @@ class CoreApplication:
                  default_timezone="UTC", study_enabled=False, study_snapshot_path=None,
                  study_ttl_seconds=3600, study_max_bytes=2097152,
                  mail_enabled=False, mail_status_path=None, mail_ttl_seconds=1800, mail_max_bytes=65536,
-                 mail_work_path=None, mail_work_max_bytes=2097152, hubs=None):
+                 mail_work_path=None, mail_work_max_bytes=2097152, hubs=None, omi_reader=None, boot_inputs=None):
         if not instance_id:
             raise ValueError("Instance identity required")
         self.instance_id = instance_id
+        self.boot_inputs = boot_inputs or {}
         self.stop_event = threading.Event()
         self.integration_stop = threading.Event()
         self.integration_worker = None
@@ -40,7 +41,9 @@ class CoreApplication:
             self.schedule.instance_id=instance_id
             self.assistant_settings = AssistantSettings(self.schedule.store.path)
             from .omi_integration import OmiIntegration
-            self.integrations.register_readonly("omi", OmiIntegration(self.assistant_settings))
+            self.omi = OmiIntegration(self.assistant_settings, store=self.schedule.store,
+                                      reader=omi_reader, zone=default_timezone)
+            self.integrations.register_readonly("omi", self.omi)
             self.assistant_settings.register_routes(self.api)
             self.schedule.register_routes(self.api)
             self.integrations.register_routes(self.api)
@@ -73,6 +76,7 @@ class CoreApplication:
         self.stop_event.set()
         self.integration_stop.set()
         self.schedule.stop_event.set()
+        self.omi.close()
         self.integrations.close()
         self.api.stop()
         self.schedule.stop()
@@ -85,6 +89,7 @@ class CoreApplication:
         # Core-owned transport worker; never share Schedule's execution or stop event.
         while not self.integration_stop.is_set():
             try:
+                self.omi.tick(self.integration_stop)
                 self.integrations.background_read(self.integration_stop)
             except PermissionError:
                 # The affected Hub closes its admission permanently; no retry/bypass.
@@ -99,6 +104,7 @@ class CoreApplication:
         return {"service": "kuro-core", "contract": "kuro.core.api.v1",
                 "instanceId": self.instance_id, "pid": os.getpid(),
                 "sourceRoot": str(Path(__file__).resolve().parents[1]),
+                "bootInputs": self.boot_inputs,
                 "capabilities": {"schedule": self.schedule.status(),
                                  "assistantSettings": self.assistant_settings.runtime_policy(),
                                  "integrations": self.integrations.status(),

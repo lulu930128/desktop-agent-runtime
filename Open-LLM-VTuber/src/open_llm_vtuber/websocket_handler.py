@@ -23,6 +23,8 @@ from .chat_history_manager import (
     create_new_history,
     get_history,
     get_history_timeline,
+    prepare_desktop_selection,
+    get_history_page,
     delete_history,
     get_history_list,
     get_resume_history_uid,
@@ -30,7 +32,7 @@ from .chat_history_manager import (
     touch_history_opened,
 )
 from .chat_event_manager import read_history_events
-from .conversations.speech_presentation import SPEECH_EMOTIONS
+from .conversations.primary_output import PrimaryConversationOutput
 from .config_manager.utils import (
     scan_config_alts_directory,
     scan_bg_directory,
@@ -73,170 +75,6 @@ class WSMessage(TypedDict, total=False):
     display_text: Optional[dict]
 
 
-class PrimaryConversationOutput:
-    """One primary wait key per turn; Pet is only a presentation recipient."""
-
-    def __init__(self, send, subscribers, identity=None):
-        self.send = send
-        self.identity = dict(identity or {})
-        self.subscribers = subscribers
-        self.request_id = uuid4().hex
-        self.ending = False
-        self.pending = set()
-        self.completed = asyncio.Event()
-        self.synth_complete = False
-        self.playback_status = "completed"
-        self.audio_sequence = 0
-        self.speech_emotion = None
-        self.delivered_audio = {}
-        self.required_segments = set()
-        self.segment_seconds = {}
-        self.playback_progress = asyncio.Event()
-        self.segment_progress = {}
-        self.early_interrupts = set()
-        self.disconnected_recipients = set()
-        self.missing_segments = set()
-
-    @staticmethod
-    def presentation_payload(payload):
-        fields = {
-            "audio": ("audio", "display_text", "actions", "speech_status", "volumes", "slice_length", "segment_id", "display_append", "display_contract"),
-            "full-text": ("text",),
-            "backend-synth-complete": (),
-            "speech-status": ("status", "reason", "locale", "missing_segments", "missing_units"),
-            "force-new-message": (),
-        }
-        kind = payload.get("type")
-        if kind == "control":
-            if payload.get("text") not in {
-                "conversation-chain-start", "conversation-chain-end", "interrupt",
-                "interrupt-signal", "audio-play-start",
-            }:
-                return None
-            return {"type": kind, "text": payload["text"]}
-        if kind not in fields:
-            return None
-        return {"type": kind, **{key: payload[key] for key in fields[kind] if key in payload}}
-
-    async def __call__(self, raw):
-        original = json.loads(raw)
-        if original.get("type") == "control" and original.get("text") == "conversation-chain-end":
-            self.ending = True
-        # Bind the private turn cue to playable audio, never to display-only packets.
-        if original.get("type") == "emotion":
-            cue = original.get("emotion")
-            self.speech_emotion = cue if isinstance(cue, str) and cue in SPEECH_EMOTIONS else None
-        await self.send(json.dumps({**original, "conversation_scope": self.identity, "speech_request_id": self.request_id}, ensure_ascii=False)
-                        if self.identity else raw)
-        payload = self.presentation_payload(original)
-        if payload is None:
-            return
-        subscribers = dict(self.subscribers())
-        payload["request_id"] = self.request_id
-        if payload["type"] == "audio" and payload.get("audio"):
-            if self.speech_emotion:
-                payload["emotion"] = self.speech_emotion
-                if self.identity.get("conf_uid"):
-                    payload["actor"] = self.identity["conf_uid"]
-            if isinstance(payload.get("segment_id"), int):
-                segment = payload["segment_id"]
-                self.required_segments.add(segment)
-                self.segment_seconds[segment] = max(0.0, float(original.get("audio_seconds") or 0.0))
-            payload["sequence"] = self.audio_sequence
-            self.audio_sequence += 1
-        if payload["type"] == "backend-synth-complete":
-            self.synth_complete = True
-            # A newly connected Pet cannot acknowledge audio it never received.
-            self.pending = {uid for uid in subscribers if self.audio_sequence
-                            and self.delivered_audio.get(uid) == self.audio_sequence}
-            if self.pending & self.early_interrupts:
-                self.playback_status = "interrupted"
-                self.pending.difference_update(self.early_interrupts)
-            if not self.early_interrupts and (not self.pending or len(self.pending) != len(subscribers)):
-                self.playback_status = "unavailable"
-        for uid, socket in subscribers.items():
-            try:
-                await asyncio.wait_for(socket.send_text(json.dumps(payload)), timeout=2)
-                if payload["type"] == "audio" and payload.get("audio"):
-                    self.delivered_audio[uid] = self.delivered_audio.get(uid, 0) + 1
-                    logger.info("speech_delivery request_id={} segment={} seconds={}",
-                                self.request_id, payload.get("segment_id"), original.get("audio_seconds"))
-            except Exception:
-                logger.warning(f"Presentation delivery unavailable for {uid}; primary turn continues.")
-                self.disconnect(uid)
-        if self.synth_complete and not self.pending:
-            self.completed.set()
-
-    def observe_segment(self, uid, request_id, segment, phase):
-        if request_id != self.request_id or type(segment) is not int or segment not in self.required_segments:
-            return
-        if phase not in {"playing", "ended", "failed"} or uid not in self.subscribers():
-            return
-        progress = self.segment_progress.setdefault(uid, {})
-        if progress.get(segment) in {"ended", "failed"} or progress.get(segment) == phase:
-            return
-        progress[segment] = phase
-        self.playback_progress.set()
-        logger.info("speech_playback_segment request_id={} segment={} phase={}", request_id, segment, phase)
-
-    def acknowledge(self, uid, request_id, status="completed", ended_segments=None):
-        if request_id == self.request_id and uid in self.subscribers():
-            logger.info("speech_pet_receipt request_id={} status={}", request_id, status)
-        if not self.synth_complete and request_id == self.request_id and status == "interrupted" and uid in self.subscribers():
-            self.early_interrupts.add(uid)
-            if isinstance(ended_segments, list):
-                for segment in ended_segments:
-                    self.observe_segment(uid, request_id, segment, "ended")
-            return
-        if self.synth_complete and request_id == self.request_id and uid in self.pending:
-            if status not in {"completed", "failed", "interrupted"}:
-                return
-            if self.required_segments:
-                ended = {n for n in ended_segments if type(n) is int} if isinstance(ended_segments, list) else set()
-                missing = self.required_segments - ended
-                self.missing_segments.update(missing)
-                if missing and status in {"completed", "failed"}:
-                    status = "partial" if self.required_segments & ended else ("failed" if status == "failed" else "unconfirmed")
-            if status != "completed":
-                self.playback_status = status
-            self.pending.discard(uid)
-            if not self.pending:
-                self.completed.set()
-                self.playback_progress.set()
-
-    def disconnect(self, uid):
-        if uid in self.pending or uid in self.delivered_audio:
-            self.playback_status = "unavailable"
-            self.disconnected_recipients.add(uid)
-        self.delivered_audio.pop(uid, None)
-        self.pending.discard(uid)
-        if self.synth_complete and not self.pending:
-            self.completed.set()
-            self.playback_progress.set()
-
-    async def wait_for_playback(self):
-        # Existing Electron watchdog declares a stationary player failed after
-        # 15s. Budget the still outstanding measured media plus that stall window.
-        while not self.completed.is_set():
-            self.playback_progress.clear()
-            remaining = max((sum(seconds for n, seconds in self.segment_seconds.items()
-                                 if self.segment_progress.get(uid, {}).get(n) not in {"ended", "failed"})
-                             for uid in self.pending), default=0)
-            try:
-                await asyncio.wait_for(self.playback_progress.wait(), remaining + 15)
-            except asyncio.TimeoutError:
-                if not self.completed.is_set():
-                    self.playback_status = "timeout"
-                    break
-        if self.playback_status == "unavailable" and not self.delivered_audio:
-            self.missing_segments.update(self.required_segments)
-        for uid in self.pending | self.early_interrupts | self.disconnected_recipients:
-            self.missing_segments.update(n for n in self.required_segments if
-                                         self.segment_progress.get(uid, {}).get(n) != "ended")
-        return {"type": "frontend-playback-complete", "request_id": self.request_id,
-                "status": self.playback_status, "missing_segments": sorted(self.missing_segments)}
-
-
 class WebSocketHandler:
     """Handles WebSocket connections and message routing"""
 
@@ -259,6 +97,8 @@ class WebSocketHandler:
         self._connecting_roles: Dict[str, str] = {}
         self._history_replies: dict[str, dict[str, tuple[str, dict]]] = {}
         self._message_handlers = self._init_message_handlers()
+        from .desktop_sessions import DesktopSessions
+        self.desktop = DesktopSessions(self)
 
     @staticmethod
     def _history_identity(context) -> dict:
@@ -316,6 +156,23 @@ class WebSocketHandler:
                 await websocket.send_text(json.dumps(reply, ensure_ascii=False))
             return
         operation = data["type"]
+        if operation == "fetch-history-list" and "page" in data:
+            current = getattr(context, "history_uid", "") or ""
+            if not current or current != data.get("expected_history_uid"):
+                await fail("history_selection_changed")
+                return
+            try:
+                page = await asyncio.to_thread(get_history_page, identity["conf_uid"], current, **data["page"])
+            except (TypeError, ValueError, OSError):
+                await fail("history_operation_failed")
+                return
+            if (self.client_contexts.get(client_uid) is not context or self._history_identity(context) != identity
+                    or getattr(context, "history_uid", "") != current):
+                await fail("history_context_changed")
+                return
+            response.update(type="history-list", current_history_uid=current, page=page)
+            await websocket.send_text(json.dumps(response, ensure_ascii=False))
+            return
         if operation != "fetch-history-list":
             idle, _reason = self._is_client_idle_for_switch(client_uid)
             if not idle:
@@ -326,14 +183,50 @@ class WebSocketHandler:
                 return
         uid = data.get("history_uid")
         try:
-            histories = get_history_list(identity["conf_uid"], strict=True)
+            compact = (operation == "fetch-and-set-history" and data.get("projection") == "timeline"
+                       and callable(getattr(type(context.agent_engine), "prepare_history_memory", None)))
+            switch = uid != getattr(context, "history_uid", None)
+            if compact:
+                if not isinstance(uid, str) or not uid:
+                    await fail("history_not_found_for_profile")
+                    return
+                agent = context.agent_engine
+                try:
+                    view, memory = await asyncio.to_thread(
+                        prepare_desktop_selection, identity["conf_uid"], uid,
+                        agent.prepare_history_memory if switch else None)
+                except FileNotFoundError:
+                    await fail("history_not_found_for_profile")
+                    return
+            elif operation in {"fetch-history-list", "fetch-and-set-history", "delete-history"}:
+                histories = await asyncio.to_thread(get_history_list, identity["conf_uid"], strict=True)
             if operation in {"fetch-and-set-history", "delete-history"}:
-                if not isinstance(uid, str) or uid not in {item["uid"] for item in histories}:
+                if (self.client_contexts.get(client_uid) is not context or self._history_identity(context) != identity
+                        or getattr(context, "qt_profile_switching", False) or not self._is_client_idle_for_switch(client_uid)[0]
+                        or data.get("expected_history_uid") != (getattr(context, "history_uid", "") or "")):
+                    await fail("history_context_changed")
+                    return
+                if not compact and (not isinstance(uid, str) or uid not in {item["uid"] for item in histories}):
                     await fail("history_not_found_for_profile")
                     return
             if operation == "fetch-history-list":
-                response.update(type="history-list", histories=histories,
-                                current_history_uid=getattr(context, "history_uid", "") or "")
+                current = getattr(context, "history_uid", "") or ""
+                timeline = (await asyncio.to_thread(get_history_timeline, identity["conf_uid"], current, strict=True)
+                            if current else [])
+                if (self.client_contexts.get(client_uid) is not context or self._history_identity(context) != identity
+                        or (getattr(context, "history_uid", "") or "") != current):
+                    await fail("history_context_changed")
+                    return
+                response.update(type="history-list", histories=histories, timeline=timeline,
+                                current_history_uid=current)
+            elif compact:
+                if context.agent_engine is not agent:
+                    await fail("history_context_changed")
+                    return
+                if switch:
+                    agent.apply_history_memory(identity["conf_uid"], uid, memory)
+                    context.history_uid = uid
+                response.update(type="history-data", history_uid=uid, projection="timeline", timeline_limit=120, **view)
             elif operation == "fetch-and-set-history":
                 # Reloading the visible timeline must not apply the same history twice.
                 messages = [msg for msg in get_history(identity["conf_uid"], uid, strict=True)
@@ -403,6 +296,7 @@ class WebSocketHandler:
                 return None, connected_clients, f"Client {client_uid} is not a controllable frontend session."
             return client_uid, connected_clients, None
 
+        controllable_clients = [uid for uid in controllable_clients if uid not in self.desktop.parents]
         if len(controllable_clients) == 1:
             return controllable_clients[0], connected_clients, None
         if len(controllable_clients) == 0:
@@ -534,6 +428,7 @@ class WebSocketHandler:
 
     def get_launcher_status(self, client_uid: Optional[str] = None) -> dict:
         from .personal_experience import runtime_status
+        from .memory_profile import retrieval_status
         self._prune_finished_tasks()
         resolved_client_uid, connected_clients, resolve_error = (
             self._resolve_launcher_target(client_uid)
@@ -542,6 +437,8 @@ class WebSocketHandler:
         payload = {
             "ok": True,
             "connected_client_count": len(connected_clients),
+            "agents": self.desktop.status(),
+            "agent_work": self.desktop.workspace.status(),
             "connected_client_uids": connected_clients,
             "client_roles": {
                 client_uid: self.client_roles.get(client_uid, "frontend")
@@ -555,6 +452,8 @@ class WebSocketHandler:
             "default_persona": self.default_context_cache.persona_status(),
             "backend_pid": os.getpid(),
             "personal_experience": runtime_status(),
+            "history_retrieval": retrieval_status(),
+            "boot_inputs": self.desktop.boot_inputs,
             "profile_owner": self._profile_owner,
             "default_profile_id": getattr(getattr(self.default_context_cache, "config", None), "launcher_profile_id", ""),
             "switches_in_flight": sorted(self._switches_in_flight),
@@ -583,6 +482,15 @@ class WebSocketHandler:
 
         context = self.client_contexts.get(resolved_client_uid)
         if context:
+            if resolved_client_uid in self.desktop.parents:
+                # For profile reconciliation report this agent's cached profile
+                # separately from the desktop startup actor.
+                payload["startup_conf_uid"] = payload["default_conf_uid"]
+                payload["default_profile_id"] = context.config.launcher_profile_id
+                payload["default_conf_name"] = context.character_config.conf_name
+                payload["default_conf_uid"] = context.character_config.conf_uid
+                payload["default_persona"] = context.persona_status()
+                payload["default_active_project_id"] = context.character_config.active_project_id
             payload["profile_id"] = getattr(getattr(context, "config", None), "launcher_profile_id", "")
             payload["persona"] = context.persona_status()
             payload["character_name"] = getattr(context.character_config, "character_name", "")
@@ -726,13 +634,13 @@ class WebSocketHandler:
                 "message": f"Memory prompt refreshed by {trigger_source}.",
             }
 
-    async def settle_profile_switch(self, request_id: str, owner: str) -> dict:
+    async def settle_profile_switch(self, request_id: str, owner: str, target_client_uid=None) -> dict:
         """Serialize a lost response with publication and fence a still-undelivered POST."""
         if not request_id or owner != self._profile_owner:
             raise RuntimeError("Profile owner or request identity changed.")
         async with self._profile_lock:
             self._settled_switches.add(request_id)
-            return dict(self.get_launcher_status(), settled_request_id=request_id)
+            return dict(self.get_launcher_status(target_client_uid), settled_request_id=request_id)
 
     async def hot_switch_runtime_config(
         self,
@@ -742,6 +650,7 @@ class WebSocketHandler:
         trigger_source: str = "launcher",
         request_id: str = "",
         owner: str = "",
+        rebuild: bool = False,
     ) -> dict:
         if owner and owner != self._profile_owner:
             raise RuntimeError("Profile owner changed.")
@@ -754,7 +663,7 @@ class WebSocketHandler:
                 self._last_switch = dict(request_id=request_id, state="pending",
                                          requested_uid=role.get("conf_uid") if isinstance(role, dict) else None)
                 try:
-                    return await self._switch(runtime_config_data, target_client_uid, trigger_source)
+                    return await self._switch(runtime_config_data, target_client_uid, trigger_source, rebuild=rebuild)
                 except BaseException as exc:
                     if self._last_switch["state"] == "pending":
                         self._last_switch.update(state="rejected", error=type(exc).__name__)
@@ -762,7 +671,7 @@ class WebSocketHandler:
         finally:
             self._switches_in_flight.discard(request_id)
 
-    async def _switch(self, runtime_config_data, target_client_uid, trigger_source):
+    async def _switch(self, runtime_config_data, target_client_uid, trigger_source, *, rebuild=False):
         if not isinstance(runtime_config_data, dict):
             raise ValueError("runtime_config must be a JSON object.")
 
@@ -789,6 +698,12 @@ class WebSocketHandler:
         websocket = self.client_connections.get(resolved_client_uid)
         if resolved_client_uid and (not context or not websocket):
             raise RuntimeError("Target disconnected before profile switch.")
+        peer = resolved_client_uid in self.desktop.parents
+        if self.desktop.peers():
+            target = context or default
+            if (target.character_config.conf_uid != validated_config.character_config.conf_uid
+                    or bool(getattr(target.config, "local_only", False)) != validated_config.local_only):
+                raise RuntimeError("Select the existing agent before changing its profile.")
         staged = []
         events = []
 
@@ -799,16 +714,28 @@ class WebSocketHandler:
         if context:
             context.qt_profile_switching = True
         try:
-            first = await default.prepare_config(validated_config.model_copy(deep=True))
-            staged.append((default, first))
+            first_owner = context if peer else default
+            options = {"force_rebuild": True} if rebuild else {}
+            first = await first_owner.prepare_config(validated_config.model_copy(deep=True), **options)
+            staged.append((first_owner, first))
             if context:
-                active = await context.prepare_config(validated_config.model_copy(deep=True), shared=first)
-                staged.append((context, active))
+                if peer:
+                    active = first
+                else:
+                    active = await context.prepare_config(validated_config.model_copy(deep=True), shared=first, **options)
+                    staged.append((context, active))
                 if self.client_contexts.get(resolved_client_uid) is not context:
                     raise RuntimeError("Target disconnected during profile switch.")
                 if not self._is_client_idle_for_switch(resolved_client_uid)[0]:
                     raise RuntimeError("Conversation started during profile preparation.")
                 if active.agent_engine is context.agent_engine and context.history_uid:
+                    history_result = {"history_uid": context.history_uid}
+                elif (context.history_uid
+                      and active.character_config.conf_uid == context.character_config.conf_uid
+                      and active.character_config.active_project_id == context.character_config.active_project_id):
+                    # Reload the selected conversation, which need not be the newest.
+                    # Keep an unreadable source untouched and the old context live.
+                    await asyncio.to_thread(self._load_history_into_context, active, context.history_uid, strict=True)
                     history_result = {"history_uid": context.history_uid}
                 else:
                     history_result = await self._resume_latest_history_or_create(PendingHistory(), active)
@@ -816,7 +743,12 @@ class WebSocketHandler:
                                if owner.mcp_client and owner.mcp_client is not candidate.mcp_client]
             # No await between publications. Neither live agent was mutated during staging.
             ServiceContext.publish(staged)
+            if peer:
+                profile = validated_config.model_copy(deep=True)
+                profile.desktop_agents = {}
+                self.desktop.peers()[profile.character_config.conf_uid] = profile
             if context:
+                self.desktop.workspace.bind(context)
                 context.history_uid = active.history_uid
                 context.qt_history_context_id = uuid4().hex
             self._last_switch.update(state="adopted", content_digest=first.persona.content_digest)
@@ -925,6 +857,7 @@ class WebSocketHandler:
         client_uid: str,
         *,
         client_role: Optional[str] = None,
+        agent_id: Optional[str] = None,
     ) -> None:
         """
         Handle new WebSocket connection setup
@@ -945,6 +878,7 @@ class WebSocketHandler:
             ):
                 raise ValueError("Canonical Qt conversation frontend is exclusive.")
             if role == "pet-presentation":
+                self.desktop.bind_pet(client_uid, agent_id)
                 self.client_connections[client_uid] = websocket
                 self.client_roles[client_uid] = role
                 await self._handle_init_config_request(websocket, client_uid, {})
@@ -965,6 +899,9 @@ class WebSocketHandler:
             await self._send_initial_messages(
                 websocket, client_uid, session_service_context
             )
+
+            if role == "qt-primary":
+                await self.desktop.attach(client_uid, websocket)
 
             logger.info(
                 f"Connection established for client {client_uid} "
@@ -1105,6 +1042,16 @@ class WebSocketHandler:
         """
         msg_type = data.get("type")
         role = self.client_roles.get(client_uid, "frontend")
+        if msg_type == "agent-work":
+            if role == "qt-primary" and client_uid not in self.desktop.parents:
+                await self.desktop.workspace.command(websocket, client_uid, data)
+            return
+        if role == "qt-primary" and msg_type == "agent-input":
+            await self.desktop.route(client_uid, data)
+            return
+        if role == "qt-primary" and msg_type == "switch-config":
+            await websocket.send_text(json.dumps({"type": "error", "message": "launcher_profile_required"}))
+            return
         if msg_type == "tool-review-decision":
             context = self.client_contexts.get(client_uid)
             reviews = getattr(getattr(context, "tool_executor", None), "reviews", None)
@@ -1120,7 +1067,8 @@ class WebSocketHandler:
             await websocket.send_text(json.dumps({"type": "error", "message": "Console role cannot control conversations."}))
             return
         if (role == "qt-primary" and msg_type in {*MessageType.CONVERSATION.value, "mic-audio-data", "interrupt-signal"}
-                and any(key in data for key in ("client_uid", "conf_uid", "context_id", "history_uid"))):
+                and (client_uid in self.desktop.channels or client_uid in self.desktop.parents
+                     or any(key in data for key in ("client_uid", "conf_uid", "context_id", "history_uid")))):
             context = self.client_contexts[client_uid]
             current = self._history_identity(context)
             expected = {"client_uid": client_uid, "conf_uid": current["conf_uid"],
@@ -1138,8 +1086,10 @@ class WebSocketHandler:
                     output.acknowledge(client_uid, data.get("request_id"), data.get("status", "completed"), data.get("ended_segments"))
                 return
             if msg_type == "audio-play-start":
-                for output in self.primary_outputs.values():
-                    output.observe_segment(client_uid, data.get("request_id"), data.get("segment_id"), data.get("phase"))
+                for output in tuple(self.primary_outputs.values()):
+                    if output.request_id == data.get("request_id"):
+                        output.observe_segment(client_uid, output.request_id, data.get("segment_id"), data.get("phase"))
+                        break
                 return
         elif not (role == "qt-primary" and msg_type == "frontend-playback-complete"):
             message_handler.handle_message(client_uid, data)
@@ -1181,13 +1131,16 @@ class WebSocketHandler:
 
     async def handle_disconnect(self, client_uid: str) -> None:
         """Handle client disconnection"""
+        await self.desktop.detach(client_uid)
         context = self.client_contexts.get(client_uid)
         reviews = getattr(getattr(context, "tool_executor", None), "reviews", None)
         if reviews:
             reviews.disconnect()
         for output in self.primary_outputs.values():
             output.disconnect(client_uid)
-        self.primary_outputs.pop(client_uid, None)
+        departing = self.primary_outputs.pop(client_uid, None)
+        if departing is not None:
+            departing.end_notices()
         self._history_replies.pop(client_uid, None)
         group = self.chat_group_manager.get_client_group(client_uid)
         if group:
@@ -1217,12 +1170,14 @@ class WebSocketHandler:
             task = self.current_conversation_tasks[client_uid]
             if task and not task.done():
                 task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
             self.current_conversation_tasks.pop(client_uid, None)
 
-        # Call context close to clean up resources (e.g., MCPClient)
-        context = self.client_contexts.get(client_uid)
-        if context:
-            await context.close()
+        if context and hasattr(context, "close"):
+            try:
+                await context.close()
+            except Exception as exc:
+                logger.warning("Session cleanup failed ({})", type(exc).__name__)
 
         logger.info(f"Client {client_uid} disconnected")
         message_handler.cleanup_client(client_uid)
@@ -1300,21 +1255,32 @@ class WebSocketHandler:
         else:
             output = self.primary_outputs.get(client_uid)
             task = self.current_conversation_tasks.get(client_uid)
-            if output and (not task or task.done()):
+            if not output:
+                if self.client_roles.get(client_uid) == "qt-primary":
+                    return
+                await handle_individual_interrupt(
+                    client_uid=client_uid, current_conversation_tasks=self.current_conversation_tasks,
+                    context=context, heard_response=heard_response,
+                )
                 return
-            await handle_individual_interrupt(
-                client_uid=client_uid,
-                current_conversation_tasks=self.current_conversation_tasks,
-                context=context,
-                heard_response=heard_response,
-            )
-
-            if output:
-                # Retain the current request until the next turn or disconnect so
-                # the Pet can return its correlated interruption receipt.
-                await output(json.dumps({"type": "control", "text": "interrupt"}))
-                await output(json.dumps({"type": "speech-status", "status": "interrupted",
-                                         "reason": "user_interrupt"}))
+            if not task or task.done() or data.get("speech_request_id", output.request_id) != output.request_id:
+                return
+            # A primary interrupt carries no spoken transcript. Never trust a
+            # client-supplied string as an answer or save it to agent memory.
+            task.cancel()
+            history = context.history_uid
+            # Retain the current request for its correlated Pet receipt.
+            await output(json.dumps({"type": "control", "text": "interrupt"}))
+            await output(json.dumps({"type": "speech-status", "status": "interrupted",
+                                     "reason": "user_interrupt"}))
+            if history and output.turn_id:
+                from .chat_event_manager import store_history_event
+                await asyncio.to_thread(
+                    store_history_event, conf_uid=context.character_config.conf_uid,
+                    history_uid=history, event_type="conversation_interrupted", status="interrupted",
+                    title="已停止這一輪", compact_detail=False,
+                    detail={"turn_id": output.turn_id, "speech_request_id": output.request_id},
+                )
 
     async def _handle_history_list_request(
         self, websocket: WebSocket, client_uid: str, data: WSMessage
@@ -1430,10 +1396,18 @@ class WebSocketHandler:
             if task and not task.done():
                 await websocket.send_text(json.dumps({"type": "error", "message": "Conversation turn is already active."}))
                 return
+            actor = self.client_contexts[client_uid].character_config.conf_uid
+            if actor in self.desktop.paused:
+                await websocket.send_text(json.dumps({"type": "error", "message": "agent_paused"}))
+                return
+            # A direct question takes precedence over this actor's optional work reading.
+            reading = self.desktop.workspace.speaking.get(actor)
+            if reading:
+                reading.cancel()
+                await asyncio.gather(reading, return_exceptions=True)
             output = PrimaryConversationOutput(
                 websocket.send_text,
-                lambda: {uid: ws for uid, ws in self.client_connections.items()
-                         if self.client_roles.get(uid) == "pet-presentation"},
+                lambda: self.desktop.recipients(actor),
                 identity=({key: data[key] for key in ("client_uid", "conf_uid", "context_id", "history_uid")}
                           if "context_id" in data else None),
             )
@@ -1451,6 +1425,8 @@ class WebSocketHandler:
                                 history_uid=context.history_uid or "")
                 executor.reviews = ToolReviews.paired(
                     executor.reviews, data.get("review_verifier"), identity, websocket.send_text)
+            output.speech_lock = self.desktop.speech
+            output.playback_lock = self.desktop.playback
             self.primary_outputs[client_uid] = output
         await handle_conversation_trigger(
             msg_type=data.get("type", ""),
@@ -1525,7 +1501,7 @@ class WebSocketHandler:
         self, websocket: WebSocket, client_uid: str, data: WSMessage
     ) -> None:
         """Handle request for initialization configuration"""
-        context = self.client_contexts.get(client_uid)
+        context = self.client_contexts.get(client_uid) or self.desktop.presentation_context(client_uid)
         if not context:
             context = next(
                 (ctx for uid, ctx in self.client_contexts.items()

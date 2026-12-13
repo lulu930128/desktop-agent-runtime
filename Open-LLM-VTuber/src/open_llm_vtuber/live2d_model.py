@@ -30,7 +30,12 @@ class Live2dModel:
     ):
         self.model_dict_path: str = model_dict_path
         self.live2d_model_name: str = live2d_model_name
-        self.set_model(live2d_model_name)
+        if not live2d_model_name:
+            self.model_info = {}
+            self.emo_map = {}
+            self.emo_str = ""
+        else:
+            self.set_model(live2d_model_name)
 
     def set_model(self, model_name: str) -> None:
         """

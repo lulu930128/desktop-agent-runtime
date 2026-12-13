@@ -75,16 +75,20 @@ class TTSEngine(TTSInterface):
                     return None
                 await asyncio.sleep(CENTRAL_BUSY_RECHECK_SECONDS)
             except asyncio.CancelledError:
-                # The accepted HTTP request may finish, but it must never queue
-                # old speech or schedule a retry after interruption.
+                # The manager detaches us from the interrupted conversation,
+                # but holds the shared voice until this attempt actually drains.
+                # Never schedule a retry or publish audio from a cancelled turn.
                 def discard(task):
-                    try:
-                        path = task.result()
-                        if path:
-                            self.remove_file(path)
-                    except Exception:
-                        pass
+                    if not task.cancelled():
+                        try:
+                            path = task.result()
+                            if path:
+                                self.remove_file(path)
+                        except Exception:
+                            pass
+
                 work.add_done_callback(discard)
+                await asyncio.wait({work})
                 raise
 
     def __init__(

@@ -20,6 +20,11 @@ class TTSTaskManager:
     def __init__(self) -> None:
         self.task_list: List[asyncio.Task] = []
         self._lock = asyncio.Lock()
+        self._inflight: set[asyncio.Task] = set()
+        self._voice_lease = None
+        self._playback_gate = None
+        self._owns_playback = False
+        self._on_dispatch = None
         # Queue to store ordered payloads
         self._payload_queue: asyncio.Queue[Dict] = asyncio.Queue()
         # Task to handle sending payloads in order
@@ -40,6 +45,10 @@ class TTSTaskManager:
         self._deferred_speech_display: Optional[DisplayText] = None
         self._deferred_speech_actions: Optional[Actions] = None
         self._deferred_speech_tags: List[str] = []
+
+    def _request_tag(self):
+        value = self.speech_metrics.get("request_id")
+        return value if isinstance(value, str) and re.fullmatch("[0-9a-f]{32}", value) else "unbound"
 
     def has_voice_output(self) -> bool:
         return self.voice_task_count > 0
@@ -150,7 +159,7 @@ class TTSTaskManager:
                 live2d_model=live2d_model,
                 tts_engine=tts_engine,
                 sequence_number=current_sequence,
-                speech_group=speech_group, segment_id=segment_id,
+                speech_group=speech_group, segment_id=segment_id, output=websocket_send,
             )
         )
         self.task_list.append(task)
@@ -172,16 +181,22 @@ class TTSTaskManager:
                 while self._next_sequence_to_send in buffered_payloads:
                     next_payload = buffered_payloads.pop(self._next_sequence_to_send)
                     try:
+                        if next_payload.get("audio") and self._playback_gate is not None and not self._owns_playback:
+                            if self._playback_gate.locked():
+                                logger.info("speech_timing event=tts_playback_wait seq={} at={} request_id={}",
+                                            self._next_sequence_to_send, time.monotonic(), self._request_tag())
+                            await self._playback_gate.acquire()
+                            self._owns_playback = True
                         await websocket_send(json.dumps(next_payload))
                         if next_payload.get("audio"):
-                            logger.info("speech_timing event=websocket_audio_sent seq={} at={}", self._next_sequence_to_send, time.monotonic())
+                            logger.info("speech_timing event=websocket_audio_sent seq={} at={} request_id={}",
+                                        self._next_sequence_to_send, time.monotonic(), self._request_tag())
                     except Exception as e:
                         if next_payload.get("segment_id") is not None:
                             self.failed_segments.add(next_payload["segment_id"])
                         # Never let a transient websocket error kill the sender loop.
-                        logger.warning(
-                            f"WebSocket send failed (seq={self._next_sequence_to_send}): {e}"
-                        )
+                        logger.warning("WebSocket send failed seq={} request_id={} error={}",
+                                       self._next_sequence_to_send, self._request_tag(), type(e).__name__)
                     finally:
                         # Advance sequence to avoid deadlock on a single failed send.
                         self._next_sequence_to_send += 1
@@ -218,6 +233,7 @@ class TTSTaskManager:
         tts_engine: TTSInterface,
         sequence_number: int,
         speech_group: Optional[object] = None, segment_id: Optional[int] = None,
+        output: Optional[WebSocketSend] = None,
     ) -> None:
         """Process TTS generation and queue the result for ordered delivery"""
         audio_file_path = None
@@ -226,11 +242,18 @@ class TTSTaskManager:
         groups = speech_group if isinstance(speech_group, frozenset) else ({speech_group} if speech_group is not None else set())
         try:
             async with self._lock:
+                # Recheck at the head of the queue. Never cancel provider
+                # work already accepted, or hold the shared engine for audio
+                # that none of this turn's original listeners can receive.
+                lost = getattr(output, "audio_route_lost", False) is True
                 skipped = bool(groups & self._failed_speech_groups)
-                if not skipped:
+                if lost:
+                    logger.info("speech_timing event=tts_skip_closed seq={} at={} request_id={}",
+                                sequence_number, time.monotonic(), self._request_tag())
+                elif not skipped:
                     started = time.monotonic()
-                    logger.info("speech_timing event=tts_request seq={} at={} queue_s={}",
-                                sequence_number, started, started - queued)
+                    logger.info("speech_timing event=tts_request seq={} at={} queue_s={} request_id={}",
+                                sequence_number, started, started - queued, self._request_tag())
                     try:
                         audio_file_path = await self._generate_audio(tts_engine, tts_text)
                     except Exception:
@@ -238,8 +261,9 @@ class TTSTaskManager:
                             self._failed_speech_groups.update(groups)
                         raise
                     finally:
-                        logger.info("speech_timing event=tts_complete seq={} at={} duration_s={} available={}",
-                                    sequence_number, time.monotonic(), time.monotonic() - started, bool(audio_file_path))
+                        logger.info("speech_timing event=tts_complete seq={} at={} duration_s={} available={} request_id={}",
+                                    sequence_number, time.monotonic(), time.monotonic() - started,
+                                    bool(audio_file_path), self._request_tag())
                     if not audio_file_path and speech_group is not None:
                         self._failed_speech_groups.update(groups)
             payload = prepare_audio_payload(
@@ -261,7 +285,8 @@ class TTSTaskManager:
         except Exception as e:
             if speech_group is not None:
                 self._failed_speech_groups.update(groups)
-            logger.error(f"Error preparing audio payload: {e}")
+            logger.error("Error preparing audio payload seq={} request_id={} error={}",
+                         sequence_number, self._request_tag(), type(e).__name__)
             # Queue silent payload for error case
             payload = prepare_audio_payload(
                 audio_path=None,
@@ -286,12 +311,14 @@ class TTSTaskManager:
             text=text,
             file_name_no_ext=f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid.uuid4())[:8]}",
         ))
+        self._inflight.add(generation)
+        generation.add_done_callback(self._inflight.discard)
         try:
             return await asyncio.shield(generation)
         except asyncio.CancelledError:
             if getattr(tts_engine, "cancellation_safe", False) is True:
+                # If cancellation raced with completion we still own its file.
                 generation.cancel()
-                raise
             # A synchronous HTTP/GPU operation running in to_thread cannot be
             # killed. Let it finish, discard its result and remove its cache;
             # never enqueue stale speech into this or the next turn.
@@ -307,6 +334,53 @@ class TTSTaskManager:
             generation.add_done_callback(discard_result)
             raise
 
+    def use_desktop_voice(self, acquired, playback, on_dispatch=None):
+        """Take over the acquired generation lock for the lifetime of this request."""
+        self._voice_lease = acquired
+        self._playback_gate = playback if isinstance(playback, asyncio.Lock) else None
+        self._on_dispatch = on_dispatch
+
+    def audio_dispatched(self):
+        """The last audio has left the queue. A peer can now synthesize.
+
+        Keep playback exclusive until its actual receipt. A waiting peer
+        retains the synthesis lock until its own audio can be sent, so this
+        cannot start an unbounded sequence of speculative voice requests.
+        """
+        if self._owns_playback and self._voice_lease is not None:
+            self.release_speech(self._voice_lease)
+            self._voice_lease = None
+            if self._on_dispatch:
+                self._on_dispatch()
+
+    def release_desktop_voice(self):
+        if self._voice_lease is not None:
+            self.release_speech(self._voice_lease)
+            self._voice_lease = None
+        if self._owns_playback:
+            self._playback_gate.release()
+            self._owns_playback = False
+        self._on_dispatch = None
+
+    def release_speech(self, lock: asyncio.Lock) -> None:
+        """Return the desktop voice only after any accepted HTTP work drains.
+
+        Playback and the conversation can stop at once. A peer must not start
+        synthesis while a detached request still occupies the shared engine.
+        """
+        pending = {task for task in self._inflight if not task.done()}
+        if not pending:
+            lock.release()
+            return
+
+        def finished(task):
+            pending.remove(task)
+            if not pending:
+                lock.release()
+
+        for task in pending:
+            task.add_done_callback(finished)
+
     def clear(self) -> None:
         """Clear all pending tasks and reset state"""
         for task in self.task_list:
@@ -315,6 +389,7 @@ class TTSTaskManager:
         self.task_list.clear()
         if self._sender_task:
             self._sender_task.cancel()
+        self.release_desktop_voice()
         self._sequence_counter = 0
         self._next_sequence_to_send = 0
         self._failed_speech_groups.clear()

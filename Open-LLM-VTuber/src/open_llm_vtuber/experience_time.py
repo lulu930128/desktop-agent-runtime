@@ -98,11 +98,17 @@ def recall(question, now):
         question,
     ):
         return None
-    if not re.search(
-        r"上次|那天|暱稱|近況|回顧|成果|進展|成長|以前|之前|還記得|記得我|歷年今天|去年今天|"
+    personal_question = re.search(
+        r"我(?:的|在|曾經|曾|平常|通常|最近|這幾天|有沒有|有|最常|都|也|以前|是否|多半|習慣)*"
+        r"(?:去|參加|完成|吃|喝|學|練習|讀|看|玩|買|做|參觀)(?:過|了|完|的|(?=什麼|哪些|幾次|哪))"
+        r".*(?:嗎|哪|何時|幾|多少|誰|什麼|[？?])", WHEN.sub("", question)
+    )
+    if not personal_question and not re.search(
+        r"上次|上一(?:次|回)|上回|那天|暱稱|近況|回顧|成果|進展|成長|以前|之前|還記得|記得我|歷年今天|去年今天|"
         r"我.*(?:喜歡|偏好|做了|去過|哪天|何時|什麼時候|叫什麼|經歷|習慣|想過)|"
         r"發生了什麼|更正前|更正歷程|怎麼更正|如何更正|紀錄範圍|同步|"
-        r"\b(my (?:progress|nickname)|remember|last time|growth|review|correction history)\b|振り返",
+        r"\b(my (?:progress|nickname)|remember|last time|growth|review|correction history|when did I)\b|"
+        r"振り返|前回|覚えて(?:る|い)|(?:行った|参加した|始めた)のはいつ",
         question,
         re.I,
     ):
@@ -123,12 +129,34 @@ def recall(question, now):
         params.update(start=period[0].isoformat(), end=period[1].isoformat())
     elif WHEN.search(question):
         return None
-    topic = re.search(r"(?:關於|主題[：:])\s*[「『]([^」』]+)[」』]", question)
-    if not topic:
-        topic = re.search(
-            r"(?:去過?|玩過?|吃過?|喝過?|開始學習?)([^，。？?]{1,40}?)(?:是哪天|是什麼時候|的時間|[？?]|$)",
-            question,
-        )
+    topic = recall_topic(question)
     if topic:
-        params["topic"] = topic[1]
+        params["topic"] = topic
     return params
+
+
+def recall_topic(question):
+    """Provide an explicit subject to the owner instead of paging unrelated recent records."""
+    quoted = re.search(r"(?:關於|主題[：:])\s*[「『]([^」』]+)[」』]", question)
+    if quoted:
+        return quoted[1].strip()
+    # A named activity and a request for *which* activity have opposite
+    # semantics. Never use the question word as a database constraint.
+    patterns = (
+        r"(?:參加|參觀|完成|開始學習?|練習|(?<!過)去(?!年)|玩|吃|喝|看|讀)(?:過|了)?"
+        r"[「『]?([^，。,！？?「」『』]+?)[」』]?"
+        r"(?=的?是?(?:哪(?:一)?天|哪(?:一)?年|什麼時候|何時|在哪|跟誰|和誰)|的時間|[，。？?]|$)",
+        r"\bwhen did I (?:last )?(?:visit|attend|complete|finish|start learning) (?:the )?([^?,.]+)",
+        r"(?:前回|以前|私が|私の)?[、\s]*([^、。！？?]+?)(?:に参加した|[へに]行った|を始めた)のはいつ",
+    )
+    for pattern in patterns:
+        match = re.search(pattern, question, re.I)
+        if not match:
+            continue
+        subject = match[1].strip().removesuffix("嗎")
+        if (not subject or len(subject) > 180 or WHEN.search(subject)
+                or re.search(r"什麼|甚麼|哪|幾|多少|誰|哪些|怎樣|如何|那個|那件|之前|以前|的時候|嗎$|過$", subject)
+                or subject in {"事", "活動", "東西", "的事", "的事情", "的活動", "的作品"}):
+            return None
+        return subject
+    return None

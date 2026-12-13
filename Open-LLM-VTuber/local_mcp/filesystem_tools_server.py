@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import string
 import shutil
 import sys
@@ -348,23 +349,24 @@ def search_files(
     annotations=ToolAnnotations(readOnlyHint=True),
     name="search_past_conversations",
     description=(
-        "Search raw snippets from previous chat histories for the same character. "
+        "Search this character's prior chat histories. Keep conf_uid='self'. "
         "Use this when the user asks what was discussed before, wants a prior "
         "decision, or needs details that may not have been promoted to long-term memory."
     ),
 )
 def search_past_conversations(
     query: str,
-    conf_uid: str,
+    conf_uid: str = "self",
     exclude_history_uid: str = "",
     max_results: int = 5,
 ) -> str:
     query = _normalize(query)
-    conf_uid = _normalize(conf_uid)
+    actor = os.environ.get("KURO_HISTORY_ACTOR", "")
+    if not actor or conf_uid not in ("self", actor):
+        raise ValueError("history_actor_mismatch")
+    conf_uid = actor
     if not query:
         return "Past conversation search error: query is empty."
-    if not conf_uid:
-        return "Past conversation search error: conf_uid is required."
     if _search_past_conversations is None:
         return "Past conversation search error: conversation history index is unavailable."
 
@@ -372,13 +374,14 @@ def search_past_conversations(
         hits = _search_past_conversations(
             conf_uid,
             query,
-            exclude_history_uid=exclude_history_uid,
+            exclude_history_uid=exclude_history_uid or os.environ.get("KURO_HISTORY_CURRENT", ""),
+            project_id=os.environ.get("KURO_HISTORY_PROJECT", ""),
             include_current_history=False,
             max_snippets=max(1, min(int(max_results or 5), 12)),
             token_budget=1200,
         )
-    except Exception as exc:
-        return f"Past conversation search error: {exc}"
+    except Exception:
+        raise RuntimeError("history_search_unavailable") from None
 
     lines = [
         "Past conversation search results:",
@@ -404,4 +407,14 @@ def search_past_conversations(
 
 
 if __name__ == "__main__":
+    # Windows: importing NumPy's native module after the stdio reader starts
+    # can stall the first ONNX lookup. Discovery does not need either model.
+    if sys.platform == "win32" and os.getenv("KURO_HISTORY_ACTOR") and (
+        os.getenv("KURO_MEMORY_ENCODER_DIR") or os.getenv("KURO_MEMORY_RERANKER_DIR")
+    ):
+        try:
+            import numpy  # noqa: F401
+        except ImportError:
+            # The optional profiles already report their availability.
+            pass
     mcp.run()

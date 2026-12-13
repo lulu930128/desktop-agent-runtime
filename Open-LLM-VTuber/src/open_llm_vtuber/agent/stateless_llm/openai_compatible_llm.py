@@ -274,6 +274,8 @@ class AsyncLLM(StatelessLLMInterface):
                     cached = _failure_value(_failure_value(usage, "input_tokens_details"), "cached_tokens")
                     # Never log the response, model input, identifiers or reasoning.
                     if all(type(n) is int and n >= 0 for n in counts):
+                        self.last_usage = dict(input_tokens=counts[0], output_tokens=counts[1],
+                                               cached_tokens=cached if type(cached) is int else None)
                         logger.info("llm_usage input_tokens={} output_tokens={} cached_tokens={}",
                                     *counts, cached if type(cached) is int else None)
                 elif kind in {"response.output_item.added", "response.output_item.done"}:

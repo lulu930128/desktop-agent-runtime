@@ -48,7 +48,11 @@ def dry_run(store: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, str]]
 
 
 def file_digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def apply_migration(path: Path, *, expected_digest: str, backup: Path) -> dict[str, Any]:

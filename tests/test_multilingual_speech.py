@@ -182,11 +182,11 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
 
     def context(self, turns, tools=False):
         llm = FixtureLLM(turns)
-        manager = Mock(); manager.get_formatted_tools.return_value = [{"type": "function"}]; manager.get_last_route.return_value = None
-        manager.get_last_route_prompt.return_value = ""
         from contextlib import nullcontext
-        executor = Mock()
-        executor.turn_session.side_effect = nullcontext
+        from open_llm_vtuber.mcpp.tool_manager import ToolManager
+        from open_llm_vtuber.mcpp.tool_executor import ToolExecutor
+        manager = ToolManager()
+        executor = ToolExecutor(nullcontext(), manager, actor="fixture") if tools else None
         agent = BasicMemoryAgent(llm, "fixture display policy", self.live2d, use_mcpp=tools,
                                  tool_manager=manager if tools else None, tool_executor=executor if tools else None,
                                  tts_preprocessor_config=SimpleNamespace(remove_special_char=False, ignore_brackets=True,
@@ -463,12 +463,14 @@ class RollbackTests(unittest.TestCase):
     def test_formal_start_llm_environment_imports_launcher_in_child_cwd(self):
         from kuro_launcher.services import start_llm
         cfg = SimpleNamespace(env_llm=ROOT / "envs/kuro-llm310", config_path=ROOT / "kuro_launcher.settings.yaml",
+                              agent_work_file=ROOT / ".tmp/unused-work.sqlite3",
                               runtime_conf_path=ROOT / ".tmp/unused-fixture.yaml", open_llm_dir=ROOT / "Open-LLM-VTuber", root=ROOT)
         def probe(name, command, cwd, logs_root, **kwargs):
             self.assertEqual(name, "llm")
             self.assertEqual(Path(cwd), cfg.open_llm_dir)
             env = kwargs["env"]
             self.assertEqual(env["KURO_LAUNCHER_SETTINGS_FILE"], str(cfg.config_path.resolve()))
+            self.assertEqual(env["KURO_AGENT_WORK_FILE"], str(cfg.agent_work_file.resolve()))
             code = "import json,os; import kuro_launcher.config as c; print(json.dumps({'module':c.__file__,'cwd':os.getcwd()}))"
             process = subprocess.run([command[0], "-B", "-c", code], cwd=cwd, env=env,
                                      capture_output=True, text=True, encoding="utf-8", timeout=20)

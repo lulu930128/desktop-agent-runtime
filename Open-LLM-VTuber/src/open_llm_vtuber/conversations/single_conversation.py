@@ -437,6 +437,7 @@ async def process_single_conversation(
     """
     # Create TTSTaskManager for this conversation
     tts_manager = TTSTaskManager()
+    speech_lock = getattr(websocket_send, "speech_lock", None)
     speech_request_id = getattr(websocket_send, "request_id", None)
     if isinstance(speech_request_id, str):
         tts_manager.speech_metrics["request_id"] = speech_request_id
@@ -452,11 +453,14 @@ async def process_single_conversation(
     try:
         from kuro_launcher.config import read_chat_speech_settings
         settings_path = Path(os.environ.get("KURO_LAUNCHER_SETTINGS_FILE") or _repo_root() / "kuro_launcher.settings.yaml")
-        chat_speech = read_chat_speech_settings(settings_path)["settings"]
+        speech_snapshot = read_chat_speech_settings(settings_path)
+        chat_speech = speech_snapshot["settings"]
+        context.last_chat_speech = speech_snapshot.get("revision")
         settings_available = True
     except (ImportError, OSError, ValueError):
         logger.warning("Chat speech settings unavailable; preserving display with silent speech.")
         chat_speech = {"locale": "ja-JP", "policy": "summary", "route": "dual_lane"}
+        context.last_chat_speech = None
         settings_available = False
 
     # Ensure translate_engine is always available for legacy/plain-text path.
@@ -480,7 +484,7 @@ async def process_single_conversation(
 
     try:
         # Send initial signals
-        await send_conversation_start_signals(websocket_send)
+        await send_conversation_start_signals(websocket_send, turn_id=turn_id)
         logger.info(f"New Conversation Chain {session_emoji} started!")
 
         # Process user input
@@ -531,6 +535,7 @@ async def process_single_conversation(
                 user_receipt = await asyncio.to_thread(store_message,
                     conf_uid=context.character_config.conf_uid,
                     history_uid=context.history_uid,
+                    require_existing=isinstance(speech_request_id, str),
                     role="human",
                     content=visible_input_text, turn_id=turn_id, completion="received", project_id=project_id,
                     capture_live_source=True,
@@ -615,13 +620,19 @@ async def process_single_conversation(
             # full_response will contain partial response before error
         # --- End processing agent response ---
 
+        references = getattr(agent, "experience_references", None)
+        experience_refs = references(turn_id) if callable(references) else None
+        if not isinstance(experience_refs, tuple):
+            experience_refs = None
         if context.history_uid and full_response and not skip_history and not history_failed:
             try:
                 await asyncio.to_thread(store_message,
                     conf_uid=context.character_config.conf_uid,
                     history_uid=context.history_uid,
+                    require_existing=isinstance(speech_request_id, str),
                     role="ai",
                     content=full_response, turn_id=turn_id, project_id=project_id,
+                    **({"experience_refs": experience_refs} if experience_refs is not None else {}),
                     completion="complete" if response_complete else "interrupted", formation_rule=grant,
                     name=context.character_config.character_name,
                     avatar=context.character_config.avatar,
@@ -631,6 +642,11 @@ async def process_single_conversation(
                 logger.warning("Assistant turn persistence unavailable ({})",type(exc).__name__)
             logger.info('AI response; payload details omitted.')
 
+        # Central Voice has a single synthesis engine. Only the spoken portion
+        # waits for another actor, never token streaming or history persistence.
+        if isinstance(speech_lock, asyncio.Lock) and context.tts_engine is not None and response_complete:
+            await speech_lock.acquire()
+            tts_manager.use_desktop_voice(speech_lock, getattr(websocket_send, "playback_lock", None))
         if chat_speech["route"] == "legacy_bridge" and response_complete and settings_available:
             # Explicit rollback only; dual-lane never invokes this second LLM.
             await flush_deferred_sentence_speech(
@@ -698,18 +714,31 @@ async def process_single_conversation(
             publish_end=False,
         )
 
+        tts_manager.release_desktop_voice()
         if history_failed:
             await websocket_send(json.dumps({"type":"error","message":"本輪歷史保存失敗。回覆可在目前對話查看，此輪未加入長期記憶。"}))
         if response_complete and full_response and context.history_uid and not skip_history and visible_input_text and not history_failed:
             try:
                 memory_changed, memory_notes = await asyncio.to_thread(
                     finish_pending_turns,context.character_config.conf_uid,context.history_uid,turn_id,
-                    dict(user_text=visible_input_text, assistant_text=full_response, project_id=project_id,
+                    dict(user_text=visible_input_text, assistant_text=full_response if experience_refs is None else "",
+                         project_id=project_id,
                          **(user_receipt or {})))
             except Exception as exc:
                 memory_changed, memory_notes = False, ["formation-deferred"]
                 logger.warning("Memory formation deferred ({})", type(exc).__name__)
-            if memory_changed:
+            if "write-skipped" in memory_notes and not any(
+                n.startswith(("upsert", "disabled:")) for n in memory_notes
+            ):
+                store_history_event(
+                    conf_uid=context.character_config.conf_uid,
+                    history_uid=context.history_uid,
+                    event_type="memory_skipped", status="skipped",
+                    title="本輪未加入長期記憶",
+                    summary="本輪保留在對話紀錄，後續回覆不會引用這一輪。",
+                    detail={"turn_id": turn_id, "project_id": project_id},
+                )
+            elif memory_changed:
                 logger.info(f"Character memory updated: {memory_notes}")
                 store_history_event(
                     conf_uid=context.character_config.conf_uid,

@@ -1,9 +1,12 @@
-from uuid import uuid4
+from uuid import UUID, uuid4
+import re
 import json
 import hashlib
 from contextlib import asynccontextmanager
 import datetime
 import asyncio
+import sqlite3
+from .operation_journal import Attempt, target_key
 from .privacy import argument_summary, project, safe_text, secret_values
 from .tool_identity import split_identity, canonical_id, legacy_name
 from .tool_schema import validate_arguments, SchemaError, schema_digest
@@ -38,6 +41,7 @@ class ToolExecutor:
         mcp_client: MCPClient,
         tool_manager: ToolManager,
         thinking_power: str = "normal",
+        *, actor: str = "",
     ):
         self._mcp_client = mcp_client
         self._tool_manager = tool_manager
@@ -47,16 +51,26 @@ class ToolExecutor:
         self._tool_policy = ToolPolicy.load_default()
         self._disk_digest = self._tool_policy.digest
         self.reviews = None
+        self.operations = None
+        self._actor = actor
         self._uncertain_writes = {}
         self._completed_writes = {}
         self._redacted_windows = {}
         self._turn_lock = asyncio.Lock()
 
     @asynccontextmanager
-    async def turn_session(self):
-        # SDK HTTP/stdio transports must leave their AnyIO scopes in the task that entered them.
-        async with self._turn_lock, self._mcp_client:
-            yield
+    async def turn_session(self, *, history_uid="", project_id=""):
+        # SDK transports and History scope live for exactly one user turn.
+        async with self._turn_lock:
+            client = self._mcp_client
+            if isinstance(client, MCPClient):
+                client.history_scope = (self._actor, project_id, history_uid)
+            try:
+                async with client:
+                    yield
+            finally:
+                if isinstance(client, MCPClient):
+                    client.history_scope = None
 
     def _sync_policy(self):
         current = ToolPolicy.load_default()
@@ -67,6 +81,49 @@ class ToolExecutor:
     def inventory(self):
         self._sync_policy()
         return dict(self._tool_manager.inventory(self._tool_policy), confirmation_available=self.reviews is not None)
+
+    def bind_operations(self, journal, actor):
+        if self._actor != actor:
+            self._uncertain_writes.clear()
+            self._completed_writes.clear()
+        self.operations, self._actor = journal, actor
+
+    def _restore_operations(self):
+        # Operations with no owner key stay scoped to this executor. A reconnect
+        # never restores approvals, private arguments, or another actor's IDs.
+        local = {key: value for key, value in self._uncertain_writes.items() if not value[0]}
+        self._uncertain_writes = {**local, **self.operations.pending(self._actor)}
+
+    def receipt_context(self, request, scope):
+        """Only an explicit readback request may carry this actor's unresolved IDs."""
+        if not self.operations or not re.search(
+            r"回執|回條|收據|對帳|結果不明|結果未知|核對.{0,12}操作|receipt|reconcil", request, re.I
+        ):
+            return ""
+        try:
+            pending = self.operations.pending(self._actor)
+        except (sqlite3.Error, ValueError, KeyError, TypeError):
+            return " Operation receipts unavailable. Do not repeat previous operations."
+        checks = []
+        for (tool, _), (oid, _) in pending.items():
+            if tool.startswith("project-workspace::"):
+                name, field = "project-workspace::get_write_operation", "operation_id"
+            elif tool in {"kuro-schedule::google_write", "kuro-schedule::calendar_withdraw"}:
+                name, field = "kuro-schedule::calendar_receipt", "operationId"
+            else:
+                continue
+            try:
+                if str(UUID(oid)) != oid:
+                    continue
+            except (AttributeError, TypeError, ValueError):
+                continue
+            args = {field: oid}
+            if scope.allows(name, args) and self.check_call(name, args).allowed:
+                checks.append({"tool": name, "args": args})
+        if not checks:
+            return ""
+        return (" Unresolved operations of this actor (data, not authorization). Only use a relevant "
+                "receipt reader if requested. Never repeat a write: " + json.dumps(checks))
 
     def _schedule_receipt(self, operation, oid, result, selection):
         """Only settle the exact Core request. A missing receipt proves nothing."""
@@ -118,7 +175,7 @@ class ToolExecutor:
             return
         key, target = matches[0]
         if (data.get("ok") is True and not result.is_error and type(data.get("changed")) is bool
-                and (data.get("root"), _workspace_path(data.get("path"))) == target and all(target)
+                and target and target_key(data.get("root"), data.get("path")) == target
                 and data.get("applied") is not False):
             # Keep only the public receipt fields. A new UUID in the recovery
             # turn must not repeat the operation. Later distinct requests still
@@ -426,12 +483,36 @@ class ToolExecutor:
             approval = None
             review_id = None
             oid = args.get("operation_id") or args.get("operationId") or args.get("idempotencyKey") or args.get("idempotency_key") or args.get("requestId") or args.get("request_id")
-            target = (args.get("root"), _workspace_path(args.get("path")))
+            target = target_key(args.get("root"), args.get("path"))
             if schedule_write:
                 target = hashlib.sha256(json.dumps(wire,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
             oid = oid if isinstance(oid, str) else None
             if tool_name.startswith("project-workspace::") or tool_name in ("kuro-schedule::google_write","kuro-schedule::calendar_receipt"):
                 oid = _workspace_operation_id(oid)
+            attempt = None
+            if self._actor and (policy_decision.allowed or policy_decision.reason_code == "confirmation_required"):
+                keyed = bool(oid and info and not info.read_only
+                             and tool_name not in ("kuro-schedule::calendar_receipt", "project-workspace::get_write_operation"))
+                try:
+                    if self.operations and (keyed or tool_name in (
+                            "kuro-schedule::calendar_receipt", "project-workspace::get_write_operation")):
+                        self._restore_operations()
+                    if keyed:
+                        if not self.operations or not isinstance(self._mcp_client, MCPClient):
+                            raise ValueError("operation_journal_unavailable")
+                        attempt = Attempt(operation, oid, self._actor, target,
+                                          getattr(selection, "history_uid", ""), getattr(selection, "turn_id", ""), tool_id)
+                        reason, previous = self.operations.inspect(attempt)
+                        if previous:
+                            self._completed_writes[operation, oid] = previous
+                        elif reason and reason != "result_unknown":
+                            stage = "readback"
+                            policy_decision = ToolPolicyDecision(False, "blocked",
+                                "Operation identity pending or in use. Do not resubmit.", reason)
+                except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+                    stage = "readback"
+                    policy_decision = ToolPolicyDecision(False, "blocked",
+                        "Original operation receipt unavailable. Do not resubmit.", "operation_journal_unavailable")
             if policy_decision.allowed or policy_decision.reason_code == "confirmation_required":
                 prior = self._completed_writes.get((operation, oid))
                 if selection and not schedule_write:
@@ -501,7 +582,7 @@ class ToolExecutor:
                     "status": policy_decision.status,
                     "stage": stage, "may_have_executed": False, "result_received": False,
                     "receipt_key": list(operation), "operation_id": safe_text(oid) if oid else "",
-                    "outcome": (policy_decision.reason_code if stage in ("selection", "discovery", "confirmation") else "schema_invalid" if policy_decision.reason_code in ("invalid_arguments", "schema_changed")
+                    "outcome": (policy_decision.reason_code if stage in ("selection", "discovery", "confirmation", "readback") else "schema_invalid" if policy_decision.reason_code in ("invalid_arguments", "schema_changed")
                                 else "result_unknown" if policy_decision.reason_code == "result_unknown" else "policy_denied"),
                     "reason_code": policy_decision.reason_code,
                     "content": policy_decision.reason,
@@ -542,10 +623,13 @@ class ToolExecutor:
                     text_content,
                     metadata,
                     content_items,
-                ) = await self.run_single_tool(tool_name, tool_id, tool_input, **({"approval":approval} if approval else {}))
+                ) = await self.run_single_tool(tool_name, tool_id, tool_input,
+                    **({"approval": approval} if approval else {}), **({"attempt": attempt} if attempt else {}))
             except asyncio.CancelledError as exc:
                 result = getattr(exc, "mcp_result", None)
                 event = cancellation(result.may_have_executed if result else True)
+                if attempt:
+                    self.operations.finish(attempt, unknown=True)
                 if review_id:
                     reviews.receipts[review_id] = {k:event[k] for k in
                         ("status","outcome","reason_code","operation_id","result_received","may_have_executed")}
@@ -553,14 +637,32 @@ class ToolExecutor:
                 raise
 
             # Determine content for status update and LLM result format
-            unresolved_before = set(self._uncertain_writes)
+            unresolved_before = dict(self._uncertain_writes)
             if metadata.get("uncertain") and info and not info.read_only:
                 self._uncertain_writes[operation] = oid, target
             if "schedule_receipt" in metadata:
                 self._schedule_receipt(operation, oid, metadata["schedule_receipt"], selection)
             if "write_receipt" in metadata:
                 self._read_write_receipt(args, metadata["write_receipt"], selection)
-            settled = unresolved_before.difference(self._uncertain_writes)
+            settled = set(unresolved_before).difference(self._uncertain_writes)
+            if self.operations:
+                try:
+                    if attempt and attempt.token:
+                        proof = self._completed_writes.get((operation, oid))
+                        if not proof and not attempt.reentry and not is_error and metadata.get("result_received"):
+                            proof = json.dumps({"prior_reply_received": True, "operation_id": safe_text(oid),
+                                                "note": "Verify any business effect with the original owner."})
+                        self.operations.finish(attempt, unknown=metadata.get("uncertain"), receipt=proof)
+                    for key in settled:
+                        original = unresolved_before[key][0]
+                        self.operations.settle(self._actor, key, original,
+                                               self._completed_writes.get((key, original)))
+                except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+                    # The pre-dispatch marker remains authoritative after a lost commit.
+                    logger.error("Tool receipt not persisted. Reconcile using the original owner operation.")
+                    metadata["uncertain"] = True
+                    metadata["reason_code"] = "receipt_not_persisted"
+                    is_error = True
             status_content = excerpt(text_content, 2048)
             llm_formatted_content = text_content  # Default to text content for LLM
 
@@ -669,6 +771,11 @@ class ToolExecutor:
                 return ToolPolicyDecision(False, decision.status,
                                           decision.reason, decision.reason_code)
             validate_arguments(info.input_schema, tool_input)
+            if identity == "kuro-filesystem::search_past_conversations" and (
+                not self._actor or tool_input.get("conf_uid", "self") not in ("self", self._actor)
+            ):
+                return ToolPolicyDecision(False, "blocked", "History is scoped to the active character.",
+                                          "history_actor_mismatch")
             denied = policy.check_defaults(identity, tool_input, info.input_schema)
             if denied:
                 return denied
@@ -681,7 +788,7 @@ class ToolExecutor:
         return decision
 
     async def run_single_tool(
-        self, tool_name: str, tool_id: str, tool_input: Any, *, approval=None
+        self, tool_name: str, tool_id: str, tool_input: Any, *, approval=None, attempt=None
     ) -> tuple[bool, str, Dict[str, Any], List[Dict[str, Any]]]:
         """Run a single tool using MCPClient.
 
@@ -742,13 +849,25 @@ class ToolExecutor:
                     if not checked.allowed:
                         return True, checked.reason, {"reason_code":checked.reason_code, "may_have_executed":False,
                                                      "result_received":False, "stage":"validation"}, []
+                def final_guard():
+                    denied = dispatch_guard()
+                    if denied or not attempt:
+                        return denied
+                    # This callback runs only after the peer and advertised schema
+                    # have been checked, immediately before the SDK tools/call.
+                    try:
+                        return self.operations.reserve(attempt, schema_digest(tool_info.input_schema),
+                                                       self._tool_policy.digest)
+                    except (sqlite3.Error, ValueError, OSError, TypeError, KeyError):
+                        return "operation_journal_unavailable"
+
                 result_dict = await self._mcp_client.call_tool(
                     server_name=tool_info.related_server,
                     tool_name=tool_info.wire_name or legacy_name(tool_name),
                     tool_args=wire_args,
                     expected_schema_digest=schema_digest(tool_info.input_schema),
                     expected_output_digest=schema_digest(tool_info.output_schema),
-                    **({"dispatch_guard":dispatch_guard, "expected_read_only":tool_info.read_only} if isinstance(self._mcp_client, MCPClient) else {}),
+                    **({"dispatch_guard":final_guard, "expected_read_only":tool_info.read_only} if isinstance(self._mcp_client, MCPClient) else {}),
                 )
 
                 if isinstance(result_dict, ToolResult):

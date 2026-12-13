@@ -8,6 +8,7 @@ import urllib.parse
 import urllib.request
 
 from .config import AppConfig
+from .memory_profiles import configure_memory_profiles
 from .procs import ManagedProc, spawn_process
 from .utils import (
     log_ts,
@@ -349,9 +350,11 @@ def start_llm(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str, core_e
     llm_core_environment(env, core_environment)
     from .tool_review import VERIFY_ENV, launcher_verifier
     env[VERIFY_ENV] = launcher_verifier()
+    env["KURO_AGENT_WORK_FILE"] = str(cfg.agent_work_file.resolve())
     env["OPEN_LLM_VTUBER_CONFIG"] = str(cfg.runtime_conf_path)
     env["KURO_LAUNCHER_LOGS_DIR"] = str(Path(logs_root).resolve())
     env["KURO_MEMORY_ROOT"] = str((Path(cfg.open_llm_dir) / "memories").resolve())
+    configure_memory_profiles(env, Path(cfg.open_llm_dir))
     env["KURO_LAUNCHER_SETTINGS_FILE"] = str(cfg.config_path.resolve())
 
     if _experience_token:

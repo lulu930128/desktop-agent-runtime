@@ -34,9 +34,15 @@ class CoreRuntime:
         request = urllib.request.Request(self.url+route, data=json.dumps(payload).encode() if payload is not None else None,
                                          headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request, timeout=65 if route.startswith("/v1/schedule/calendar") else 1) as response:
-            # Schedule results are paged by item count and include provider metadata.
-            body = response.read() if route.startswith("/v1/schedule/") else response.read(65537)
-            if not route.startswith("/v1/schedule/") and len(body) > 65536:
+            # Today's desktop projection has its own existing Qt response budget.
+            # All other GETs keep the compact budget or Schedule's own paging.
+            limit = 65536
+            if route == "/v1/today?view=desktop":
+                from .qt_web_protocol import MAX_BYTES
+                limit = MAX_BYTES
+            paged = route.startswith("/v1/schedule/")
+            body = response.read() if paged else response.read(limit + 1)
+            if not paged and len(body) > limit:
                 raise RuntimeError("Core response too large")
             return json.loads(body)
 

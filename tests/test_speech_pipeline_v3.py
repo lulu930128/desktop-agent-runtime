@@ -75,6 +75,24 @@ class Replay(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.calls), 1)
         self.assertEqual("".join(i.kwargs["text"] for i in self.tts.async_generate_audio.await_args_list), speech)
 
+    async def test_character_counts_survive_translation_without_licensing_unrelated_numbers(self):
+        for display, speech in (("我看不到剛才那兩個字。", "さっきの2文字が見えない。"),
+                                ("請用四字標題。", "４文字のタイトルにしよう。"),
+                                ("上限是十二個字。", "上限は十二文字です。")):
+            with self.subTest(display=display):
+                self.tts.async_generate_audio.reset_mock()
+                ctx, llm, _ = self.context([[display + f.footer(dict(speech=speech))]])
+                self.assertEqual(await self.run_turn(ctx), display)
+                self.assertEqual(len(llm.calls), 1)
+                self.assertEqual("".join(i.kwargs["text"] for i in self.tts.async_generate_audio.await_args_list), speech)
+        for bad in ("さっきの3文字です。", "さっきの三文字です。", "2円です。", "2です。",
+                    "価格は2です。", "2パーセントです。", "2文字、あと2秒。"):
+            with self.subTest(bad=bad):
+                self.tts.async_generate_audio.reset_mock()
+                ctx, _, _ = self.context([["兩個字。" + f.footer(dict(speech=bad))], [bad]])
+                await self.run_turn(ctx)
+                self.tts.async_generate_audio.assert_not_awaited()
+
     async def test_bad_numbers_and_limitations_never_play(self):
         for speech in ("価格は95、損切りは100.5です。", "価格は100.5、損切りは90です。",
                        "価格は100.5、損切りは95です。注文できます。", "価格は100.5、損切りは95です。"):
