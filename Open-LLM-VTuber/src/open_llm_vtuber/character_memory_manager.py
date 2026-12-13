@@ -68,6 +68,7 @@ class MemoryReadPlan:
     max_entries: int = 12
     token_budget: int = 900
     reasons: list[str] = field(default_factory=list)
+    cutoff: str | None = ""
 
 
 @dataclass(frozen=True)
@@ -294,6 +295,7 @@ def infer_memory_read_plan(
         reasons.append("current user turn is available")
     return MemoryReadPlan(
         query_text=text,
+        cutoff=query_cutoff(query_text),
         scope_priority=scope_priority,
         memory_types=memory_types,
         max_entries=max(1, max_entries),
@@ -1477,7 +1479,10 @@ def list_character_memories(
         plan = infer_memory_read_plan(query_text, max_entries=max_entries or 12)
 
     if plan and enabled_only:
-        cutoff = query_cutoff(plan.query_text)
+        # The query used to rank entries may be shorter than the original turn.
+        cutoff = query_cutoff(plan.query_text) if plan.cutoff == "" else plan.cutoff
+        if cutoff is None:
+            return []
         hits = []
         for namespace in namespaces:
             try:

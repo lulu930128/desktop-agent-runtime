@@ -82,6 +82,9 @@ class ConversationHistoryIndex:
         token_budget: int = 700,
     ) -> list[ConversationSearchHit]:
         conf_uid = (conf_uid or "").strip()
+        cutoff = query_cutoff(query_text or "")
+        if cutoff is None:
+            return []
         query_text = clean_text(query_text, max_len=600)
         max_snippets = max(0, int(max_snippets or 0))
         if not conf_uid or not query_text or not max_snippets:
@@ -103,7 +106,7 @@ class ConversationHistoryIndex:
         blocked = suppressed_sources(conf_uid, project_id)
         ranker = local_reranker() if self.retrieval_mode == "hybrid" else None
         scores = self._query_scores(conf_uid, query_text, exclude_history_uid if not include_current_history else "",
-                                    project_id, current_turn_id, blocked, rerank=max_snippets if ranker else 0)
+                                    project_id, current_turn_id, blocked, cutoff=cutoff, rerank=max_snippets if ranker else 0)
         if not scores:
             return []
 
@@ -119,10 +122,9 @@ class ConversationHistoryIndex:
                           if code.casefold() not in query_text.casefold()]
             if references:
                 anchor_key = anchor["history_uid"], anchor["turn_id"] or anchor["message_index"]
-                cutoff = query_cutoff(query_text)
-                lookup = " ".join(dict.fromkeys(references)) + (" as of " + cutoff if cutoff else "")
+                lookup = " ".join(dict.fromkeys(references))
                 linked = self._query_scores(conf_uid,lookup,exclude_history_uid if not include_current_history else "",
-                                            project_id,current_turn_id,blocked)
+                                            project_id,current_turn_id,blocked,cutoff=cutoff)
                 joined = self._load_hit_rows(conf_uid,linked,exclude_history_uid=exclude_history_uid,
                                              include_current_history=include_current_history)
                 known = set(scores)
@@ -424,7 +426,7 @@ class ConversationHistoryIndex:
     def _fts_available(self) -> bool:
         return self._fts_available_by_path.get(self.db_path().resolve(), False)
 
-    def _query_scores(self, conf_uid: str, query_text: str, excluded: str, project: str, current_turn: str, blocked: set, *, rerank=0) -> dict[str, float]:
+    def _query_scores(self, conf_uid: str, query_text: str, excluded: str, project: str, current_turn: str, blocked: set, *, cutoff: str, rerank=0) -> dict[str, float]:
         fts_query = self._build_fts_query(query_text)
         scores: dict[str, float] = {}
 
@@ -445,7 +447,6 @@ class ConversationHistoryIndex:
             if blocked_turns or current_turn:
                 eligible += " AND can_recall(json_extract(m.message_json,'$.turn_id'),json_extract(m.message_json,'$.source_turns'))"
             params = (conf_uid,excluded,project)
-            cutoff = query_cutoff(query_text)
             if cutoff:
                 # A reply or the second half of a continuation may be later
                 # than its first message. Require evidence for every date.

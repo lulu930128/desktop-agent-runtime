@@ -237,6 +237,8 @@ class WorkflowTests(WorkFixture):
         body, style = context()
         self.assertEqual(style, author.STYLES["example"])
         self.assertEqual(json.loads(body)["self"]["version"], 1)
+        self.assertIsNone(context(query="截至2001年2月1日，你上次的研究"))
+        self.assertIsNone(context(query="截至2001年2月29日，你上次的研究"))
         self.assertNotIn("authoredWork", body)
         self.assertIsNone(context("b", query="上次的研究"))
         self.assertIsNone(context(base="changed"))

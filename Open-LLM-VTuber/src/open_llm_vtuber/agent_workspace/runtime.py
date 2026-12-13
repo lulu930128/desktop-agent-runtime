@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import ExitStack, asynccontextmanager
+from datetime import datetime
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ from loguru import logger
 from kuro_launcher.tool_review import verify_workspace
 
 from ..character_memory_repository import store_lock
+from ..experience_time import through_cutoff
 from ..persona import resolve
 from . import group, records
 from .author import STYLES, compose, summary
@@ -151,7 +153,10 @@ class Workspace:
             if self.journal:
                 current = self.journal.current(actor)
                 traits = current["traits"]
-                if current["base"] == baseline and traits:
+                cutoff = through_cutoff(query)
+                if current["base"] == baseline and traits and cutoff is not None and (
+                    not cutoff or datetime.fromtimestamp(current["stamp"]/1000).date().isoformat() <= cutoff
+                ):
                     style = STYLES.get(traits["style"], "")
                     data["self"] = dict(actor=actor, version=current["version"], sourceJob=current["job"],
                                         restoredFrom=current["restored"], updatedAtMs=current["stamp"],

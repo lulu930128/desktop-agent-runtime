@@ -9,41 +9,15 @@ import sqlite3
 import unicodedata
 
 from ..character_memory_retriever import query_terms, query_cutoff
+from .intent import SUBJECT, SYNTHESIS, requested as requested, team_review
 from .records import actors, citation_counts, decode, source_credits, validate
 
 
-_REQUEST = re.compile(
-    r"研究|論文|論點|上次的工作|工作成果|你們的討論|你的報告|文獻|學術|共同討論|群聊|群組對話|一起聊|協作|合作|交接|進度|"
-    r"\b(?:research|study|papers?|literature|collaboration|handoff)\b|(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])",
-    re.I,
-)
-_SYNTHESIS = re.compile(
-    r"(?:你(?:們)?(?:寫|做|負責)?的|上次|之前|那份|先前|共同研究的|回顧|最近|最新).*?(?:彙整|綜合結論)|"
-    r"\b(?:your|previous|last|our|joint)\b.*?\bsynthesis\b", re.I,
-)
-_TEAM = re.compile(
-    r"你們|兩人|兩位|各自|共同|一起|團隊|夥伴|合寫|分工|大家|同伴|各人|分別引用|"
-    r"你(?:跟|和|與).+?(?:研究|引用|看法|意見)|"
-    r"\b(?:your team|both of you|joint|together|each of you|co-?authors?)\b", re.I,
-)
-_PERSONAL = re.compile(
-    r"只(?:問|看|要|列出|說)你(?!們)|你(?:寫|做|負責)的[^，。？！]*彙整|"
-    r"你(?:自己)?的個人稿|你自己的(?:稿件|研究)|\byour own\b", re.I,
-)
 _FILLER = re.compile(
     r"你寫的|你做的|彙整稿?|綜合結論|\bsynthesis\b|你們|你的|你自己|我們|自己|上次|那[次份篇個]|之前|最近|最新|有關|關於|做過|當時|結論|結果|"
     r"提到|記得|哪一|怎麼|分享|發現|內容|還有|可以|現在|能否|請問|回顧|"
     r"\b(?:your|recent|latest|previous|about|last|you|that|any|recall|findings)\b", re.I,
 )
-
-
-def _team_review(query):
-    return bool(_TEAM.search(query) and not _PERSONAL.search(query))
-
-
-def requested(query):
-    return bool(_REQUEST.search(query) or _SYNTHESIS.search(query) or
-                (_team_review(query) and re.search(r"引用|分工|上次|上回|先前|之前|前次|最近|回顧", query)))
 
 
 def parent_publication(db, key):
@@ -63,18 +37,22 @@ def parent_publication(db, key):
 def _choose(db, actor, query):
     query = unicodedata.normalize("NFKC", query).casefold()
     target = re.search(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", query)
-    terms = query_terms(_FILLER.sub(" ", _REQUEST.sub(" ", query)))
+    terms = query_terms(_FILLER.sub(" ", SUBJECT.sub(" ", query)))
     cutoff = query_cutoff(query)
-    joint = _team_review(query)
-    phase = "synthesis" if _SYNTHESIS.search(query) and not joint else "write"
+    if cutoff is None:
+        return None, ""
+    joint = team_review(query)
+    phase = "synthesis" if SYNTHESIS.search(query) and not joint else "write"
     # Compare topic metadata only. Never scan another author's paper bodies,
     # private growth notes, drafts or interrupted work for a match.
     rows = db.execute(
         """SELECT j.id,j.topic,j.parent,j.mode,j.actors,s.phase,s.finished,s.seq FROM jobs j JOIN steps s ON s.job=j.id
            WHERE s.actor=? AND s.phase=? AND s.state='done' AND j.outcome='published'
-             AND (?='' OR date(s.finished/1000,'unixepoch','localtime')<=?)
+             AND (?='' OR (date(s.finished/1000,'unixepoch','localtime')<=?
+                  AND EXISTS (SELECT 1 FROM events e WHERE e.job=j.id AND e.kind='published'
+                    AND date(e.stamp/1000,'unixepoch','localtime')<=?)))
            ORDER BY s.finished DESC,j.rowid DESC""",
-        (actor, phase, cutoff, cutoff),
+        (actor, phase, cutoff, cutoff, cutoff),
     )
     in_group = bool(re.search("群聊|群組對話|一起聊", query))
     best, score = None, -1
@@ -103,7 +81,7 @@ def _choose(db, actor, query):
     # A fresh topic alone is not a request for an unrelated paper. Only
     # fall back for a generic/recent question or an unspecified prior task.
     if terms and not re.search(
-        r"最新|上次|之前|那[次份篇個]|做過|最近|你們的|你的|進度|什麼|哪些|"
+        r"最新|上次|之前|前回|那[次份篇個]|做過|最近|你們的|你的|進度|什麼|哪些|"
         r"\b(?:my|your|recent|last|previous|latest)\b", query,
     ):
         return None, ""
@@ -175,7 +153,7 @@ def authored_note(path, actor, query):
         work = dict(job=row["id"], selectedBy=selected, actor=actor, topic=row["topic"],
                     phase=row["phase"], citationCounts=counts,
                     authoredAt=stamp, text=note["text"], references=references)
-        if _team_review(query):
+        if team_review(query):
             joint = _joint_publication(db, row["id"], actor)
             if joint:
                 work["jointPublication"] = joint

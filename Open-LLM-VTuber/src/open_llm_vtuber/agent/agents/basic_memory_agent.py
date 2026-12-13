@@ -47,6 +47,8 @@ from ...mcpp.tool_result import failure_notice, excerpt
 from ...mcpp.privacy import project
 from ...mcpp.market_preflight import format_omi_events_for_memory
 from ...character_memory_manager import format_character_memories_for_prompt, suppressed_sources
+from ...agent_workspace.intent import work_only
+from ...experience_time import query_cutoff, through_cutoff
 from ...character_memory_retriever import suppressed_turn_ids
 from ...conversation_history_index import format_past_conversations_for_prompt
 from ...conversations.speech_presentation import SpeechLaneResult, display_lane_text, route_speech_lanes
@@ -68,6 +70,13 @@ class TurnLookup:
             from ...personal_experience import effective_references
             return effective_references(self.actor, self.earlier_turn) or None
         return self.previous
+
+
+def _recorded_by(message, cutoff):
+    try:
+        return datetime.fromisoformat(message.get("_recorded", "")[:10]).date().isoformat() <= cutoff
+    except (TypeError, ValueError):
+        return False
 
 
 class BasicMemoryAgent(AgentInterface):
@@ -194,6 +203,7 @@ class BasicMemoryAgent(AgentInterface):
         message_data = {
             "role": role,
             "content": text_content,
+            "_recorded": datetime.now().astimezone().isoformat(),
         }
 
         if display_text:
@@ -267,15 +277,23 @@ class BasicMemoryAgent(AgentInterface):
         if memory is not self._memory or self._lookup_identity() != identity:
             raise asyncio.CancelledError("Memory owner changed")
 
-    async def _working_for_turn(self):
+    async def _working_for_turn(self, query=""):
         # The short-term view reads the original list without ever writing
         # into its messages. Isolate the exercise cursor and identity while
         # permits_dialogue is blocked on an external owner.
         reader = copy(self)
         memory, identity = self._memory, self._lookup_identity()
+        cutoff = through_cutoff(query)
+        if cutoff is None:
+            return []
+        if cutoff:
+            # Apply before packing so later replies cannot evict earlier evidence.
+            # The query itself is added afterwards. Never advance an exercise
+            # cursor on the original dialogue from an as-of projection.
+            reader._memory = [message for message in memory if _recorded_by(message, cutoff)]
         result = await asyncio.to_thread(reader._pack_short_term_memory)
         self._require_memory_owner(memory, identity)
-        if hasattr(reader, "_exercise_cursor"):
+        if not cutoff and hasattr(reader, "_exercise_cursor"):
             self._exercise_cursor = reader._exercise_cursor
         return result
 
@@ -419,6 +437,7 @@ class BasicMemoryAgent(AgentInterface):
                     {
                         "role": role,
                         "content": content, "_source_turn": msg.get("turn_id", ""),
+                        "_recorded": msg.get("timestamp", ""),
                         "_source_project": msg.get("project_id",""),
                         **({"_central": True} if selected else {}),
                         **({"_experience_refs": references[msg["turn_id"]]}
@@ -444,6 +463,7 @@ class BasicMemoryAgent(AgentInterface):
             if text:
                 memory.append({
                     "role": "assistant", "_historical_receipt": True,
+                    "_recorded": event.get("timestamp", ""),
                     **({"_central": True} if fields.get("turn_id") in selections else {}),
                     **({"_experience_refs": ()} if fields.get("turn_id") in references else {}),
                     "_source_project": fields.get("project_id", ""),
@@ -613,13 +633,15 @@ class BasicMemoryAgent(AgentInterface):
         lookup = lookup or self._lookup()
         if not lookup.actor:
             return ""
+        if query_cutoff(query_text) is None:
+            return "The requested date is invalid. No historical evidence was selected. Clarify the date."
         sections: list[str] = []
         from ...personal_experience import context as experience_context
         immediate = re.search(r"上一(?:則|句|題|個問題|個回答|條|輪)|剛(?:才|剛)|直前の|"
                               r"\b(?:last|previous) (?:message|reply|turn|question)\b", query_text, re.I)
         used = []
         try:
-            references = lookup.references() if immediate else None
+            references = lookup.references() if immediate and not work_only(query_text) else None
             personal = experience_context(lookup.actor, lookup.project,
                                           query_text, references=references, used=used)
         except (OSError, ValueError, KeyError, TypeError):
@@ -1108,7 +1130,7 @@ class BasicMemoryAgent(AgentInterface):
                 blocked_turns = suppressed_turn_ids(suppressed)
                 self._memory = [m for m in self._memory if m.get("_source_turn") not in blocked_turns
                                 and not (m.get("_historical_receipt") and not m.get("_source_turn"))]
-            working = await self._working_for_turn()
+            working = await self._working_for_turn(request_text_for_tools)
             query = request_text_for_tools
             if re.fullmatch(r"\s*(那個呢|後來呢|然後呢|それは|what about that|and then)[？?。.! ]*", query, re.I):
                 previous = next((m for m in reversed(working) if m.get("role")=="user"), {})

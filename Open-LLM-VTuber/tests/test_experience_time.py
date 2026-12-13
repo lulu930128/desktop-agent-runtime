@@ -92,6 +92,42 @@ class ReviewTests(unittest.TestCase):
         self.assertIsNone(recall("幫我翻譯「我上次去京都是哪天？」", now))
         self.assertIsNone(recall("我參加了讀書會。", now))
 
+    def test_work_questions_do_not_request_a_general_personal_review(self):
+        from open_llm_vtuber.agent_workspace.recall import requested
+        now = datetime.fromisoformat("2026-12-13T18:30:00+08:00")
+        for question in (
+            "你們上次共同研究多語對話時，哪幾篇只有你引用？", "回顧上次你寫的研究彙整。",
+            "告訴我你之前提到的那篇論文有什麼限制", "可否幫我回顧你們的群聊？",
+            "前回の共同研究で二人が引用した論文は？", "Which papers did your team cite last time?",
+            "我想知道你們上次的研究有哪些進展？", "之前的工作室報告呢？",
+        ):
+            with self.subTest(question=question):
+                self.assertTrue(requested(question))
+                self.assertIsNone(recall(question, now))
+        for question in (
+            "我上次讀了哪篇論文？", "我在研究所之前去過哪裡？", "回顧我的研究進度",
+            "只看我之前的行程，暫時不用研究紀錄", "When did I last study piano?",
+            "前回、私が読んだ論文を覚えてる？",
+        ):
+            with self.subTest(question=question):
+                self.assertFalse(requested(question))
+                self.assertIsNotNone(recall(question, now))
+        for question in (
+            "對照你們的共同研究，我上次參加杉野木工營是哪天？",
+            "你們上次研究裡我做了什麼？", "Compare your research with my progress last time",
+        ):
+            with self.subTest(question=question):
+                self.assertTrue(requested(question))
+                self.assertIsNotNone(recall(question, now))
+
+    def test_explicit_through_day_is_not_a_single_day(self):
+        now = datetime.fromisoformat("2026-12-13T18:30:00+08:00")
+        for date in ("截至 2026年4月11日", "到2026/04/11為止", "as of 2026-04-11", "2026年4月11日時点"):
+            with self.subTest(date=date):
+                self.assertEqual(recall(date + "，回顧我之前的經歷", now), {"end":"2026-04-12T00:00:00+08:00"})
+        self.assertIsNone(recall("截至2026年2月30日，回顧我的進展", now))
+        self.assertIn("start", recall("我2026年4月11日做了什麼？", now))
+
     def test_history_review_scope_representative_pages_and_inconsistent_offset(self):
         from unittest.mock import Mock
         from open_llm_vtuber.experience_review import history_view

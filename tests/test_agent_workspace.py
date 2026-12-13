@@ -318,6 +318,18 @@ class WorkTests(WorkFixture):
         self.assertEqual(recall.authored_note(self.path, "b", "回顧你們上次的研究彙整")["jointPublication"], joint)
         self.assertIsNone(recall.authored_note(self.path, "b", "回顧你寫的行星光譜研究彙整"))
         self.assertNotIn("jointPublication", recall.authored_note(self.path, "third", "你們的研究只看你的個人稿"))
+        # An individual draft exists on day one. Nothing was published until day two.
+        from datetime import datetime
+        with self.db.write():
+            self.db.db.execute("UPDATE steps SET finished=? WHERE job=?", (
+                int(datetime(2026, 4, 11, 23, 59).timestamp()*1000), job))
+            self.db.db.execute("UPDATE events SET stamp=? WHERE job=? AND kind='published'", (
+                int(datetime(2026, 4, 12, 0, 1).timestamp()*1000), job))
+        for boundary in ("as of 2026-04-11", "截至 2026年4月11日", "截至 2026年4月31日"):
+            with self.subTest(boundary=boundary):
+                self.assertIsNone(recall.authored_note(self.path, "b", boundary+" "+question))
+        self.assertEqual(recall.authored_note(self.path, "b", "2026/4/12為止"+question)["jointPublication"], joint)
+        self.assertEqual(recall.authored_note(self.path, "b", "前回の共同研究で誰が引用した？")["jointPublication"], joint)
         with self.db.write():
             self.db.db.execute("UPDATE jobs SET actors=? WHERE id=?", ('["a","third"]',job))
         self.assertIsNone(recall.authored_note(self.path, "b", question))

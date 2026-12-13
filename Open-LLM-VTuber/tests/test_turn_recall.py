@@ -313,6 +313,20 @@ class EvidenceWindows(MemoryCase):
         self.assertIn("Apricot599", after)
         self.assertNotIn("pendingG9", after)
         self.assertTrue(index.search(self.actor, "pendingG9"))
+        for day in ("截至 2026年4月11日", "2026年4月11日時点", "2026/4/11 為止",
+                    "as of 2026-4-11", "截止到２０２６年４月１１日"):
+            with self.subTest(day=day):
+                result = " ".join(h.content for h in index.search(self.actor, day + " 山茶花"))
+                self.assertIn("山茶花", result)
+                self.assertNotIn("Apricot599", result)
+        long_question = "山茶花 " + "詳細說明" * 250 + " 以2026年4月11日為止"
+        result = " ".join(h.content for h in index.search(self.actor, long_question))
+        self.assertIn("山茶花", result)
+        self.assertNotIn("Apricot599", result)
+        from open_llm_vtuber.character_memory_manager import infer_memory_read_plan
+        self.assertEqual(infer_memory_read_plan(long_question).cutoff, "2026-04-11")
+        self.assertFalse(index.search(self.actor, "截至2026-02-30，山茶花"))
+        self.assertTrue(index.search(self.actor, "2026年4月11日之後，山茶花 Apricot599"))
 
 
 class TurnReaders(unittest.IsolatedAsyncioTestCase):
@@ -345,6 +359,29 @@ class TurnReaders(unittest.IsolatedAsyncioTestCase):
                 self.finished.set()
         used.append("second-ref")
         return "second-result"
+
+    async def test_as_of_limits_the_open_conversation_without_rewriting_or_advancing_it(self):
+        agent = self.agent
+        agent._short_term_memory_token_budget = 4200
+        agent._short_term_memory_min_recent_messages = 8
+        messages = [
+            dict(role="human", content="先前問題", timestamp="2026-04-11T23:59:00+08:00", turn_id="A"),
+            dict(role="ai", content="隔日回覆", timestamp="2026-04-12T00:01:00+08:00", turn_id="A"),
+            dict(role="human", content="無日期", turn_id="B"),
+        ]
+        events = [dict(type="tool_call", timestamp="2026-04-12T00:00:01", detail=dict(stage="execution"))]
+        agent.apply_history_memory("fixture", "one", agent.prepare_history_memory(messages, events))
+        agent._add_message("current", "assistant")
+        before = await agent._working_for_turn()
+        self.assertEqual(len(before), 5)
+        cursor = agent._exercise_cursor
+        for question in ("截至 2026年4月11日還記得嗎？", "2026/4/11時点", "as of 2026-04-11"):
+            selected = await agent._working_for_turn(question)
+            self.assertEqual([item["content"] for item in selected], ["先前問題"])
+        self.assertIs(agent._exercise_cursor, cursor)
+        self.assertFalse(await agent._working_for_turn("截至2026-02-30"))
+        self.assertEqual(await agent._working_for_turn("What happened on 2026-04-11?"), before)
+        self.assertEqual(await agent._working_for_turn(), before)
 
     async def test_cancelled_thread_cannot_attach_references_to_another_project(self):
         a = self.agent

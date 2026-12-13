@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager, suppress
 import json
 import os
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
@@ -15,7 +15,7 @@ import httpx
 from loguru import logger
 
 from .character_memory_repository import store_lock
-from .experience_time import WHEN, interval, recall
+from .experience_time import WHEN, interval, query_cutoff, recall
 
 SETTING = "KURO_PERSONAL_EXPERIENCE_CONFIG"
 _wake_worker = None
@@ -615,11 +615,11 @@ def review_timeline(api, params):
     return timeline
 
 
-def _reference_timeline(api, actor, project, references, *, unified):
+def _reference_timeline(api, actor, project, references, *, unified, filters=None):
     """Refresh linked records in the caller's current grant; expose no unrelated aggregates."""
     wanted = set(references)
     current = {}
-    page = dict(role=actor, project=project, limit=100, offset=0)
+    page = dict(role=actor, project=project, limit=100, offset=0, **(filters or {}))
     coverage = "no_active_references"
     while wanted:
         if unified:
@@ -648,10 +648,8 @@ def context(actor, project, question, *, references=None, used=None):
     if not any(rule["character_id"] == actor and rule["project_id"] == project
                for rule in config.get("read", [])):
         return ""
-    filters = recall(question, datetime.now().astimezone())
+    filters = recall(question, datetime.now().astimezone(), referenced=references is not None)
     unified = config.get("history_v2") is True
-    if references is not None:
-        filters = {}
     if filters is None:
         return ""
     if "歷年今天" in question:
@@ -659,7 +657,10 @@ def context(actor, project, question, *, references=None, used=None):
             return "歷年今天需要新版時間線。"
         filters["anniversary_only"]=True
     if unified and re.search("我現在.*(?:喜歡|偏好|習慣)|我的偏好|我叫什麼|暱稱|我(?:通常|平常|習慣|最常)(?:都)?喝",question):
-        filters.update(effective_at=datetime.now().astimezone().isoformat(),states_only=True)
+        effective = datetime.now().astimezone()
+        if filters.get("end") and query_cutoff(question):
+            effective = datetime.fromisoformat(filters["end"]) - timedelta(microseconds=1)
+        filters.update(effective_at=effective.isoformat(),states_only=True)
     params = dict(role=actor, project=project, limit=12, profile_only=False, **filters)
     pending = []
     from .character_memory_manager import suppressed_sources
@@ -688,7 +689,7 @@ def context(actor, project, question, *, references=None, used=None):
     try:
         with client(config) as api:
             if references is not None:
-                timeline = _reference_timeline(api, actor, project, references, unified=unified)
+                timeline = _reference_timeline(api, actor, project, references, unified=unified, filters=filters)
             elif unified:
                 from .experience_review import history_view
 

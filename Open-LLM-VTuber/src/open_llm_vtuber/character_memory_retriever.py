@@ -3,8 +3,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from datetime import date
 from typing import Any, Protocol
+from .experience_time import query_cutoff as query_cutoff
 from .character_memory_lifecycle import entry_status as entry_status, is_active_memory
 
 
@@ -69,16 +69,6 @@ def _turn_ids(spans):
 
 def suppressed_turn_ids(spans):
     return _turn_ids(frozenset(spans))
-
-
-def query_cutoff(text: str) -> str:
-    match = re.search(r"(?:截至|當時|as of|\bon|時点) *(\d{4}-\d{2}-\d{2})", text,re.I)
-    if match:
-        try:
-            return date.fromisoformat(match[1]).isoformat()
-        except ValueError:
-            pass
-    return ""
 
 
 def query_terms(content: str) -> set[str]:
