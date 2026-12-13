@@ -32,6 +32,15 @@ def _timestamp(value):
         return None
 
 
+# Mail owner v1. Treat even a local handoff as untrusted input.
+AUTH_FAILURES = ("oauth_invalid_grant", "oauth_client_rejected", "oauth_scope_denied", "mail_auth_required")
+PROVIDER_FAILURES = (
+    "oauth_request_rejected", "oauth_state_changed", "mail_configuration", "mail_transport",
+    "mail_rate_limited", "mail_service_unavailable", "mail_response_invalid", "mail_request_rejected",
+    "mail_operation_failed", "mail_permission_denied",
+)
+
+
 def mail_status_observation(payload, *, received_at, ttl_seconds=1800,
                             read_error=None):
     validate_mail_limits(ttl_seconds, DEFAULT_MAX_STATUS_BYTES)
@@ -63,6 +72,12 @@ def mail_status_observation(payload, *, received_at, ttl_seconds=1800,
             details["errorType"] = error
         else:
             limitations.append("mail_error_type_invalid")
+        if details.get("lastAttemptOk") is False and error in ("auth_required", "provider_error"):
+            allowed = AUTH_FAILURES if error == "auth_required" else PROVIDER_FAILURES
+            code = payload.get("errorCode")
+            if code in allowed:
+                details["errorCode"] = code
+                limitations.append(code)
         observed = _timestamp(payload.get("lastSuccessAt"))
         if observed is not None:
             if observed > received_at:
@@ -102,7 +117,8 @@ def mail_status_observation(payload, *, received_at, ttl_seconds=1800,
     if details.get('lastAttemptOk') is False:
         if details.get('errorType') == 'auth_required':
             availability = AvailabilityStatus.AUTH_REQUIRED
-            limitations.append('mail_auth_required')
+            if "mail_auth_required" not in limitations:
+                limitations.append("mail_auth_required")
         elif details.get('errorType') == 'provider_error':
             # Transport failure does not erase retained good cache availability.
             limitations.append('mail_provider_error')

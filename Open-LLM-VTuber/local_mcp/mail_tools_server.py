@@ -17,6 +17,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import httpx
+from mail_status_handoff import AUTH_FAILURES
 from mail_status_handoff import MailStatusWriteError, attempt_time, write_status
 from mail_work_handoff import MailWorkWriteError, write_work
 from mcp.server.fastmcp import FastMCP
@@ -164,8 +165,91 @@ class MailConfigError(RuntimeError):
     pass
 
 
-class MailAuthError(RuntimeError):
-    pass
+class MailProviderError(RuntimeError):
+    """Only a locally assigned category may cross the provider boundary."""
+
+    def __init__(self, code):
+        self.code = code
+        super().__init__(code)
+
+
+class MailAuthError(MailProviderError):
+    def __init__(self, message, *, code="mail_auth_required"):
+        super().__init__(code)
+        self.args = (message,)
+
+
+ERROR_MESSAGES = {
+    "oauth_invalid_grant": "Google rejected the saved refresh grant. Gmail authorization must be renewed.",
+    "oauth_client_rejected": "Google rejected the OAuth client. Check the configured client.",
+    "oauth_scope_denied": "The Gmail read-only grant does not permit this operation.",
+    "oauth_request_rejected": "Google rejected the OAuth request. Check the OAuth settings.",
+    "oauth_state_changed": "The local authorization changed during this request. No result was used.",
+    "mail_auth_required": "Gmail read-only authorization is required.",
+    "mail_configuration": "Check the local Gmail client configuration.",
+    "mail_transport": "Could not connect to Google. The authorization state is unverified.",
+    "mail_rate_limited": "Google temporarily limited requests.",
+    "mail_service_unavailable": "Google is temporarily unavailable.",
+    "mail_response_invalid": "The Gmail owner received an invalid provider response.",
+    "mail_request_rejected": "The Gmail API rejected the request.",
+    "mail_operation_failed": "The local mail operation failed.",
+    "mail_permission_denied": "Google denied this read. Check access before trying again.",
+}
+
+
+def _problem(code):
+    if code in AUTH_FAILURES:
+        return MailAuthError(ERROR_MESSAGES[code], code=code)
+    return MailProviderError(code)
+
+
+def _failure_code(error):
+    if isinstance(error, MailConfigError):
+        return "mail_configuration"
+    if isinstance(error, MailProviderError) and error.code in ERROR_MESSAGES:
+        return error.code
+    return "mail_operation_failed"
+
+
+def _provider_body(response, *, oauth_grant=None):
+    """Do not include HTTP bodies, provider descriptions, URLs or token values in errors."""
+    try:
+        body = response.json()
+    except (ValueError, TypeError):
+        body = None
+    status = response.status_code
+    if 200 <= status < 300:
+        if not isinstance(body, dict) or "error" in body:
+            raise _problem("mail_response_invalid")
+        if oauth_grant and (not isinstance(body.get("access_token"), str) or not body["access_token"].strip()):
+            raise _problem("mail_response_invalid")
+        return body
+    if status == 429:
+        raise _problem("mail_rate_limited")
+    if status >= 500 or status == 408:
+        raise _problem("mail_service_unavailable")
+    error = body.get("error") if isinstance(body, dict) else None
+    if oauth_grant:
+        if error == "invalid_grant" and oauth_grant == "refresh_token":
+            raise _problem("oauth_invalid_grant")
+        if error in ("invalid_client", "unauthorized_client") or status == 401:
+            raise _problem("oauth_client_rejected")
+        if error in ("invalid_scope", "access_denied"):
+            raise _problem("oauth_scope_denied")
+        if error in ("temporarily_unavailable", "server_error"):
+            raise _problem("mail_service_unavailable")
+        raise _problem("oauth_request_rejected")
+    if status == 401:
+        raise _problem("mail_auth_required")
+    if status == 403:
+        rows = error.get("errors") if isinstance(error, dict) else None
+        reasons = [e.get("reason") for e in rows if isinstance(e, dict)] if isinstance(rows, list) else []
+        if any(r in ("rateLimitExceeded", "userRateLimitExceeded", "dailyLimitExceeded") for r in reasons):
+            raise _problem("mail_rate_limited")
+        if "insufficientPermissions" in reasons:
+            raise _problem("oauth_scope_denied")
+        raise _problem("mail_permission_denied")
+    raise _problem("mail_request_rejected")
 
 
 @dataclass(frozen=True)
@@ -183,13 +267,9 @@ def _json_response(payload: dict[str, Any]) -> str:
 
 
 def _error_response(error: Exception | str, *, error_type: str = "mail_error") -> str:
-    return _json_response(
-        {
-            "ok": False,
-            "error_type": error_type,
-            "error": str(error),
-        }
-    )
+    code = _failure_code(error)
+    return _json_response({"ok": False, "error_type": error_type,
+                           "error_code": code, "error": ERROR_MESSAGES[code]})
 
 
 def _clamp_int(value: Any, *, default: int, minimum: int, maximum: int) -> int:
@@ -539,18 +619,10 @@ def _token_request(client: OAuthClient, data: dict[str, str]) -> dict[str, Any]:
 
     try:
         response = httpx.post(client.token_uri, data=request_data, timeout=HTTP_TIMEOUT)
-    except Exception as exc:
-        raise MailAuthError(f"Gmail OAuth token request failed: {exc}") from exc
+    except (httpx.RequestError, OSError):
+        raise _problem("mail_transport") from None
 
-    if response.status_code >= 400:
-        try:
-            body = response.json()
-            detail = body.get("error_description") or body.get("error") or response.text
-        except Exception:
-            detail = response.text
-        raise MailAuthError(f"Gmail OAuth token request failed ({response.status_code}): {detail}")
-
-    token = response.json()
+    token = _provider_body(response, oauth_grant=data["grant_type"])
     expires_in = _clamp_int(token.get("expires_in"), default=3600, minimum=60, maximum=86400)
     token["expires_at"] = _now_ts() + expires_in
     token["scope"] = token.get("scope") or GMAIL_SCOPE
@@ -594,28 +666,24 @@ def _gmail_get(path: str, params: Any = None, *, retry: bool = True) -> dict[str
     headers = {"Authorization": f"Bearer {token}"}
     try:
         response = httpx.get(url, headers=headers, params=params, timeout=HTTP_TIMEOUT)
-    except Exception as exc:
-        raise MailAuthError(f"Gmail API request failed: {exc}") from exc
+    except (httpx.RequestError, OSError):
+        raise _problem("mail_transport") from None
 
     if response.status_code == 401 and retry:
         client = _load_oauth_client()
         current_token = _load_token() or {}
+        if current_token.get("access_token") != token:
+            raise _problem("oauth_state_changed")
         _refresh_token(client, current_token)
         return _gmail_get(path, params=params, retry=False)
 
-    if response.status_code >= 400:
-        try:
-            body = response.json()
-            detail = body.get("error", {}).get("message") or response.text
-        except Exception:
-            detail = response.text
-        raise MailAuthError(f"Gmail API request failed ({response.status_code}): {detail}")
-
-    return response.json()
+    return _provider_body(response)
 
 
 def _gmail_profile() -> dict[str, Any]:
     profile = _gmail_get("profile")
+    if not isinstance(profile.get("emailAddress"), str) or not profile["emailAddress"].strip():
+        raise _problem("mail_response_invalid")
     return {
         "emailAddress": profile.get("emailAddress", ""),
         "messagesTotal": profile.get("messagesTotal"),
@@ -1256,7 +1324,7 @@ def _classify_messages(
                 body_text = _fetch_message_body_for_rules(str(working.get("id") or ""))
             except Exception as exc:
                 body_text = ""
-                working["ruleBodyFetchError"] = _compact_text(str(exc), 180)
+                working["ruleBodyFetchError"] = _failure_code(exc)
             if body_text:
                 working["bodyFetchedForRules"] = True
                 rule_result = _evaluate_mail_rules(working, rules, body_text=body_text)
@@ -1423,7 +1491,7 @@ def _build_daily_brief_payload(
 @outcome_tool(mcp, mail=True,
     annotations=ToolAnnotations(readOnlyHint=True),
     name="mail.auth_status",
-    description="Check Gmail read-only OAuth setup and token status without exposing token values.",
+    description="Check Gmail OAuth. authenticated means a saved grant exists. Only provider_verified confirms a live profile read.",
 )
 def mail_auth_status(check_profile: bool = False) -> str:
     try:
@@ -1432,16 +1500,16 @@ def mail_auth_status(check_profile: bool = False) -> str:
         client_source = ""
         try:
             client_source = _load_oauth_client().source
-        except Exception as exc:
+        except Exception:
             configured = False
-            config_error = str(exc)
+            config_error = ERROR_MESSAGES["mail_configuration"]
 
         token = None
         token_error = ""
         try:
             token = _load_token()
-        except Exception as exc:
-            token_error = str(exc)
+        except Exception:
+            token_error = "The saved Gmail credentials could not be read."
 
         pending = PENDING_SESSION_FILE.exists()
         profile = None
@@ -1451,9 +1519,11 @@ def mail_auth_status(check_profile: bool = False) -> str:
         payload = {
             "ok": True,
             "configured": configured,
-            "client_source": client_source,
+            "client_source": "environment" if client_source == "environment" else "file" if client_source else "",
             "config_error": config_error,
+            # Preserve the legacy field as a local credential-presence indicator.
             "authenticated": bool(token and token.get("refresh_token")),
+            "provider_verified": profile is not None,
             "token_file": str(_token_file()),
             "token_encrypted_with_dpapi": os.name == "nt" and _token_file().suffix.lower() == ".dpapi",
             "token_error": token_error,
@@ -1463,8 +1533,9 @@ def mail_auth_status(check_profile: bool = False) -> str:
             "profile": profile,
             "next_step": (
                 "Run mail.auth_start, open the returned URL, then pass the full redirected URL to mail.auth_finish."
-                if not token
-                else "Gmail read-only auth is available."
+                if not token or not token.get("refresh_token")
+                else "Gmail profile read verified." if profile is not None
+                else "A local grant is present. Provider access has not been verified."
             ),
         }
         return _json_response(payload)
@@ -1544,7 +1615,7 @@ def mail_auth_finish(authorization_response: str = "", code: str = "", state: st
             parsed = urlparse(authorization_response.strip())
             params = parse_qs(parsed.query)
             if "error" in params:
-                raise MailAuthError(params.get("error_description", params["error"])[0])
+                raise _problem("oauth_request_rejected")
             response_code = params.get("code", [""])[0].strip()
             response_state = params.get("state", [""])[0].strip()
 
@@ -1752,7 +1823,7 @@ def mail_refresh(
         except MailWorkWriteError as exc:
             return {"state": "failed", "errorType": str(exc)}
 
-    def update_handoff(snapshot=None, error_type="provider_error"):
+    def update_handoff(snapshot=None, error_type="provider_error", error_code=None):
         configured = os.getenv("KURO_MAIL_STATUS_FILE", "").strip()
         if not configured:
             return {"state": "disabled"}
@@ -1763,6 +1834,7 @@ def mail_refresh(
                 attempt_at=attempt_at,
                 snapshot=snapshot,
                 error_type=error_type,
+                error_code=error_code,
             )
             return {"state": state}
         except MailStatusWriteError as exc:
@@ -1813,8 +1885,10 @@ def mail_refresh(
         # Only provider-side failures change the provider observation.
         if not provider_succeeded:
             work_handoff = update_work_handoff()
+            code = _failure_code(exc)
             handoff = update_handoff(
-                error_type="auth_required" if isinstance(exc, MailAuthError) else "provider_error"
+                error_type="auth_required" if code in AUTH_FAILURES else "provider_error",
+                error_code=code,
             )
         result = json.loads(_error_response(exc, error_type="mail_refresh_failed"))
         result["handoff"] = handoff

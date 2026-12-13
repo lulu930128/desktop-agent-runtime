@@ -9,6 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 MAX_BYTES = 65536
+AUTH_FAILURES = ("oauth_invalid_grant", "oauth_client_rejected", "oauth_scope_denied", "mail_auth_required")
+PROVIDER_FAILURES = (
+    "oauth_request_rejected", "oauth_state_changed", "mail_configuration", "mail_transport",
+    "mail_rate_limited", "mail_service_unavailable", "mail_response_invalid", "mail_request_rejected",
+    "mail_operation_failed", "mail_permission_denied",
+)
 COUNT_FIELDS = {
     "resultSizeEstimate": "resultEstimate", "fetched": "fetchedCount",
     "unread": "unreadCount", "requiredEvents": "requiredEventCount",
@@ -120,7 +126,8 @@ def _atomic_replace(source, target, timeout=0.5):
             time.sleep(min(0.01, remaining))
 
 
-def write_status(file_path, *, private_root, attempt_at, snapshot=None, error_type="provider_error"):
+def write_status(file_path, *, private_root, attempt_at, snapshot=None, error_type="provider_error",
+                 error_code=None):
     """Serialize compare+replace across processes; later-started attempts win.
 
     Missing env is handled by the caller (disabled). Invalid configured paths,
@@ -166,6 +173,10 @@ def write_status(file_path, *, private_root, attempt_at, snapshot=None, error_ty
                        "counts": counts, "privacy": privacy,
                        "errorType": "" if snapshot is not None else (
                            "auth_required" if error_type == "auth_required" else "provider_error")}
+            if snapshot is None:
+                allowed = AUTH_FAILURES if payload["errorType"] == "auth_required" else PROVIDER_FAILURES
+                if error_code in allowed:
+                    payload["errorCode"] = error_code
             raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
             if len(raw) > MAX_BYTES:
                 raise ValueError("Status too large")

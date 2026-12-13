@@ -276,6 +276,88 @@ class MailUpdateHandoffTests(unittest.TestCase):
             setattr(self, name, mock.start())
             self.addCleanup(mock.stop)
 
+    def test_local_grant_does_not_prove_live_access(self):
+        mail = self.server
+        with patch.object(mail, "_load_oauth_client", return_value=mail.OAuthClient(
+                "id", "", "", "https://example.invalid", [], "PRIVATE PATH")), \
+             patch.object(mail, "_load_token", return_value={"refresh_token": "PRIVATE GRANT"}), \
+             patch.object(mail, "_gmail_profile", return_value={"emailAddress": "fixture"}) as profile:
+            result = json.loads(mail.mail_auth_status())
+            self.assertTrue(result["authenticated"])
+            self.assertFalse(result["provider_verified"])
+            self.assertNotIn("PRIVATE", json.dumps(result))
+            profile.assert_not_called()
+            self.assertTrue(json.loads(mail.mail_auth_status(True))["provider_verified"])
+            profile.assert_called_once_with()
+
+    def test_provider_failures_have_fixed_categories_and_do_not_reflect_payloads(self):
+        from datetime import datetime, timezone
+        from kuro_core import mail_adapter
+        mail = self.server
+        self.assertEqual(set(mail.ERROR_MESSAGES), set(writer.AUTH_FAILURES + writer.PROVIDER_FAILURES))
+        self.assertEqual(mail_adapter.AUTH_FAILURES, writer.AUTH_FAILURES)
+        self.assertEqual(mail_adapter.PROVIDER_FAILURES, writer.PROVIDER_FAILURES)
+        cases = [
+            (400, "invalid_grant", "refresh_token", "oauth_invalid_grant"),
+            (400, "invalid_grant", "authorization_code", "oauth_request_rejected"),
+            (400, "invalid_client", "refresh_token", "oauth_client_rejected"),
+            (400, "PRIVATE", "refresh_token", "oauth_request_rejected"),
+            (401, None, None, "mail_auth_required"),
+            (403, {"errors": [{"reason": "insufficientPermissions"}]}, None, "oauth_scope_denied"),
+            (403, {"errors": [{"reason": "rateLimitExceeded"}]}, None, "mail_rate_limited"),
+            (403, {"errors": "PRIVATE"}, None, "mail_permission_denied"),
+            (502, "invalid_grant", "refresh_token", "mail_service_unavailable"),
+            (429, "PRIVATE", "refresh_token", "mail_rate_limited"),
+            (502, None, None, "mail_service_unavailable"),
+            (200, "PRIVATE", "refresh_token", "mail_response_invalid"),
+        ]
+        for status, problem, grant, code in cases:
+            with self.subTest(status=status, code=code):
+                response = mail.httpx.Response(status, json={"error": problem, "error_description": "PRIVATE"})
+                with self.assertRaises(mail.MailProviderError) as error:
+                    mail._provider_body(response, oauth_grant=grant)
+                self.assertNotIn("PRIVATE", str(error.exception))
+                self._build_daily_brief_payload.side_effect = error.exception
+                payload = json.loads(mail.mail_refresh())
+                self.assertFalse(payload["ok"])
+                self.assertEqual(payload["error_code"], code)
+                row = json.loads(self.path.read_bytes())
+                self.assertEqual(row["errorCode"], code)
+                auth = code in writer.AUTH_FAILURES
+                self.assertEqual(row["errorType"], "auth_required" if auth else "provider_error")
+                obs = mail_adapter.mail_status_observation(row, received_at=datetime.now(timezone.utc))
+                self.assertEqual(obs.availability.value, "auth_required" if auth else "offline")
+                self.assertIn(code, obs.limitations)
+                self.assertNotIn("PRIVATE", json.dumps([payload, row, obs.semantic_payload()]))
+        self._build_daily_brief_payload.side_effect = None
+        self.assertTrue(json.loads(mail.mail_refresh())["ok"])
+        self.assertNotIn("errorCode", json.loads(self.path.read_bytes()))
+
+    def test_malformed_transport_and_late_unauthorized_read_do_not_replace_tokens(self):
+        mail = self.server
+        client = mail.OAuthClient("id", "PRIVATE", "", "https://example.invalid", [], "")
+        with patch.object(mail, "_save_token") as save, patch.object(mail.httpx, "post") as post:
+            for body in (b"PRIVATE", b"null", b"{}", b'{"access_token":""}'):
+                post.return_value = mail.httpx.Response(200, content=body)
+                with self.assertRaisesRegex(mail.MailProviderError, "mail_response_invalid"):
+                    mail._refresh_token(client, {"refresh_token": "PRIVATE"})
+            post.side_effect = mail.httpx.ConnectError("PRIVATE")
+            with self.assertRaisesRegex(mail.MailProviderError, "mail_transport"):
+                mail._refresh_token(client, {"refresh_token": "PRIVATE"})
+            save.assert_not_called()
+        with patch.object(mail, "_load_oauth_client", return_value=client), \
+             patch.object(mail, "_access_token", return_value="old"), \
+             patch.object(mail, "_load_token", return_value={"access_token": "new"}), \
+             patch.object(mail, "_refresh_token") as refresh, patch.object(mail.httpx, "get") as get:
+            get.return_value = mail.httpx.Response(401)
+            with self.assertRaisesRegex(mail.MailProviderError, "oauth_state_changed"):
+                mail._gmail_get("profile")
+            refresh.assert_not_called()
+            get.side_effect = mail.httpx.ReadTimeout("PRIVATE")
+            result = json.loads(mail.mail_auth_status(True))
+            self.assertEqual(result["error_code"], "mail_transport")
+            self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_provider_failure_writes_bounded_auth_or_provider_error(self):
         for error_class, expected in ((self.server.MailAuthError, "auth_required"),
                                       (RuntimeError, "provider_error")):

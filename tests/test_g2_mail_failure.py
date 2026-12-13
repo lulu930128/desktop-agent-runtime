@@ -22,6 +22,18 @@ class MailFailureTests(unittest.TestCase):
         self.assertEqual(observation.availability.value, 'partial')
         self.assertEqual(observation.connection.value, 'unknown')
 
+    def test_only_consistent_fixed_failure_codes_cross_the_handoff(self):
+        status = mail_status(ok=False)
+        status.update(errorType='auth_required')
+        for code in ('PRIVATE EXCEPTION', ['mail_transport'], 'mail_rate_limited', None):
+            row = mail_status_observation(dict(status, errorCode=code), received_at=NOW)
+            self.assertNotIn("errorCode",row.details)
+            self.assertNotIn("PRIVATE",json.dumps(row.semantic_payload()))
+        failed = mail_status_observation(dict(status, errorCode="oauth_invalid_grant"), received_at=NOW)
+        self.assertIn("oauth_invalid_grant",failed.limitations)
+        success = mail_status_observation(dict(mail_status(), errorCode="oauth_invalid_grant"), received_at=NOW)
+        self.assertNotIn("errorCode",success.details)
+
     def test_existing_handoff_to_today_preserves_auth_and_stale_without_io(self):
         with tempfile.TemporaryDirectory() as tmp:
             status_path, work_path = Path(tmp)/'status.json', Path(tmp)/'work.json'
