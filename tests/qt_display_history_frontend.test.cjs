@@ -27,7 +27,8 @@ function panelClass(input = source) {
   const code = ts.transpileModule(input.replace('new KuroWorkPanel();', 'module.exports = KuroWorkPanel;'),
     {compilerOptions: {module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020}}).outputText;
   const m = {exports: {}};
-  const bridge = {};
+  const bridge = {getProfile: async () => ({ok:false}), getTools: async () => ({ok:false}),
+    getMemories: async () => ({ok:false})};
   new Function('require', 'module', 'exports', 'window', 'document', code)(
     r => r.endsWith('.css') || r === './schedule' ? {} : load('work-panel/model'), m, m.exports,
     {kuroWorkPanel: bridge}, {querySelector: () => ({})});
@@ -283,4 +284,22 @@ test('a delayed profile read cannot overwrite a newer memory revision on the sam
   release({ok:true});
   await before;
   assert.deepEqual(panel.memories,updated);
+});
+
+test('first attached desktop client refreshes the profile without a manual role switch', () => {
+  const {panel}=harness();
+  let refreshed=0;
+  Object.assign(panel,{
+    chat:{confUid:'a',wsConnected:false,identity:{actor:'a',client:'',context:''}},
+    profile:{ok:true,characters:[]}, history:{messages:[]}, focusGeneration:0, draftOwner:'a',
+    drafts:new Map(), draft:'saved', renderActiveView(){}, readOwner(){refreshed++}
+  });
+  const ready={confUid:'a',wsConnected:true,identity:{actor:'a',client:'live',context:'ctx'}};
+  panel.onChatState(ready);
+  assert.equal(refreshed,1);
+  panel.onChatState({...ready,identity:{...ready.identity,history:'other'}});
+  assert.equal(refreshed,1);
+  panel.onChatState({...ready,identity:{...ready.identity,context:'reloaded'}});
+  assert.equal(refreshed,2);
+  assert.equal(panel.draft,'saved');
 });

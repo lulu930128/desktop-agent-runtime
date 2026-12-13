@@ -88,9 +88,9 @@
 +      this.refreshMemories(),
        bridge.getTools()
      ]);
-+    if (generation !== this.focusGeneration) return;
      if (runtimeResult.status === "fulfilled") this.runtime = { ...this.runtime, ...runtimeResult.value };
      if (dataResult.status === "fulfilled" && dataResult.value) this.data = dataResult.value;
++    if (generation !== this.focusGeneration) return;
 -    if (chatResult.status === "fulfilled") this.chat = { ...this.chat, ...chatResult.value };
 +    if (chatResult.status === "fulfilled" && chatResult.value?.ok !== false) {
 +      if (!this.chat["identity"]) this.chat = { ...this.chat, ...chatResult.value };
@@ -156,7 +156,7 @@
    }
 
    private onRuntimeState(state: RuntimeState): void {
-@@ -374,10 +404,60 @@
+@@ -374,10 +404,67 @@
      if (this.mode === "today") this.renderToday();
    }
 
@@ -193,6 +193,13 @@
 +
    private onChatState(state: ChatState): void {
 +    const ownerChanged = this.changeOwner(state.confUid || "");
++    // A cold desktop can read settings before the first client is bound.
++    // Reloading the same actor also invalidates its capabilities, not its draft.
++    const current = this.chat["identity"] as {client?:string; context?:string} | undefined;
++    const next = state["identity"] as {client?:string; context?:string} | undefined;
++    const attached = state.confUid && state.wsConnected && next?.client && next.context &&
++      (!this.chat.wsConnected || current?.client !== next.client || current?.context !== next.context);
++    if (!ownerChanged && attached) this.focusGeneration++;
      const previousHistory = this.chat.currentHistoryUid;
      const previousAiState = this.chat.aiState;
 +    const scopeChanged = ["currentHistoryUid", "confUid", "wsConnected"].some(key =>
@@ -217,14 +224,12 @@
      this.runtime = {
        ...this.runtime,
        aiState: this.chat.aiState,
-@@ -394,14 +474,18 @@
+@@ -394,14 +481,16 @@
        browserPanelEnabled: this.chat.browserPanelEnabled
      };
      this.renderChrome();
-+    if (ownerChanged) {
-+      this.renderActiveView();
-+      void this.readOwner();
-+    }
++    if (ownerChanged) this.renderActiveView();
++    if (ownerChanged || attached) void this.readOwner();
      if (this.mode === "chat") {
        this.updateChatHeader();
        this.renderChatTranscript();
@@ -238,7 +243,7 @@
      }
    }
 
-@@ -423,11 +507,11 @@
+@@ -423,11 +512,11 @@
    private renderHistoryDrawer(): void {
      const drawer = appRoot.querySelector<HTMLElement>("[data-history-drawer]");
      if (!drawer) return;
@@ -251,7 +256,7 @@
      heading.appendChild(createElement("h2", "history-drawer-title", "對話紀錄"));
      header.appendChild(heading);
      const close = button("icon-button", "×", () => this.setHistoryOpen(false));
-@@ -439,10 +523,11 @@
+@@ -439,10 +528,11 @@
      actions.appendChild(button("primary-button", "＋ 新對話", () => this.createNewHistory()));
      const search = createElement("input", "history-search") as HTMLInputElement;
      search.type = "search";
@@ -265,7 +270,7 @@
        this.historyQuery = search.value;
        this.renderHistoryDrawer();
        window.setTimeout(() => {
-@@ -459,10 +544,16 @@
+@@ -459,10 +549,16 @@
      const query = this.historyQuery.trim().toLowerCase();
      const filtered = records.filter((record) => {
        if (!query) return true;
@@ -283,7 +288,7 @@
      if (!this.history.ok && !records.length) {
        const empty = createElement("div", "history-empty");
        empty.appendChild(createElement("strong", "", "對話服務尚未連線"));
-@@ -474,9 +565,11 @@
+@@ -474,9 +570,11 @@
        empty.appendChild(createElement("span", "", query ? "換個關鍵字，或建立新對話。" : "按上方按鈕開始第一段對話。"));
        list.appendChild(empty);
      } else {
@@ -296,7 +301,7 @@
    }
 
    private historyRow(record: HistorySummary, active: boolean): HTMLElement {
-@@ -497,11 +590,20 @@
+@@ -497,11 +595,20 @@
    private applyHistoryPayload(payload: ChatHistoryPayload): void {
      this.history = payload || { ok: false, histories: [], messages: [] };
      const currentUid = text(payload.current_history_uid ?? payload.selected_history_uid);
@@ -319,7 +324,7 @@
        this.chat.currentHistoryTitle = payload.title;
        this.runtime.currentHistoryTitle = payload.title;
      }
-@@ -512,18 +614,31 @@
+@@ -512,18 +619,31 @@
      }
    }
 
@@ -362,7 +367,7 @@
    }
 
    private async selectHistory(historyUid: string): Promise<void> {
-@@ -699,7 +814,14 @@
+@@ -699,7 +819,14 @@
        this.renderChatContext();
      });
      root.querySelector<HTMLButtonElement>("[data-history-toggle]")?.addEventListener("click", async () => {
@@ -378,7 +383,7 @@
        this.setHistoryOpen(!this.historyOpen);
      });
      root.querySelectorAll<HTMLButtonElement>("[data-sensor]").forEach((element) => {
-@@ -728,8 +850,10 @@
+@@ -728,8 +855,10 @@
      const titleElement = this.viewRoot().querySelector<HTMLElement>("[data-chat-title]");
      const subtitleElement = this.viewRoot().querySelector<HTMLElement>("[data-chat-subtitle]");
      const runtimeElement = this.viewRoot().querySelector<HTMLElement>("[data-chat-runtime]");
@@ -390,7 +395,7 @@
      if (subtitleElement) {
        subtitleElement.textContent = this.chat.currentHistoryUid
          ? `目前對話 · ${text(this.chat.confName, "Kuro")}`
-@@ -763,7 +887,7 @@
+@@ -763,7 +892,7 @@
        });
        character.value = text(selected.character_id ?? this.chat.confUid, options[0]?.id);
        character.disabled = this.profileApplying || !this.profile.ok;
@@ -399,7 +404,7 @@
      }
 
      if (model) {
-@@ -778,7 +902,7 @@
+@@ -778,7 +907,7 @@
        });
        model.value = text(selected.model, models[0]);
        model.disabled = this.profileApplying || !this.profile.ok || models.length < 2;
@@ -408,7 +413,7 @@
      }
 
      if (thinking) {
-@@ -794,8 +918,8 @@
+@@ -794,8 +923,8 @@
          thinking.appendChild(option);
        });
        thinking.value = text(selected.thinking_power, "normal");
@@ -419,7 +424,7 @@
      }
    }
 
-@@ -879,7 +1003,9 @@
+@@ -879,7 +1008,9 @@
        element.classList.toggle("is-on", enabled);
        element.classList.toggle("is-paused", paused);
        element.classList.toggle("is-pending", this.sensorPending.startsWith(kind));
@@ -430,7 +435,7 @@
        element.setAttribute("aria-pressed", String(enabled));
        const label = element.querySelector<HTMLElement>("span");
        if (kind === "microphone") {
-@@ -974,6 +1100,50 @@
+@@ -974,6 +1105,50 @@
 
    private mergedChatMessages(): HistoryMessage[] {
      const messages = Array.isArray(this.history.messages) ? [...this.history.messages] : [];
@@ -481,7 +486,7 @@
      const latestUser = text(this.chat.latestUserText);
      const latestAssistant = text(this.chat.latestAssistantText);
      const lastUser = [...messages].reverse().find((item) => ["human", "user"].includes(text(item.role).toLowerCase()));
-@@ -998,15 +1168,17 @@
+@@ -998,15 +1173,17 @@
      if (!messages.length && !isBusyState(this.chat.aiState)) {
        const empty = createElement("div", "chat-empty");
        const content = createElement("div");
@@ -502,7 +507,7 @@
          const timeValue = formatDateLabel(message.timestamp, true);
          if (timeValue) content.appendChild(createElement("div", "message-time", timeValue));
          row.appendChild(content);
-@@ -1014,7 +1186,7 @@
+@@ -1014,7 +1191,7 @@
        });
        if (isBusyState(this.chat.aiState) && !text(this.chat.latestAssistantText)) {
          const row = createElement("article", "message is-assistant");
@@ -511,7 +516,7 @@
          const typing = createElement("div", "typing-line");
          typing.innerHTML = `<span>正在整理回覆</span><i></i><i></i><i></i>`;
          row.appendChild(typing);
-@@ -1051,16 +1223,16 @@
+@@ -1051,16 +1228,16 @@
        action.classList.toggle("stop", busy);
        action.innerHTML = busy ? ICONS.stop : ICONS.send;
        action.setAttribute("aria-label", busy ? "停止目前輸出" : "送出訊息");
@@ -532,7 +537,7 @@
      }
      if (state) {
        state.textContent = this.profileApplying
-@@ -1078,24 +1250,25 @@
+@@ -1078,24 +1255,25 @@
      window.setTimeout(() => {
        if (!notice.isConnected) return;
        notice.classList.remove("is-error");
@@ -562,7 +567,7 @@
            kind,
            name: file.name,
            size: file.size,
-@@ -1103,7 +1276,7 @@
+@@ -1103,7 +1281,7 @@
            data: await readFileAsDataUrl(file)
          });
        } catch (_error) {
@@ -571,7 +576,7 @@
        }
      }
      this.renderAttachments();
-@@ -1128,7 +1301,7 @@
+@@ -1128,7 +1306,7 @@
    }
 
    private async sendCurrentText(): Promise<void> {
@@ -580,7 +585,7 @@
      const input = this.mode === "chat"
        ? this.viewRoot().querySelector<HTMLTextAreaElement>("[data-composer-input]")
        : null;
-@@ -1137,7 +1310,9 @@
+@@ -1137,7 +1315,9 @@
      this.sending = true;
      this.updateComposerState();
      try {
@@ -590,7 +595,7 @@
        if (result?.ok) {
          this.draft = "";
          this.attachments = [];
-@@ -1187,9 +1362,9 @@
+@@ -1187,9 +1367,9 @@
 
      const primary = createElement("div", "today-primary");
      primary.appendChild(this.renderPriorityBlock());
@@ -602,7 +607,7 @@
      root.appendChild(frame);
      this.renderDetail();
    }
-@@ -1203,7 +1378,7 @@
+@@ -1203,7 +1383,7 @@
      const list = createElement("div", "priority-list");
      if (!items.length) {
        const empty = createElement("div", "empty-state");
@@ -611,7 +616,7 @@
        list.appendChild(empty);
      } else {
        items.forEach((item) => {
-@@ -1222,106 +1397,14 @@
+@@ -1222,106 +1402,14 @@
      return block;
    }
 
@@ -718,7 +723,7 @@
      }
      this.renderDetail();
    }
-@@ -1343,38 +1426,32 @@
+@@ -1343,38 +1431,32 @@
      close.setAttribute("aria-label", "關閉詳情");
      topline.appendChild(close);
      scroll.appendChild(topline);
@@ -768,7 +773,7 @@
      }
      const actions = createElement("div", "detail-actions");
      actions.appendChild(button("primary-button", "帶到普通對話", () => this.bringItemToChat(item)));
-@@ -1396,6 +1473,15 @@
+@@ -1396,6 +1478,15 @@
 
    private renderSettings(): void {
      const root = this.viewRoot();
@@ -784,7 +789,7 @@
      root.replaceChildren();
      const frame = createElement("section", "view-frame settings-frame");
      const header = createElement("div", "section-heading-row");
-@@ -1427,7 +1513,11 @@
+@@ -1427,7 +1518,11 @@
      const content = createElement("div", "settings-content");
      if (this.settingsSection === "assistant") content.appendChild(this.settingsAssistantGroup());
      else if (this.settingsSection === "conversation") content.append(this.settingsConversationGroup(), this.settingsMemoryGroup());
@@ -797,7 +802,7 @@
      else if (this.settingsSection === "tools") content.appendChild(this.settingsToolsGroup());
      else if (this.settingsSection === "pet") content.appendChild(this.settingsPetGroup());
      else content.append(this.settingsExperienceGroup(), this.settingsRuntimeGroup(), this.settingsSourceGroup());
-@@ -1483,7 +1573,7 @@
+@@ -1483,7 +1578,7 @@
      );
      const models = this.settingsSelectRow(
        "LLM 模型",
@@ -806,7 +811,7 @@
        (this.profile.models || []).map((id) => ({ id, name: id })),
        text(selected.model)
      );
-@@ -1549,6 +1639,44 @@
+@@ -1549,6 +1644,44 @@
        group.appendChild(empty);
        return group;
      }
@@ -851,7 +856,7 @@
      const addBox = createElement("div", "memory-add");
      const input = createElement("textarea", "memory-input") as HTMLTextAreaElement;
      input.rows = 2;
-@@ -1564,7 +1692,39 @@
+@@ -1564,7 +1697,39 @@
        empty.append(createElement("strong", "", "目前沒有長期記憶"), createElement("span", "", "新增後會保留來源、狀態與更新時間。"));
        list.appendChild(empty);
      } else {
@@ -892,7 +897,7 @@
      }
      group.appendChild(list);
      if (records.length) {
-@@ -1580,8 +1740,36 @@
+@@ -1580,8 +1745,36 @@
      const top = createElement("div", "memory-row-top");
      top.appendChild(createElement("span", `status-pill tone-${record.status === "active" ? "good" : record.status === "pending_confirmation" ? "warn" : "quiet"}`, text(record.status, "unknown")));
      top.appendChild(createElement("span", "memory-meta", `${text(record.memory_type, "fact")} · ${text(record.scope, "character")}`));
@@ -930,7 +935,7 @@
      if (record.status === "pending_confirmation") {
        actions.appendChild(button("text-button", "核准", () => this.runMemoryAction("status", { entry_id: record.id, status: "active", content_digest: record.content_digest })));
        actions.appendChild(button("text-button", "拒絕", () => this.runMemoryAction("status", { entry_id: record.id, status: "disabled" })));
-@@ -1607,19 +1795,39 @@
+@@ -1607,19 +1800,39 @@
    }
 
    private async runMemoryAction(action: string, payload: Record<string, unknown>): Promise<void> {
@@ -972,7 +977,7 @@
      group.appendChild(this.settingsMicrophoneRow());
      group.appendChild(this.settingToggle(
        "鏡頭",
-@@ -1766,12 +1974,20 @@
+@@ -1766,12 +1979,20 @@
        this.profile.expressions || [{ id: "neutral", label: "一般", parameters: {} }],
        text(this.runtime.currentExpressionId, "neutral")
      );
@@ -998,7 +1003,7 @@
      group.appendChild(this.settingToggle(
        "滑鼠穿透",
        "開啟後整個桌寵層完全穿透；關閉後只有角色本體可操作，透明區域仍會穿透。",
-@@ -1786,6 +2002,10 @@
+@@ -1786,6 +2007,10 @@
      ));
      const actions = createElement("div", "settings-actions");
      actions.appendChild(button("quiet-button", "顯示桌寵", () => this.runControl("show-pet", "已顯示桌寵。")));
@@ -1009,7 +1014,7 @@
      actions.appendChild(button("quiet-button", "移到下一個螢幕", () => this.runControl("move-next-display", "已移動桌寵。")));
      actions.appendChild(button("quiet-button", "重置桌寵位置", () => this.runControl("reset-pet-position", "已重置桌寵位置。")));
      group.appendChild(actions);
-@@ -1793,17 +2013,12 @@
+@@ -1793,17 +2018,12 @@
    }
 
    private async applyOutfit(outfitId: string): Promise<void> {
@@ -1029,7 +1034,7 @@
      this.showToast("服裝已套用。");
      this.renderSettings();
    }
-@@ -1833,6 +2048,7 @@
+@@ -1833,6 +2053,7 @@
      const state = this.runtime.capabilities;
      if (state?.launcher?.restartRequired) return '程式已更新，請重新啟動 Kuro';
      const online = Boolean(this.runtime.wsConnected ?? this.chat.wsConnected);
@@ -1037,7 +1042,7 @@
      const voiceState = state?.launcher?.voice;
      const voiceLabels: Record<string, string> = {
        available: '語音可用',
-@@ -1912,7 +2128,14 @@
+@@ -1912,7 +2133,14 @@
    }
 
    private async runControl(action: string, successMessage: string, payload: Record<string, unknown> = {}): Promise<void> {
