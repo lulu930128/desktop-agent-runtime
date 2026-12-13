@@ -24,7 +24,7 @@ from mcp.client.streamable_http import streamablehttp_client
 
 from .server_registry import (
     ServerRegistry, HTTP_READ_TOOLS,
-    validate_http_server, http_tool_is_read_only, http_arguments_allowed,
+    validate_http_server, http_tool_is_read_only, http_arguments_allowed, tool_operation,
 )
 
 DEFAULT_TIMEOUT = timedelta(seconds=30)
@@ -414,10 +414,10 @@ class MCPClient:
                       or (isinstance(((current.meta or {}).get("ui") or {}).get("visibility"), list)
                           and "model" not in current.meta["ui"]["visibility"])
                       or (server_name in HTTP_READ_TOOLS and not http_tool_is_read_only(server_name, current))
-                      or (server and server.require_read_only and (not current.annotations or current.annotations.readOnlyHint is not True)) else
+                      or (server and server.require_read_only and tool_operation(current) != "read") else
                       "schema_changed" if (expected_schema_digest and schema_digest(current.inputSchema) != expected_schema_digest)
                       or (expected_output_digest and schema_digest(current.outputSchema) != expected_output_digest)
-                      or (expected_read_only and not (current.annotations and current.annotations.readOnlyHint is True)) else "")
+                      or (expected_read_only and tool_operation(current) != "read") else "")
             if reason:
                 if reason in ("schema_changed", "tool_unavailable"):
                     self.invalidate(server_name)

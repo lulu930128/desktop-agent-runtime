@@ -6,6 +6,7 @@ from loguru import logger
 from copy import deepcopy
 from .tool_catalog_manager import ToolCatalog, ToolRoute, normalize_thinking_power
 from .turn_scope import TurnScope
+from .server_registry import tool_operation
 from .discovery_progress import DiscoveryProgress
 from .tool_identity import split_identity, canonical_id, legacy_canonical
 from typing import Dict, Any, List, Literal
@@ -18,6 +19,7 @@ DISCOVERY_DESCRIPTION = (
     "Search installed MCP tools by service, name, description or input schema. Omit query to browse. "
     "Queries are literal. If no item matches every term, inspect suggestions or browse without query. "
     "Use source descriptions and parameter choices to distinguish similar tools. "
+    "An exact service and tool name query can also load a single allowed read schema. Inspect loaded first. "
     "Tools marked confirmation_required can be loaded but need native user approval. Pass load with exact canonical names to expose those schemas in the NEXT model call. "
     "Use already loaded functions directly by their call_as names. Do not repeat their discovery. "
     "Load canonical names from multiple services together in one load (omit service). "
@@ -176,6 +178,19 @@ class ToolSelection:
                         suggestions, best = [], score
                     if score == best:
                         suggestions.append(row)
+        # The model has already named the owner and the exact read operation.
+        # Offer that schema on its *next* call. Do not replace the model's other
+        # selections, change what's advertised this round, or dispatch anything.
+        if query and "load" not in arguments and not arguments.get("refresh") and len(matches) == 1:
+            match = matches[0]
+            name = match["name"]
+            owner, wire = split_identity(name)
+            identified = name.casefold() in query or (
+                wire.casefold() in query and (owner == service or owner.casefold() in query)
+            )
+            if (identified and match["allowed"] and match["operation"] == "read"
+                    and name in self.manager.tools and name not in self.names):
+                self.names.append(name)
         owners = {self.manager.tools[n].related_server for n in self.names if n in self.manager.tools}
         if service and any(r["service"] == service and r["name"] in allowed for r in rows):
             owners.add(service)
@@ -333,15 +348,12 @@ class ToolManager:
                 decision = policy.check(name, {})
                 exposed = name in self.tools
                 hint = tool.annotations
-                operation = ("read" if hint and hint.readOnlyHint is True else
-                             "destructive" if hint and hint.destructiveHint is True else
-                             "write" if hint and hint.readOnlyHint is False else "owner_defined")
                 rows.append({"name": name, "service": service, "label": tool.title or (hint.title if hint else None) or tool.name,
                              "description": tool.description or "",
                              "input_schema_sha256": schema_digest(tool.inputSchema),
                              "output_schema_sha256": schema_digest(tool.outputSchema),
                              "model_exposed": exposed,
-                             "operation": operation, "allowed": exposed and decision.allowed,
+                             "operation": tool_operation(tool), "allowed": exposed and decision.allowed,
                              "reason_code": decision.reason_code if exposed else
                              self.adapter.schema_errors.get(name) or self.adapter.exposure_errors.get(name, "not_model_exposed")})
         if not self.adapter:

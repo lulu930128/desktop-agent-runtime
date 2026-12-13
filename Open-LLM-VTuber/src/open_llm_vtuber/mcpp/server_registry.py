@@ -51,9 +51,21 @@ HTTP_FORBIDDEN_ARGS = frozenset({"url", "uri", "endpoint", "headers", "auth", "t
                                "scope", "scopes", "command", "env", "cwd", "transport"})
 
 
+def tool_operation(tool) -> str:
+    """Interpret owner hints consistently at discovery and before dispatch."""
+    hint = tool.annotations
+    if hint is not None:
+        if hint.destructiveHint is True:
+            return "destructive"
+        if hint.readOnlyHint is True:
+            return "read"
+        if hint.readOnlyHint is False:
+            return "write"
+    return "owner_defined"
+
+
 def http_tool_is_read_only(server_name, tool) -> bool:
-    return (tool.name in HTTP_READ_TOOLS.get(server_name, ()) and tool.annotations is not None
-            and tool.annotations.readOnlyHint is True and tool.annotations.destructiveHint is not True)
+    return tool.name in HTTP_READ_TOOLS.get(server_name, ()) and tool_operation(tool) == "read"
 
 
 def http_arguments_allowed(server_name, args) -> bool:

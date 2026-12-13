@@ -57,6 +57,46 @@ class DiscoveryCostTests(unittest.IsolatedAsyncioTestCase):
         await current.discover({"load": []}, policy)
         self.assertFalse(current.names)
 
+    async def test_exact_read_identity_exposes_the_schema_next_round_without_dispatch(self):
+        tools = definitions()
+        o, c = ToolAdapter(SimpleNamespace()).format_tools_for_api(tools)
+        manager = ToolManager(o, c, tools)
+        policy = ToolPolicy({"owner_services": ["first", "other"]})
+        inventory = manager.inventory(policy)
+        for row in inventory["tools"]:
+            row["operation"] = "read"
+        target = "first::" + WIRE
+        row = next(r for r in inventory["tools"] if r["name"] == target)
+        related = next(r for r in inventory["tools"] if r["name"] == "first::lookup_author")
+        with patch.object(manager, "inventory", return_value=inventory):
+            for mode in ("OpenAI", "Claude"):
+                selection = ToolSelection(manager, mode)
+                await selection.discover({"load":["other::" + WIRE]}, policy)
+                selection.descriptors()
+                answer = await selection.discover({"service":"first", "query":"first " + WIRE}, policy)
+                self.assertEqual(answer["loaded"], ["other::" + WIRE, target])
+                self.assertNotIn(target, selection.advertised)
+                self.assertEqual(len(selection.descriptors()), 3)
+                self.assertIn(target, selection.advertised)
+            for args in ({"query":target}, {"query":"first " + WIRE},
+                         {"service":"first", "query":WIRE + " search entries"}):
+                answer = await ToolSelection(manager, "OpenAI").discover(args, policy)
+                self.assertEqual(answer["loaded"], [target])
+            for args in ({"query":WIRE}, {"query":"search", "service":"first"},
+                         {"query":"first " + WIRE + " other", "service":"first"},
+                         {"query":"first " + WIRE, "service":"first", "load":[]}):
+                result = await ToolSelection(manager, "OpenAI").discover(args, policy)
+                self.assertEqual(result["loaded"], [])
+            exact = {"service":"first", "query":WIRE}
+            with patch.dict(related, description="also mentions " + WIRE):
+                self.assertFalse((await ToolSelection(manager, "OpenAI").discover(exact, policy))["loaded"])
+            for change in ({"operation":"write"}, {"operation":"destructive"}, {"operation":"owner_defined"},
+                           {"allowed":False, "reason_code":"confirmation_required"}, {"allowed":False}):
+                with patch.dict(row, change):
+                    self.assertEqual((await ToolSelection(manager, "OpenAI").discover(exact, policy))["loaded"], [])
+            local = ToolSelection(manager, "OpenAI", TurnScope(local_only=True))
+            self.assertFalse((await local.discover(exact, policy))["loaded"])
+
     def test_snapshot_lifetime_revalidates_changes_and_every_argument(self):
         original = definitions()["first::"+WIRE].input_schema
         original["description"] = "fixture-for-weak-lifetime"

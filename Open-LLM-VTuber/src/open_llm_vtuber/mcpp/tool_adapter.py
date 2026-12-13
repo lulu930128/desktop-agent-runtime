@@ -11,7 +11,7 @@ from loguru import logger
 
 from .types import FormattedTool
 from .mcp_client import MCPClient
-from .server_registry import ServerRegistry, HTTP_READ_TOOLS, http_tool_is_read_only
+from .server_registry import ServerRegistry, HTTP_READ_TOOLS, http_tool_is_read_only, tool_operation
 from .tool_identity import canonical_id, provider_alias
 from .tool_policy_manager import ToolPolicy
 
@@ -99,9 +99,8 @@ class ToolAdapter:
                         allowed = self.server_registery.servers[server_name].allowed_tools
                         if allowed is not None and tool.name not in allowed:
                             continue
-                        if self.server_registery.servers[server_name].require_read_only and (
-                            not tool.annotations or tool.annotations.readOnlyHint is not True
-                        ):
+                        read_only = tool_operation(tool) == "read"
+                        if self.server_registery.servers[server_name].require_read_only and not read_only:
                             continue
                         servers_info[server_name][tool.name] = {}
                         tool_info = servers_info[server_name][tool.name]
@@ -112,7 +111,7 @@ class ToolAdapter:
                         # Store the tool info in FormattedTool format
                         identity = canonical_id(server_name, tool.name)
                         formatted_tools[identity] = FormattedTool(
-                            read_only=bool(tool.annotations and tool.annotations.readOnlyHint is True),
+                            read_only=read_only,
                             canonical_id=identity,
                             wire_name=tool.name,
                             output_schema=tool.outputSchema,

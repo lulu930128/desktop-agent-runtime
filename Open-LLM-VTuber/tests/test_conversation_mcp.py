@@ -79,7 +79,8 @@ class AnnotationDriftTests(unittest.IsolatedAsyncioTestCase):
             path = Path(temp) / 'servers.json'
             path.write_text(json.dumps(config))
             registry = ServerRegistry(path)
-            for annotations in (None, ToolAnnotations(readOnlyHint=False)):
+            for annotations in (None, ToolAnnotations(readOnlyHint=False),
+                                ToolAnnotations(readOnlyHint=True, destructiveHint=True)):
                 tool = Tool(name='lookup', inputSchema={'type': 'object'}, annotations=annotations)
                 result = DiscoveryResult(server_id='fixture', complete=True, tools=[tool])
                 with patch.object(MCPClient, 'discover_tools', AsyncMock(return_value=result)):
@@ -92,3 +93,24 @@ class AnnotationDriftTests(unittest.IsolatedAsyncioTestCase):
                             self.assertTrue(outcome.is_error)
                             self.assertFalse(outcome.may_have_executed)
                             connect.assert_not_awaited()
+
+    async def test_conflicting_read_hint_cannot_reuse_a_previous_read_snapshot(self):
+        config = {'mcp_servers': {'fixture': {'command': 'never-start', 'args': []}}}
+        with tempfile.TemporaryDirectory(dir=RUNTIME.parent / '.tmp') as temp:
+            path = Path(temp) / 'servers.json'
+            path.write_text(json.dumps(config))
+            registry = ServerRegistry(path)
+            tool = Tool(name='lookup', inputSchema={'type': 'object'},
+                        annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=True))
+            result = DiscoveryResult(server_id='fixture', complete=True, tools=[tool])
+            with patch.object(MCPClient, 'discover_tools', AsyncMock(return_value=result)):
+                async with MCPClient(registry) as client:
+                    with patch.object(client, '_ensure_server_running_and_get_session', AsyncMock()) as connect:
+                        outcome = await client.call_tool('fixture', 'lookup', {}, expected_read_only=True)
+                        self.assertEqual(outcome.reason_code, 'schema_changed')
+                        self.assertFalse(outcome.may_have_executed)
+                        connect.assert_not_awaited()
+                adapter = ToolAdapter(registry)
+                await adapter.get_tools(['fixture'])
+                info = adapter.get_last_formatted_tools_dict()['fixture::lookup']
+                self.assertFalse(info.read_only)
