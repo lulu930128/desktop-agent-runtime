@@ -277,6 +277,15 @@ class Journal:
             job = self.job(key)
             steps = self.steps(key)
             records.validate(job, steps)
+            previous = []
+            if job["parent"] and any(s["result"].get("priorCitations") for s in steps):
+                try:
+                    previous = self.steps(job["parent"])
+                    records.validate(self.job(job["parent"]), previous)
+                except (ValueError, TypeError, KeyError, IndexError, RecursionError):
+                    # An unreadable parent cannot support a citation count.
+                    previous = []
+            records.annotate_citations(steps, previous)
             if job["mode"] == "group":
                 job["dialogue"] = group.page(self, job)
         except (ValueError, TypeError, KeyError, IndexError, RecursionError):

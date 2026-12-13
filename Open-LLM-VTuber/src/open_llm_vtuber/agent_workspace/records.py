@@ -101,3 +101,31 @@ def validate(job, steps):
         elif status == "done" and phase in {"plan", "write", "synthesis"}:
             body = result.get("query" if phase == "plan" else "text")
             require(isinstance(body, str) and body.strip())
+
+
+def citation_counts(text, sources):
+    """Count label occurrences separately from author labels and source IDs.
+
+    Derived at read time, including old publications. Keep two versions of
+    an arXiv record separate if their recorded identifiers differ.
+    """
+    marks = re.findall(r"\[((?:P\.)?S\d+\.\d+)\]", text)
+    if not marks or any(not sources.get(key) for key in marks):
+        return None
+    return dict(mentions=len(marks), labels=len(set(marks)), sources=len({sources[key] for key in marks}))
+
+
+def annotate_citations(steps, previous=()):
+    """Add a read-only projection without changing published step receipts."""
+    by_label = {}
+    for prefix, rows in (("", steps), ("P.", previous)):
+        for step in rows:
+            if step["phase"] == "read" and step["state"] == "done":
+                for item in step["result"].get("items", []):
+                    if isinstance(item.get("label"), str):
+                        by_label[prefix + item["label"]] = item["ref"]
+    for step in steps:
+        if step["phase"] in ("write", "synthesis") and step["state"] == "done":
+            counts = citation_counts(step["result"]["text"], by_label)
+            if counts:
+                step["citationCounts"] = counts

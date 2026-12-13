@@ -111,6 +111,19 @@ def paper_rows(steps, actor=None):
     return rows
 
 
+def synthesis_evidence(papers, references):
+    """Pass the same abstract once, keeping a label for each collector."""
+    ids = {r["label"]: r["id"] for r in references}
+    unique = {}
+    for row in papers:
+        key = (ids[row["label"]], row["title"], row["date"], row["level"], row["abstract"])
+        if key in unique:
+            unique[key].setdefault("alsoListedAs", []).append(row["label"])
+        else:
+            unique[key] = row.copy()
+    return list(unique.values())
+
+
 def summary(job, steps, *, handoff=False):
     """Share only explicit authored findings, never a private prompt or growth record."""
     output = [dict(author=s["actor"], text=s["result"]["text"], kind=s["phase"]) for s in steps
@@ -152,7 +165,9 @@ def instructions(persona, phase, research, grow, locale):
     if phase == "synthesis":
         purpose.append("You have read the attributed notes. Name your colleagues and identify agreements, a real caveat or disagreement, "
                        "then draw your own conclusion with a practical next step. End the discussion. Keep authorship distinct. "
-                       "Compare the evidence brought by EACH author. Where relevant, cite each one's sources at the corresponding "
+                       "Compare the evidence brought by EACH author. An alsoListedAs label points to the same evidence. "
+                       "Count each ID once, even if several authors found it. Credit collectors separately. "
+                       "Where relevant, cite each one's sources at the corresponding "
                        "claim. If a contributor's evidence is too weak or off topic, say which limitation prevents its use.")
     else:
         purpose.append("Contribute your own argument. The first contributor considers the main idea, the others independently test "
@@ -221,7 +236,11 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         data["plan"] = next(s["result"] for s in steps if s["phase"] == "plan" and s["actor"] == actor)
         papers = paper_rows(steps, actor)
         expect(papers, "paper_evidence_missing")
-    data["papers"] = papers
+    if phase == "synthesis" and papers:
+        data["papers"] = synthesis_evidence(papers, data["references"])
+        data["distinctSources"] = len({r["id"] for r in data["references"]})
+    else:
+        data["papers"] = papers
     args = dict(llm_provider=provider, system_prompt=system, local_only=profile.local_only, **options)
     if provider == "llama_cpp_llm":
         llm = await asyncio.to_thread(LLMFactory.create_llm, **args)

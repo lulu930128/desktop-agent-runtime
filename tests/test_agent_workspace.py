@@ -239,6 +239,45 @@ class WorkTests(WorkFixture):
         self.assertIn("reply 32",str(data["previous"]))
         self.assertEqual(self.db.overview(query="first question")["jobs"][0]["id"], job)
 
+    def test_distinguish_mentions_author_labels_and_distinct_papers_after_restart(self):
+        job = self.command(change("create", mode="research", actors=["a", "b"], topic="行星光譜"))["job"]
+        paper = dict(label="S1.1", ref="doi:10.1000/a", title="Example", url="https://doi.org/10.1000/a",
+                     date="2024", level="abstract", abstract="source")
+        papers = [paper, dict(paper,label="S2.1"),
+                  dict(paper,label="S2.2",ref="doi:10.1000/b",url="https://doi.org/10.1000/b")]
+        self.finish(job, 0, query="spectrum")
+        self.finish(job, 1, query="planet")
+        self.finish(job, 2, items=papers[:1])
+        self.finish(job, 3, items=papers[1:])
+        self.finish(job, 4, text="first [S1.1]", citations=["S1.1"])
+        self.finish(job, 5, text="second [S2.1] [S2.2]", citations=["S2.1","S2.2"])
+        self.finish(job, 6, text="both [S1.1] [S2.1] and [S2.2] confirmed [S1.1]",
+                    citations=["S1.1","S2.1","S2.2"])
+        self.db.complete(self.db.job(job), papers)
+        self.reopen()
+        detail = self.db.detail(job)
+        counts = dict(mentions=4, labels=3, sources=2)
+        self.assertEqual(detail["steps"][6]["citationCounts"], counts)
+        self.assertEqual(detail["steps"][4]["citationCounts"], dict(mentions=1, labels=1, sources=1))
+        self.assertNotIn("citationCounts", self.db.step(job, 6))
+        self.assertEqual(recall.authored_note(self.path, "a", "回顧你的行星光譜研究")["phase"], "write")
+        note = recall.authored_note(self.path, "a", "回顧你寫的行星光譜研究彙整")
+        self.assertEqual(note["phase"], "synthesis")
+        self.assertEqual(note["citationCounts"], counts)
+        self.assertEqual(sorted(r["collectedBy"] for r in note["references"]), ["a","b","b"])
+        self.assertIsNone(recall.authored_note(self.path, "b", "回顧你寫的行星光譜研究彙整"))
+        self.assertTrue(recall.requested("你上次的彙整"))
+        self.assertFalse(recall.requested("幫我彙整下面的文章"))
+
+        rows = author.paper_rows(detail["steps"])
+        refs = author.summary(detail, detail["steps"])["references"]
+        reduced = author.synthesis_evidence(rows, refs)
+        self.assertEqual([p["label"] for p in reduced], ["S1.1","S2.2"])
+        self.assertEqual(reduced[0]["alsoListedAs"], ["S2.1"])
+        self.assertNotIn("alsoListedAs", rows[0])
+        rows[1]["abstract"] += " updated"
+        self.assertEqual(len(author.synthesis_evidence(rows, refs)), 3)
+
     def test_recall_matches_published_own_work_across_reopen_and_quiet_cycles(self):
         paper = dict(label="S1.1", ref="doi:10.1000/a", title="Example", url="https://doi.org/10.1000/a", level="abstract")
         first = self.command(change("create", mode="research", actors=["a"], topic="行星光譜", repeatDays=1))["job"]
@@ -282,6 +321,8 @@ class WorkTests(WorkFixture):
         info = read("b", "上次交接")
         self.assertEqual(info["references"][0]["collectedBy"], "a")
         self.assertEqual(info["references"][0]["label"], "P.S1.1")
+        self.assertEqual(info["citationCounts"], dict(mentions=1, labels=1, sources=1))
+        self.assertEqual(self.db.detail(other)["steps"][0]["citationCounts"], info["citationCounts"])
         self.assertNotIn("result [S1.1]", info["text"])
 
     def test_deadline_crossing_notify_once_and_replay_does_not_fork_series(self):
