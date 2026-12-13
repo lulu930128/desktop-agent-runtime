@@ -1,10 +1,19 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 from typing import Iterable, List
 
-from .utils import read_yaml_file
+import yaml
+
+from .utils import sanitize_ascii
+
+LOG = logging.getLogger(__name__)
+
+
+def profile_key(value: str) -> str:
+    return sanitize_ascii(value).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
 
 
 @dataclass(frozen=True)
@@ -17,6 +26,8 @@ class ProjectDefinition:
     tool_prompt_path: Path
     response_style_prompt_path: Path | None = None
     notes: str = ""
+    schema_version: int = 1
+    revision: int = 1
 
 
 def _resolve_local_path(base_dir: Path, raw_value: str, fallback: str) -> Path:
@@ -29,42 +40,60 @@ def _resolve_local_path(base_dir: Path, raw_value: str, fallback: str) -> Path:
 
 def load_project_definition(project_yaml: Path) -> ProjectDefinition:
     project_yaml = Path(project_yaml).resolve()
-    data = read_yaml_file(project_yaml)
-    prompts = data.get("prompts") or {}
+    try:
+        data = yaml.safe_load(project_yaml.read_text(encoding="utf-8-sig"))
+    except (yaml.YAMLError, UnicodeError):
+        raise ValueError("Invalid project YAML") from None
+    if not isinstance(data, dict) or not data:
+        raise ValueError("Project definition must be a non-empty mapping")
+    version = data.get("schema_version", 1)
+    revision = data.get("revision", 1)
+    if type(version) is not int or version != 1:
+        raise ValueError("Unsupported project schema_version")
+    if type(revision) is not int or revision < 1:
+        raise ValueError("Invalid project revision")
+    prompts = data.get("prompts", {})
     if not isinstance(prompts, dict):
-        prompts = {}
+        raise ValueError("Invalid project prompts")
+    for key in ("project_id", "display_name", "project_root"):
+        if key in data and (not isinstance(data[key], str) or not data[key].strip()):
+            raise ValueError(f"Invalid project field: {key}")
 
     project_dir = project_yaml.parent
     project_id = str(data.get("project_id") or project_dir.name).strip() or project_dir.name
+    if not profile_key(project_id):
+        raise ValueError("Invalid project_id")
     display_name = str(data.get("display_name") or project_id).strip() or project_id
     project_root = _resolve_local_path(
         project_dir,
         str(data.get("project_root") or project_dir),
         ".",
     )
-    response_style_raw = str(prompts.get("response_style_prompt") or "").strip()
+    if not project_root.is_dir():
+        raise ValueError("Missing project_root")
+
+    def prompt_file(key: str) -> Path:
+        value = prompts.get(key, f"prompts/{key}.txt")
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Invalid prompt path: {key}")
+        path = _resolve_local_path(project_dir, value, "")
+        if not path.is_file():
+            raise ValueError(f"Missing prompt: {key}")
+        return path
 
     return ProjectDefinition(
         path=project_yaml,
         project_id=project_id,
         display_name=display_name,
         project_root=project_root,
-        project_prompt_path=_resolve_local_path(
-            project_dir,
-            str(prompts.get("project_prompt") or ""),
-            "prompts/project_prompt.txt",
-        ),
-        tool_prompt_path=_resolve_local_path(
-            project_dir,
-            str(prompts.get("tool_prompt") or ""),
-            "prompts/tool_prompt.txt",
-        ),
+        project_prompt_path=prompt_file("project_prompt"),
+        tool_prompt_path=prompt_file("tool_prompt"),
         response_style_prompt_path=(
-            _resolve_local_path(project_dir, response_style_raw, response_style_raw)
-            if response_style_raw
-            else None
+            prompt_file("response_style_prompt") if "response_style_prompt" in prompts else None
         ),
         notes=str(data.get("notes") or "").strip(),
+        schema_version=version,
+        revision=revision,
     )
 
 
@@ -77,10 +106,18 @@ def iter_project_files(projects_dir: Path) -> Iterable[Path]:
 
 
 def list_project_definitions(projects_dir: Path) -> List[ProjectDefinition]:
-    items: List[ProjectDefinition] = []
+    groups: dict[str, list[ProjectDefinition]] = {}
     for path in iter_project_files(projects_dir):
         try:
-            items.append(load_project_definition(path))
-        except Exception:
-            continue
+            project = load_project_definition(path)
+        except (ValueError, OSError, RuntimeError) as exc:
+            LOG.warning("Skipping project %s (%s)", path, exc)
+        else:
+            groups.setdefault(profile_key(project.project_id), []).append(project)
+    items = []
+    for group in groups.values():
+        if len(group) > 1:
+            LOG.warning("Ambiguous project_id in %s", [str(item.path) for item in group])
+        else:
+            items.append(group[0])
     return items

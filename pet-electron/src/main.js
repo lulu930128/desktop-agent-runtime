@@ -1,6 +1,5 @@
 ﻿const path = require("path");
 const fs = require("fs");
-const { spawn } = require("child_process");
 const {
   app,
   BrowserWindow,
@@ -147,7 +146,6 @@ let petInteractionState = {
   lastZoomRequestAt: null
 };
 let live2dPreviewCaptureInFlight = null;
-const taskbarHiddenNativeHandles = new Set();
 let latestFrontendState = {
   wsConnected: false,
   aiState: "idle",
@@ -919,122 +917,6 @@ function schedulePetWindowLayerRefresh(reason, { moveTop = false } = {}) {
   setTimeout(refresh, 1000);
 }
 
-function applyTaskbarPolicy() {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.setSkipTaskbar(true);
-    hideWindowFromTaskbarNative(mainWindow);
-  }
-}
-
-function getNativeWindowHandleId(targetWindow) {
-  const handleBuffer = targetWindow.getNativeWindowHandle();
-  if (!Buffer.isBuffer(handleBuffer) || handleBuffer.length < 4) {
-    return "";
-  }
-
-  if (handleBuffer.length >= 8) {
-    return handleBuffer.readBigUInt64LE(0).toString();
-  }
-
-  return String(handleBuffer.readUInt32LE(0));
-}
-
-function hideWindowFromTaskbarNative(targetWindow) {
-  if (process.platform !== "win32" || !targetWindow || targetWindow.isDestroyed()) {
-    return;
-  }
-
-  const handleId = getNativeWindowHandleId(targetWindow);
-  if (!handleId || taskbarHiddenNativeHandles.has(handleId)) {
-    return;
-  }
-  taskbarHiddenNativeHandles.add(handleId);
-
-  const script = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-
-public static class KuroWindowStyles {
-  private const int GWL_EXSTYLE = -20;
-  private const long WS_EX_APPWINDOW = 0x00040000L;
-  private const long WS_EX_TOOLWINDOW = 0x00000080L;
-  private const UInt32 SWP_NOSIZE = 0x0001;
-  private const UInt32 SWP_NOMOVE = 0x0002;
-  private const UInt32 SWP_NOZORDER = 0x0004;
-  private const UInt32 SWP_NOACTIVATE = 0x0010;
-  private const UInt32 SWP_FRAMECHANGED = 0x0020;
-
-  [DllImport("user32.dll", EntryPoint = "GetWindowLong", SetLastError = true)]
-  private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
-
-  [DllImport("user32.dll", EntryPoint = "SetWindowLong", SetLastError = true)]
-  private static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
-
-  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr", SetLastError = true)]
-  private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
-
-  [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr", SetLastError = true)]
-  private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
-
-  [DllImport("user32.dll", SetLastError = true)]
-  private static extern bool SetWindowPos(
-    IntPtr hWnd,
-    IntPtr hWndInsertAfter,
-    int X,
-    int Y,
-    int cx,
-    int cy,
-    UInt32 uFlags
-  );
-
-  public static void HideFromTaskbar(IntPtr hWnd) {
-    long exStyle = IntPtr.Size == 8
-      ? GetWindowLongPtr64(hWnd, GWL_EXSTYLE).ToInt64()
-      : GetWindowLong32(hWnd, GWL_EXSTYLE);
-    exStyle = (exStyle & ~WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
-    if (IntPtr.Size == 8) {
-      SetWindowLongPtr64(hWnd, GWL_EXSTYLE, new IntPtr(exStyle));
-    } else {
-      SetWindowLong32(hWnd, GWL_EXSTYLE, unchecked((int)exStyle));
-    }
-    SetWindowPos(
-      hWnd,
-      IntPtr.Zero,
-      0,
-      0,
-      0,
-      0,
-      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-    );
-  }
-}
-"@
-[KuroWindowStyles]::HideFromTaskbar([IntPtr]::new([Int64]$env:KURO_WINDOW_HANDLE))
-`;
-
-  const child = spawn(
-    "powershell.exe",
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-    {
-      detached: true,
-      stdio: "ignore",
-      windowsHide: true,
-      env: {
-        ...process.env,
-        KURO_WINDOW_HANDLE: handleId
-      }
-    }
-  );
-  child.unref();
-}
-
-function scheduleTaskbarPolicyRefresh() {
-  applyTaskbarPolicy();
-  setTimeout(applyTaskbarPolicy, 0);
-  setTimeout(applyTaskbarPolicy, 250);
-}
-
 function setPetGameMode(enabled) {
   appState.petGameMode = Boolean(enabled);
   clearPetInteractionState();
@@ -1054,14 +936,12 @@ function showPetWindow({ focus = true } = {}) {
   }
 
   if (appState.mode === "pet") {
-    scheduleTaskbarPolicyRefresh();
     mainWindow.showInactive();
     schedulePetWindowLayerRefresh("show-pet-window", { moveTop: true });
     return;
   }
 
   applyPetWindowLayerPolicy({ reason: "show-window" });
-  scheduleTaskbarPolicyRefresh();
   mainWindow.show();
   if (focus) {
     mainWindow.focus();
@@ -1505,7 +1385,6 @@ function applyPetWindow() {
   mainWindow.setMinimumSize(1, 1);
   applyMainWindowBounds(resolveTargetBoundsForMode(), "pet-layout");
   applyPetWindowLayerPolicy({ reason: "apply-pet-window" });
-  applyTaskbarPolicy();
   broadcastPetHostState("pet-host-set");
   broadcastPetTransformState();
   saveCurrentState();
@@ -1745,6 +1624,9 @@ function createWindow() {
   const rendererBuildAvailable = fs.existsSync(entryPath);
 
   mainWindow = new BrowserWindow({
+    // Keep WS_EX_TOOLWINDOW even when mouse interaction clears WS_EX_TRANSPARENT.
+    // Otherwise Chromium can count the whole desktop shell as an opaque occluder.
+    ...(process.platform === "win32" && appState.mode === "pet" ? { type: "toolbar" } : {}),
     x: bounds.x,
     y: bounds.y,
     width: bounds.width,
@@ -1786,13 +1668,10 @@ function createWindow() {
   mainWindow.setMenuBarVisibility(false);
   applyPetWindow();
   reconcilePetNativeShell("startup");
-  scheduleTaskbarPolicyRefresh();
   mainWindow.on("show", () => {
-    scheduleTaskbarPolicyRefresh();
     schedulePetWindowLayerRefresh("pet-window-show-event", { moveTop: appState.mode === "pet" });
   });
   mainWindow.on("restore", () => {
-    scheduleTaskbarPolicyRefresh();
     schedulePetWindowLayerRefresh("pet-window-restore-event", { moveTop: appState.mode === "pet" });
   });
   mainWindow.on("always-on-top-changed", (_event, isAlwaysOnTop) => {

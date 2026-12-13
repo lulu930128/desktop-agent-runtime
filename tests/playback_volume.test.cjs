@@ -84,6 +84,30 @@ function setup(){
   select('kuro_01');
   return {audio,sent,state,c,select};
 }
+test('speech pose follows playing events, actor, stop and stale callbacks',()=>{
+  const {audio,c,select}=setup();
+  const cues=[];
+  c.renderer.setSpeechEmotion=value=>cues.push(value);
+  const packet={type:'audio',request_id:'a',actor:'kuro_01',audio:'AA==',segment_id:1,emotion:'joy'};
+  c.handleMessage(packet);
+  c.handleMessage({...packet,segment_id:2,emotion:'sadness'});
+  assert.deepEqual(cues,[]);
+  audio[0].fire('playing');
+  assert.deepEqual(cues,['joy']);
+  audio[0].fire('ended');
+  audio[1].fire('playing');
+  audio[0].fire('playing');
+  assert.deepEqual(cues,['joy',null,'sadness']);
+  select('yumi_01');
+  audio[1].fire('playing');
+  assert.equal(cues.at(-1),null);
+  c.handleMessage({type:'control',text:'conversation-chain-start',request_id:'b'});
+  c.handleMessage({...packet,request_id:'b'});
+  audio[2].fire('playing');
+  assert.equal(cues.at(-1),null);
+  audio[2].fire('error');
+  assert.equal(cues.at(-1),null);
+});
 test('local-model-set alone switches preview on existing socket, no conversation ACK',()=>{
   const {audio,sent,state,c,select}=setup(),socket=c.socket;
   c.setPlaybackVolume(37,1);

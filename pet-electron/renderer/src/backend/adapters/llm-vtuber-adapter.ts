@@ -33,6 +33,8 @@ export const llmVtuberAdapter: BackendProtocolAdapter = {
     if (messageType === "audio") {
       events.push({
         type: "assistant-audio",
+        emotion: typeof payload.emotion === "string" ? payload.emotion : undefined,
+        actor: typeof payload.actor === "string" ? payload.actor : undefined,
         speechStatus: typeof payload.speech_status === 'string' ? payload.speech_status : undefined,
         appendDisplay: payload.display_contract === "kuro.speech-lanes.v1" && payload.display_append === true,
         displayText: payload.display_append === true ? String(payload.display_text?.text ?? "") : normalizeText(payload.display_text?.text || ""),

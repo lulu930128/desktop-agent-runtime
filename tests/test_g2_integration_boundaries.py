@@ -202,6 +202,10 @@ class LifecycleTests(unittest.TestCase):
         schedule.store = Mock(path=path)
         schedule.store.advance.return_value = {'complete': True}
         schedule.notifications = Mock()
+        schedule.calendar = Mock()
+        schedule.requested_horizon = None
+        schedule.horizon_lock = threading.Lock()
+        schedule.window_requested = threading.Event()
         schedule.stop_event = threading.Event()
         schedule.worker = None
         schedule._lease = None

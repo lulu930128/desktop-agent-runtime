@@ -7,8 +7,9 @@ from .mail_work_adapter import read_mail_work, validate_work_max_bytes
 from .study_work_adapter import read_study_work
 from .today import build_today_view
 from .work_contracts import TodayView, timezone_info
-from .hub_integration import source_result, bounded_evidence
-from .contracts import isoformat_utc
+from .hub_integration import HubReadError, observation, source_result, bounded_evidence
+from .contracts import AvailabilityStatus, ConnectionStatus, isoformat_utc
+from .work_evidence import WorkEvidenceRead
 
 
 class TodayCapability:
@@ -73,21 +74,35 @@ class TodayCapability:
     def view(self, *, as_of):
         return self._view(self._results(as_of), as_of)
 
-    def _results(self, as_of, *, include_disabled=False):
-        results = []
-        for source, integration in sorted(self.integrations.integrations.items()):
+    def _read_source(self, source, integration, as_of):
+        try:
             if source == "study":
-                result = read_study_work(integration.snapshot_path, received_at=as_of,
+                return read_study_work(integration.snapshot_path, received_at=as_of,
                     ttl_seconds=integration.ttl_seconds, max_bytes=integration.max_bytes)
-            elif source == "mail":
-                result = read_mail_work(self.mail_work_path, integration.status_path, received_at=as_of,
+            if source == "mail":
+                return read_mail_work(self.mail_work_path, integration.status_path, received_at=as_of,
                     ttl_seconds=integration.ttl_seconds, max_bytes=self.mail_work_max_bytes,
                     status_max_bytes=integration.max_bytes)
-            else:
-                raise ValueError("Today source has no concrete evidence adapter")
-            results.append(result)
-        for source in self.integrations.readonly_sources.values():
-            result = source.work(as_of)
+            result = integration.work(as_of)
+            if not isinstance(result, WorkEvidenceRead) or result.observation.integration_id != source:
+                raise ValueError("Unexpected observation identity")
+            return result
+        except (OSError, HubReadError, ValueError) as exc:
+            # A failed read has no usable count or source timestamp. Don't leak provider errors.
+            unavailable = isinstance(exc, (OSError, HubReadError))
+            reason = "source_timeout" if isinstance(exc, TimeoutError) else (
+                "source_unavailable" if unavailable else "source_invalid")
+            return WorkEvidenceRead((), observation(
+                source, as_of, limitations=(reason,),
+                availability=AvailabilityStatus.OFFLINE if unavailable else AvailabilityStatus.MISSING,
+                connection=ConnectionStatus.DISCONNECTED if unavailable else ConnectionStatus.UNKNOWN,
+                details={"enabled": None, "executionAvailable": False}))
+
+    def _results(self, as_of, *, include_disabled=False):
+        results = []
+        for source, integration in (*sorted(self.integrations.integrations.items()),
+                                    *self.integrations.readonly_sources.items()):
+            result = self._read_source(source, integration, as_of)
             if include_disabled or result.observation.details.get('enabled') is not False:
                 results.append(result)
         return results

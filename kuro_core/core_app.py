@@ -40,7 +40,7 @@ class CoreApplication:
             self.schedule.instance_id=instance_id
             self.assistant_settings = AssistantSettings(self.schedule.store.path)
             from .omi_integration import OmiIntegration
-            self.integrations.readonly_sources['omi'] = OmiIntegration(self.assistant_settings)
+            self.integrations.register_readonly("omi", OmiIntegration(self.assistant_settings))
             self.assistant_settings.register_routes(self.api)
             self.schedule.register_routes(self.api)
             self.integrations.register_routes(self.api)

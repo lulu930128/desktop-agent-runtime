@@ -81,13 +81,20 @@ class InventoryConversationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_malformed_rejected_empty_short_and_incomplete_stay_silent(self):
         for chunks in ([DISPLAY + SPEECH_LANE_V2_MARKER + '{broken'],
-                       ['短い回答。'], [DISPLAY, RuntimeError('synthetic interrupted stream')],
+                       [DISPLAY, RuntimeError('synthetic interrupted stream')],
                        [DISPLAY + SPEECH_LANE_V2_MARKER + '\n' + json.dumps(dict(LANE, speech=[]))]):
             self.tts.async_generate_audio.reset_mock()
             context, llm, _ = self.context([chunks])
             await self.run_turn(context)
             self.tts.async_generate_audio.assert_not_awaited()
             self.assertEqual(len(llm.calls), 1 if any(isinstance(c, Exception) for c in chunks) else 2)
+
+    async def test_missing_single_japanese_sentence_is_its_own_reading(self):
+        context, llm, _ = self.context([['短い回答。']])
+        self.assertEqual(await self.run_turn(context), '短い回答。')
+        self.assertEqual(len(llm.calls), 1)
+        self.tts.async_generate_audio.assert_awaited_once()
+        self.assertEqual(self.tts.async_generate_audio.await_args.kwargs['text'], '短い回答。')
 
     async def test_missing_long_prose_or_unverified_locale_never_uses_ack(self):
         context, _, _ = self.context([['匿名技術說明。' * 200]])

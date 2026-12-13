@@ -11,6 +11,35 @@ from .schedule_contract import day, zone, anchor_date, aware
 from .schedule_store import encoded, ScheduleStore
 
 
+def _v5_objects():
+    """The migration and the startup check share the same definitions."""
+    yield "schedule_original_binding", (
+        "CREATE UNIQUE INDEX schedule_original_binding ON schedule_instance_metadata(source,local_date) WHERE local_date IS NOT NULL"
+    )
+    for table, fields in (
+        ("schedule_items", ("payload", "cancelled", "revision")),
+        ("schedule_occurrences", ("payload", "cancelled", "state", "reason")),
+        ("schedule_transfers", ("active", "payload")),
+    ):
+        for verb in ("INSERT", "UPDATE", "DELETE"):
+            name = f"{table}_{verb}"
+            guard = ""
+            if verb == "UPDATE":
+                guard = " WHEN " + " OR ".join(f"OLD.{x} IS NOT NEW.{x}" for x in fields)
+            yield name, (
+                f"CREATE TRIGGER {name} AFTER {verb} ON {table}{guard} "
+                "BEGIN UPDATE schedule_generation SET version=version+1 WHERE id=1; END"
+            )
+    # A transfer hides exactly one representation. Never cancel the original.
+    yield "schedule_visible", """CREATE VIEW schedule_visible AS SELECT i.* FROM schedule_items i
+        WHERE NOT EXISTS (SELECT 1 FROM schedule_transfers t WHERE
+          (t.active='google' AND t.source=i.id) OR
+          (t.active='local' AND i.id GLOB 'google-*'
+            AND json_extract(i.payload,'$.google.account')=t.account
+            AND json_extract(i.payload,'$.google.calendarId')=t.calendar
+            AND t.remote IN (json_extract(i.payload,'$.google.eventId'),json_extract(i.payload,'$.google.seriesId'))))"""
+
+
 def migrate_calendar(path):
     with closing(sqlite3.connect(path, timeout=10)) as db:
         version = db.execute("PRAGMA user_version").fetchone()[0]
@@ -41,43 +70,26 @@ def migrate_calendar(path):
                     projection TEXT NOT NULL, original TEXT NOT NULL, local_date TEXT,
                     state TEXT NOT NULL, PRIMARY KEY(source,projection,original))""")
                 db.execute(
-                    "CREATE UNIQUE INDEX schedule_original_binding ON schedule_instance_metadata(source,local_date) WHERE local_date IS NOT NULL"
-                )
-                db.execute(
                     "CREATE TABLE schedule_generation(id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL)"
                 )
                 db.execute("INSERT INTO schedule_generation VALUES(1,0)")
-                for table, fields in (
-                    ("schedule_items", ("payload", "cancelled", "revision")),
-                    ("schedule_occurrences", ("payload", "cancelled", "state", "reason")),
-                    ("schedule_transfers", ("active", "payload")),
-                ):
-                    for verb in ("INSERT", "UPDATE", "DELETE"):
-                        guard = (
-                            " WHEN " + " OR ".join("OLD." + x + " IS NOT NEW." + x for x in fields)
-                            if verb == "UPDATE"
-                            else ""
-                        )
-                        db.execute(
-                            f"CREATE TRIGGER {table}_{verb} AFTER {verb} ON {table}{guard} BEGIN UPDATE schedule_generation SET version=version+1 WHERE id=1; END"
-                        )
-                # A transfer hides exactly one representation. Never cancel the original.
-                db.execute("""CREATE VIEW schedule_visible AS SELECT i.* FROM schedule_items i
-                    WHERE NOT EXISTS (SELECT 1 FROM schedule_transfers t WHERE
-                      (t.active='google' AND t.source=i.id) OR
-                      (t.active='local' AND i.id GLOB 'google-*'
-                        AND json_extract(i.payload,'$.google.account')=t.account
-                        AND json_extract(i.payload,'$.google.calendarId')=t.calendar
-                        AND t.remote IN (json_extract(i.payload,'$.google.eventId'),json_extract(i.payload,'$.google.seriesId'))))""")
+                for _, sql in _v5_objects():
+                    db.execute(sql)
                 db.execute("PRAGMA user_version=5")
             db.commit()
         if db.execute("PRAGMA user_version").fetchone()[0] != 5:
             raise RuntimeError("Calendar requires Core schema 5")
+        for name, expected in _v5_objects():
+            row = db.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()
+            if not row or not row[0] or row[0].split() != expected.split():
+                raise RuntimeError(f"Missing or incompatible Calendar schema object: {name}")
         db.execute(
             "SELECT source,projection,original,local_date,state FROM schedule_instance_metadata LIMIT 0"
         )
         db.execute("SELECT id FROM schedule_visible LIMIT 0")
-        db.execute("SELECT version FROM schedule_generation WHERE id=1").fetchone()[0]
+        generation = db.execute("SELECT version FROM schedule_generation WHERE id=1").fetchone()
+        if not generation or type(generation[0]) is not int or generation[0] < 0:
+            raise RuntimeError("Missing or invalid schedule_generation")
         for table in ("state", "events", "operations"):
             db.execute("SELECT id,payload FROM schedule_google_" + table + " LIMIT 0")
         db.execute("SELECT digest FROM schedule_google_operations LIMIT 0")

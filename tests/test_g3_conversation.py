@@ -124,6 +124,25 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mirrored["status"], "failed")
         self.assertNotIn("private", mirrored)
 
+    async def test_emotion_bound_to_turn_audio_only(self):
+        output = PrimaryConversationOutput(self.qt.send_text, lambda: {"pet": self.pet},
+                                           identity={"conf_uid": "kuro_01", "history_uid": "private"})
+        await output(json.dumps({"type": "emotion", "emotion": "joy", "tags": ["private"]}))
+        self.pet.send_text.assert_not_called()
+        await output(json.dumps({"type": "audio", "audio": None}))
+        self.assertNotIn("emotion", json.loads(self.pet.send_text.await_args.args[0]))
+        for segment in (1, 2):
+            await output(json.dumps({"type": "audio", "audio": "fixture", "segment_id": segment}))
+            packet = json.loads(self.pet.send_text.await_args.args[0])
+            self.assertEqual((packet["actor"], packet["emotion"], packet["segment_id"]),
+                             ("kuro_01", "joy", segment))
+            self.assertNotIn("private", json.dumps(packet))
+            self.assertNotIn("emotion", json.loads(self.qt.send_text.await_args.args[0]))
+        for invalid in (["joy"], "Param6", "happy;run"):
+            await output(json.dumps({"type": "emotion", "emotion": invalid}))
+            await output(json.dumps({"type": "audio", "audio": "fixture", "emotion": "joy"}))
+            self.assertNotIn("emotion", json.loads(self.pet.send_text.await_args.args[0]))
+
     async def test_qt_stop_projects_a_scoped_speech_result_and_keeps_pet_receipt(self):
         self.context.history_uid = None
         output = PrimaryConversationOutput(self.qt.send_text, lambda: {"pet": self.pet},

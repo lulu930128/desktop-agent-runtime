@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from test_k01_host import chat_agent, FixtureLLM, BatchInput, TextData, TextSource, ToolManager
 from test_write_recovery import WRITE, READ
 from open_llm_vtuber import chat_event_manager as history
+from open_llm_vtuber.chat_history_manager import store_message
 from open_llm_vtuber.conversations.single_conversation import _record_speech_status, _store_tool_status_event
 from open_llm_vtuber.mcpp.tool_result import ToolResult, normalize_result, failure_notice
 from open_llm_vtuber.mcpp.tool_executor import ToolExecutor
@@ -28,6 +29,7 @@ class Receipts(unittest.IsolatedAsyncioTestCase):
         env.start()
         self.addCleanup(env.stop)
         self.ctx=NS(history_uid="thread",character_config=NS(conf_uid="fixture"))
+        store_message("fixture", "thread", "human", "synthetic question")
         self.client=AsyncMock()
         self.manager=ToolManager(initial_tools_dict={
             n:FormattedTool({"type":"object"},"project-workspace",canonical_id=n,

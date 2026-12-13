@@ -233,7 +233,8 @@ class ConversationHistoryIndex:
             if last and messages[-1].get("completion") == "complete":
                 base = max(0,last-3)
                 for offset, episode in episode_messages(messages[base:]):
-                    if offset == last-base:
+                    if offset == last-base and not any(messages[base+i].get("central_grant")
+                                                       for i in episode["source_span"]):
                         episode["source_span"] = [base+i for i in episode["source_span"]]
                         rows.append((last,episode))
             self._replace_source(conn,conf_uid,history_uid,[],title,stamp(path.stat()),append=rows)
@@ -258,6 +259,10 @@ class ConversationHistoryIndex:
             if not isinstance(content, str) or not content.strip() or role not in {"human","ai","user","assistant","episode"}:
                 continue
             if message.get("completion") == "interrupted":
+                continue
+            if message.get("central_grant") or (role == "episode" and any(
+                    messages[i].get("central_grant") for i in message.get("source_span", ())
+                    if 0 <= i < len(messages))):
                 continue
             identity = self._message_id(conf_uid, history_uid, index, message)
             old = previous.pop(identity, None)
@@ -584,7 +589,7 @@ def format_past_conversations_for_prompt(
         "- Use them as source-grounded context; prefer long-term memory for stable preferences.",
     ]
     for hit in hits:
-        source = f"history={hit.history_uid} message={hit.message_index}"
+        source = f"history={hit.history_uid} message={hit.message_index} source_character={hit.conf_uid}"
         if hit.source_span:
             source += f" span={hit.source_span[0]}..{hit.source_span[-1]}"
         if hit.timestamp:

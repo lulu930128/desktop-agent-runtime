@@ -109,6 +109,10 @@ class ExistingWindowFixture:
         (self.root / "launcher_qt.py").write_text("# SYNTHETIC root identity only\n", encoding="utf-8")
         (self.root / "characters/actor.yaml").write_text(json.dumps({"character_config": {
             "conf_uid": "actor", "conf_name": "SYNTHETIC actor", "default_project_id": "project"}}), encoding="utf-8")
+        prompts = self.root / "projects/fixture/prompts"
+        prompts.mkdir(exist_ok=True)
+        for name in ("project", "tool"):
+            (prompts / f"{name}_prompt.txt").write_text("SYNTHETIC", encoding="utf-8")
         (self.root / "projects/fixture/project.yaml").write_text(json.dumps({
             "project_id": "project", "display_name": "SYNTHETIC project"}), encoding="utf-8")
         (self.root / "llm/tool_policy.json").write_text(json.dumps({"default_mode": "blocked", "tools": {}}), encoding="utf-8")

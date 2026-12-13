@@ -21,7 +21,10 @@ export class BackendClient {
 
   public setPresentationModel(value: { modelUrl: string; confUid: string; confName: string; scaleWidth: number } | null): void {
     if (!value || !value.modelUrl.startsWith('kuro-model://local/')) return;
-    if (this.presentation?.confUid !== value.confUid) this.stopPreview();
+    if (this.presentation && (this.presentation.confUid !== value.confUid || this.presentation.modelUrl !== value.modelUrl)) {
+      this.stopPreview();
+      if (this.currentAudio || this.audioQueue.length) this.stopPlayback();
+    }
     this.presentation = value;
     this.loadPresentationModel(value.modelUrl, value.scaleWidth);
   }
@@ -66,6 +69,8 @@ export class BackendClient {
     const audio = this.previewAudio;
     if (!audio) return;
     this.previewAudio = null;
+    this.stopSpeechLipSync(true);
+    this.renderer.setSpeechEmotion?.(null);
     this.previewState = state;
     if (this.previewTimeout !== null) window.clearTimeout(this.previewTimeout);
     this.previewTimeout = null;
@@ -75,7 +80,7 @@ export class BackendClient {
   }
 
   // Samples never enter the conversation queue or its segment/turn receipts.
-  public previewVoice(confUid: string, data: string): string | null {
+  public previewVoice(confUid: string, data: string, emotion?: string): string | null {
     if (!confUid || this.presentation?.confUid !== confUid) return "preview-unavailable";
     if (this.playbackStatusView().busy || this.previewAudio) return "preview-busy";
     const audio = new Audio(`data:audio/wav;base64,${data}`);
@@ -85,7 +90,10 @@ export class BackendClient {
       if (this.previewAudio === audio) this.stopPreview(state);
     };
     audio.addEventListener("playing", () => {
-      if (this.previewAudio === audio) this.previewState = "playing";
+      if (this.previewAudio !== audio) return;
+      this.previewState = "playing";
+      this.startAudioLipSync(audio, data);
+      if (emotion) this.renderer.setSpeechEmotion?.(emotion);
     });
     audio.addEventListener("ended", () => finish("ended"));
     audio.addEventListener("error", () => finish("failed"));
@@ -97,7 +105,7 @@ export class BackendClient {
     return this.previewAudio === audio ? null : "preview-unavailable";
   }
 
-  private audioQueue: { data: string; segmentId?: number }[];
+  private audioQueue: { data: string; segmentId?: number; emotion?: string }[];
   private endedSegments = new Set<number>();
   private stoppedRequest?: string;
   private readonly updateState: (patch: Partial<RendererState>) => void;
@@ -126,6 +134,7 @@ export class BackendClient {
   private speechSource: MediaElementAudioSourceNode | null;
   private speechData: Uint8Array<ArrayBuffer> | null;
   private speechEnvelope: SpeechLipSyncEnvelope | null;
+  private lipSyncAudio: HTMLAudioElement | null = null;
   private lipSyncFrameId: number | null;
   private lipSyncTimerId: number | null;
   private lipSyncLevel: number;
@@ -245,7 +254,7 @@ export class BackendClient {
       if (this.socket !== socket) {
         return;
       }
-      this.stopPreview();
+      this.stopAudioPlayback(true);
       this.conversationActive = false;
       console.warn("[pet-renderer] Backend WebSocket closed");
       this.socket = null;
@@ -430,6 +439,7 @@ export class BackendClient {
     }
 
     if (this.currentAudio) {
+      this.renderer.setSpeechEmotion?.(null);
       this.currentAudio.pause();
       this.currentAudio.src = "";
       this.currentAudio = null;
@@ -437,13 +447,22 @@ export class BackendClient {
     this.stopSpeechLipSync(true);
   }
 
+  private startAudioLipSync(audio: HTMLAudioElement, data: string): void {
+    try {
+      this.beginSpeechLipSync(audio, buildSpeechLipSyncEnvelope(data));
+    } catch {
+      console.warn("[pet-renderer] Lip sync unavailable; audio playback continues");
+    }
+  }
+
   private beginSpeechLipSync(
-    _audio: HTMLAudioElement,
+    audio: HTMLAudioElement,
     envelope: SpeechLipSyncEnvelope | null
   ): void {
     // Mouth motion follows the WAV envelope and media clock. It must never
     // reroute audible playback through a possibly suspended AudioContext.
     this.stopSpeechLipSync(false);
+    this.lipSyncAudio = audio;
     this.speechEnvelope = envelope;
     this.startSpeechLipSyncFallback();
   }
@@ -459,6 +478,7 @@ export class BackendClient {
   }
 
   private stopSpeechLipSync(resetMouth: boolean): void {
+    this.lipSyncAudio = null;
     if (this.lipSyncFrameId !== null) {
       window.cancelAnimationFrame(this.lipSyncFrameId);
       this.lipSyncFrameId = null;
@@ -508,7 +528,7 @@ export class BackendClient {
 
   private getSpeechFallbackTarget(): number {
     const elapsed =
-      this.currentAudio?.currentTime ||
+      this.lipSyncAudio?.currentTime ||
       Math.max(0, (performance.now() - this.speechFallbackStartedAt) / 1000);
     return Math.min(
       0.92,
@@ -519,7 +539,7 @@ export class BackendClient {
   }
 
   private getSpeechEnvelopeTarget(): number | null {
-    if (!this.currentAudio || !this.speechEnvelope) {
+    if (!this.lipSyncAudio || !this.speechEnvelope) {
       return null;
     }
 
@@ -530,7 +550,7 @@ export class BackendClient {
 
     const playbackTime = Math.min(
       duration,
-      Math.max(0, this.currentAudio.currentTime || 0)
+      Math.max(0, this.lipSyncAudio.currentTime || 0)
     );
     const exactIndex = playbackTime * frameRate;
     const lowerIndex = Math.min(values.length - 1, Math.floor(exactIndex));
@@ -542,12 +562,12 @@ export class BackendClient {
   }
 
   private updateSpeechLipSync(): void {
-    if (!this.currentAudio) {
+    if (!this.lipSyncAudio) {
       this.renderer.setLipSyncValue(0);
       return;
     }
 
-    if (this.currentAudio.ended) {
+    if (this.lipSyncAudio.ended) {
       this.lipSyncLevel *= 0.55;
       this.renderer.setLipSyncValue(this.lipSyncLevel);
       if (this.lipSyncLevel > 0.01) {
@@ -556,7 +576,7 @@ export class BackendClient {
       return;
     }
 
-    let target = this.currentAudio.paused ? 0 : this.getSpeechEnvelopeTarget();
+    let target = this.lipSyncAudio.paused ? 0 : this.getSpeechEnvelopeTarget();
 
     if (target === null && this.speechAnalyser && this.speechData) {
       this.speechAnalyser.getByteTimeDomainData(this.speechData);
@@ -571,7 +591,7 @@ export class BackendClient {
     }
 
     if (target === null) {
-      target = this.currentAudio.paused ? 0 : this.getSpeechFallbackTarget();
+      target = this.lipSyncAudio.paused ? 0 : this.getSpeechFallbackTarget();
     }
 
     this.lipSyncLevel += (target - this.lipSyncLevel) * 0.58;
@@ -883,14 +903,14 @@ export class BackendClient {
     return this.appendAssistantTextFragment(text);
   }
 
-  private playAudioPayload(audioBase64: string | null, segmentId?: number): void {
+  private playAudioPayload(audioBase64: string | null, segmentId?: number, emotion?: string): void {
     if (!audioBase64) {
       this.maybeNotifyPlaybackComplete();
       return;
     }
 
     this.stopPreview();
-    this.audioQueue.push({data: audioBase64, segmentId});
+    this.audioQueue.push({data: audioBase64, segmentId, emotion});
     this.playbackCompleteSent = false;
     this.updateState({
       aiState: "speaking"
@@ -913,11 +933,7 @@ export class BackendClient {
     const audioBase64 = item.data;
     const audio = new Audio(`data:audio/wav;base64,${audioBase64}`);
     this.currentAudio = audio;
-    try {
-      this.beginSpeechLipSync(audio, buildSpeechLipSyncEnvelope(audioBase64));
-    } catch {
-      console.warn("[pet-renderer] Lip sync unavailable; audio playback continues");
-    }
+    this.startAudioLipSync(audio, audioBase64);
     this.updateState({ aiState: "speaking" });
     const reportSegment = (phase: "playing" | "ended" | "failed") => {
       if (item.segmentId !== undefined && this.socket?.readyState === WebSocket.OPEN) {
@@ -936,6 +952,7 @@ export class BackendClient {
       console.info("[speech-timing] " + JSON.stringify({event: failed ? "electron_failed" : "electron_ended", request_id: requestId, segment_id: item.segmentId}));
       this.currentAudio = null;
       audio.pause();
+      this.renderer.setSpeechEmotion?.(null);
       this.stopSpeechLipSync(true);
       this.playNextQueuedAudio();
     };
@@ -950,7 +967,8 @@ export class BackendClient {
     audio.addEventListener("ended", () => finishPlayback());
     audio.addEventListener("timeupdate", armWatchdog);
     audio.addEventListener("playing", () => {
-      if (this.currentAudio !== audio) return;
+      if (settled || this.currentAudio !== audio || requestId !== this.playbackRequestId) return;
+      this.renderer.setSpeechEmotion?.(item.emotion ?? null, requestId);
       reportSegment("playing");
       console.info("[speech-timing] " + JSON.stringify({event: "electron_playing", at_ms: Date.now(), request_id: requestId, segment_id: item.segmentId}));
       this.scheduleSpeechLipSyncFrame();
@@ -1042,7 +1060,8 @@ export class BackendClient {
           aiState: event.audioBase64 ? "speaking" : "idle"
         });
       }
-      this.playAudioPayload(event.audioBase64, event.segmentId);
+      const matchesActor = !event.actor || event.actor === this.presentation?.confUid;
+      this.playAudioPayload(event.audioBase64, event.segmentId, matchesActor ? event.emotion : undefined);
     } else if (event.type === "synth-complete") {
       this.markBackendSynthComplete();
     } else if (event.type === "conversation-start") {

@@ -31,7 +31,7 @@ from .memory_support import (
     memory_status_from_entry,
 )
 from .procs import ManagedProc
-from .project_manager import ProjectDefinition, list_project_definitions
+from .project_manager import ProjectDefinition, list_project_definitions, profile_key
 from .records import CharacterRecord, HistoryRecord, MemoryRecord
 from open_llm_vtuber.character_memory_lifecycle import review_digest
 from .runtime_conf import build_runtime_conf, write_runtime_conf, replace_generated
@@ -269,7 +269,7 @@ class QtLauncherController:
         return records
 
     def _normalize_token(self, value: str) -> str:
-        return sanitize_ascii(value).strip().lower().replace(" ", "").replace("_", "").replace("-", "")
+        return profile_key(value)
 
     def _find_startup_character_key(self, value: str) -> Optional[str]:
         target = self._normalize_token(value)

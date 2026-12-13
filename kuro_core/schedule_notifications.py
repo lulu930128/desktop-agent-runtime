@@ -106,6 +106,10 @@ class ScheduleNotifications:
                 AND json_extract(o.payload,'$.notification.enabled')=1""").fetchall()
             for row in rows:
                 item = json.loads(row["payload"])
+                # Existing leases still need the state pass below. Do not recreate
+                # an expired event's delivery merely because its occurrence is pending.
+                if not item["trackCompletion"] and bounds(item)[1] <= now:
+                    continue
                 from .calendar_transfer import reminder_history
                 inherited=reminder_history(conn,row["item_id"],row["original_date"],item)
                 if inherited=="handled":continue
@@ -119,7 +123,8 @@ class ScheduleNotifications:
                 delivery_id = hashlib.sha256(f"{row['item_id']}:{row['original_date']}:{key}".encode()).hexdigest()
                 conn.execute("""INSERT INTO schedule_notification_deliveries(id,item_id,original_date,rule_revision,channel,state,due_at,title,updated_at)
                     VALUES(?,?,?,?,?,'pending',?,?,?) ON CONFLICT(item_id,original_date,rule_revision,channel)
-                    DO UPDATE SET title=excluded.title,state=CASE WHEN state='cancelled' THEN 'pending' ELSE state END""",
+                    DO UPDATE SET title=excluded.title,state=CASE WHEN state='cancelled' THEN 'pending' ELSE state END
+                    WHERE state='cancelled' OR title IS NOT excluded.title""",
                     (delivery_id,row["item_id"],row["original_date"],key,item["notification"]["channel"],due.isoformat(),item["title"],now.isoformat()))
                 if inherited and not due_error:
                     conn.execute("""UPDATE schedule_notification_deliveries SET due_at=?,snooze_until=?,state='snoozed'

@@ -96,6 +96,25 @@ class ToolSettingsTests(unittest.TestCase):
             self.store.update({**change,'enabled':True}, confirmed=True)
         self.assertEqual(self.path.read_bytes(), saved)
 
+    @unittest.skipUnless(os.name == "nt", "Windows delete-on-close")
+    def test_policy_writer_holds_delete_on_close_handle_until_publish(self):
+        lock = self.path.with_name(self.path.name + ".settings.lock")
+        original = os.open
+        flags_seen = []
+
+        def observe(path, flags, *args, **kwargs):
+            if Path(path) == lock:
+                flags_seen.append(flags)
+            return original(path, flags, *args, **kwargs)
+
+        with patch.object(os, "open", side_effect=observe), patch.object(
+            os, "replace", side_effect=OSError("simulated failure")
+        ), self.assertRaises(OSError):
+            self.store.update(self.payload(), confirmed=True)
+        self.assertTrue(flags_seen[0] & os.O_TEMPORARY)
+        self.assertFalse(lock.exists())
+        self.assertEqual(self.path.read_bytes(), self.original)
+
     def test_unknown_elevation_corrupt_and_lock_conflict_rejected(self):
         for extra in ({'mode':'read_only'}, {'enabled':1}, {'name':'malformed'}, {'confirmed':True}):
             with self.assertRaises(ValueError): validate_change({**self.payload(), **extra})

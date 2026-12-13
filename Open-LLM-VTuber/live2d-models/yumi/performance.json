@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "model": "yumi.model3.json",
+  "bindings": {
+    "smileLeft": "ParamEyeSmileL",
+    "smileRight": "ParamEyeSmileR",
+    "mouth": "ParamMouthForm",
+    "browLeft": "ParamBrowYL",
+    "browRight": "ParamBrowYR",
+    "frownLeft": "ParamBrowFormL",
+    "frownRight": "ParamBrowFormR",
+    "blush": "Paramsmileshy",
+    "crookedSmile": "ParamMouthX"
+  },
+  "expressions": {
+    "joy": { "smileLeft": 0.48, "smileRight": 0.48, "mouth": 0.38, "blush": 0.42 },
+    "smirk": { "mouth": 0.25, "crookedSmile": 0.35, "browRight": 0.23 },
+    "surprise": { "browLeft": 0.55, "browRight": 0.55, "mouth": -0.08 },
+    "sadness": { "browLeft": -0.32, "browRight": -0.32, "mouth": -0.33 },
+    "anger": { "frownLeft": -0.55, "frownRight": -0.55, "mouth": -0.3 },
+    "fear": { "browLeft": 0.32, "browRight": 0.32, "mouth": -0.35 },
+    "disgust": { "browLeft": -0.16, "browRight": -0.32, "mouth": -0.37 }
+  }
+}

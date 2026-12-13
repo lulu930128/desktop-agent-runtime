@@ -225,7 +225,7 @@ window.__kuroPetPlayback = command => {
     if (!rendererState.wsConnected ||
         current.revision !== command.revision || current.busy ||
         !["idle", "interrupted"].includes(rendererState.aiState)) return { error: "preview-busy" };
-    const error = client.previewVoice(command.confUid, command.audio);
+    const error = client.previewVoice(command.confUid, command.audio, command.emotion);
     if (error) return { error };
   }
   return { ...client.playbackStatusView(), asset: new URL(import.meta.url).pathname.split("/").pop() };

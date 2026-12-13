@@ -1,4 +1,5 @@
 import type { CubismMatrix44 } from "@framework/math/cubismmatrix44";
+import type { ModelPerformance } from "./performance";
 
 export type Live2DInspectorBounds = {
   left: number;
@@ -63,6 +64,7 @@ export type Live2DInspectorMotionGroup = {
 };
 
 export type Live2DInspectorModelSnapshot = {
+  performance: ReturnType<ModelPerformance["snapshot"]>;
   canvasWidth: number;
   canvasHeight: number;
   pixelsPerUnit: number;

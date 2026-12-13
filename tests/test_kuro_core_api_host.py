@@ -89,7 +89,8 @@ class CoreHostTests(unittest.TestCase):
         self.assertEqual(schedule["materialization"], "pending")
         self.assertEqual(result["capabilities"]["integrations"], {
             "contract": "kuro.core.integrations.v1", "configured": [],
-            "readonlySources": {k: {"enabled": False} for k in ("japanese_study","english_study")}})
+            "readonlySources": {"japanese_study": {"enabled": False}, "english_study": {"enabled": False},
+                                "omi": {"enabled": None}}})
 
     def test_auth_origin_unknown_method_and_query_rejection(self):
         app = self.app(study_enabled=True, study_snapshot_path=self.snapshot)

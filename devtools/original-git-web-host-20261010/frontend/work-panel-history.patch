@@ -1,16 +1,25 @@
 --- a/main.ts
 +++ b/main.ts
-@@ -215,6 +215,9 @@
+@@ -1,4 +1,6 @@
+ import "./styles.css";
++import { HistoryProjects, historyError } from "../history-projects";
++import type { HistoryBridge } from "../owner-bridge";
+ import { SchedulePanel } from "./schedule";
+ import {
+   SOURCE_ORDER,
+@@ -215,6 +217,11 @@
    private reduceMotion = toBoolean(window.localStorage.getItem("kuro.work-panel.reduce-motion"));
    private toastTimer = 0;
    private historyRefreshTimer = 0;
++  private projects: HistoryProjects | null = null;
++  private creatingHistory = false;
 +  private historyReadGeneration = 0;
 +  private chatScopeGeneration = 0;
 +  private liveTurn: { base: HistoryMessage[]; user: string; assistant: string } | null = null;
  
    constructor() {
      this.renderShell();
-@@ -311,11 +314,16 @@
+@@ -311,11 +318,21 @@
    }
  
    private async refreshHistory(): Promise<void> {
@@ -20,7 +29,12 @@
        const result = await bridge.getHistories();
 -      this.history = result?.ok ? result : await bridge.getChatHistory();
 +      const history = result?.ok ? result : await bridge.getChatHistory();
-+      if (generation === this.historyReadGeneration && scope === (this.chatScopeGeneration || 0)) this.history = history;
++      // An in-flight read may have been reissued after the initial handshake.
++      const identity = (history as ChatHistoryPayload & {identity?: unknown}).identity;
++      const current = identity && JSON.stringify(identity) === JSON.stringify(this.chat["identity"]);
++      if (generation === this.historyReadGeneration && (current || scope === (this.chatScopeGeneration || 0))) {
++        this.history = history;
++      }
      } catch (_error) {
 -      this.history = { ok: false, error: "history-unavailable", messages: [] };
 +      if (generation === this.historyReadGeneration && scope === (this.chatScopeGeneration || 0)) {
@@ -29,7 +43,7 @@
      }
    }
  
-@@ -377,7 +385,23 @@
+@@ -377,7 +394,25 @@
    private onChatState(state: ChatState): void {
      const previousHistory = this.chat.currentHistoryUid;
      const previousAiState = this.chat.aiState;
@@ -43,6 +57,8 @@
 +      this.chatScopeGeneration = (this.chatScopeGeneration || 0) + 1;
 +      this.liveTurn = null;
 +      this.history = { ok: true, messages: [] };
++      this.projects = null;
++      if (this.historyOpen) this.renderHistoryDrawer();
 +    }
      this.chat = { ...this.chat, ...(state || {}) };
 +    if (startsTurn) this.liveTurn = { base, user: "", assistant: "" };
@@ -53,7 +69,7 @@
      this.runtime = {
        ...this.runtime,
        aiState: this.chat.aiState,
-@@ -400,7 +424,7 @@
+@@ -400,7 +435,7 @@
        this.updateComposerState();
        this.updateSensorControls();
      }
@@ -62,7 +78,65 @@
        this.scheduleHistoryRefresh();
      }
    }
-@@ -497,7 +521,15 @@
+@@ -423,11 +458,11 @@
+   private renderHistoryDrawer(): void {
+     const drawer = appRoot.querySelector<HTMLElement>("[data-history-drawer]");
+     if (!drawer) return;
++    const previousScroll = drawer.querySelector(".history-list")?.scrollTop || 0;
+     drawer.replaceChildren();
+
+     const header = createElement("div", "history-drawer-header");
+     const heading = createElement("div");
+-    heading.appendChild(createElement("div", "detail-eyebrow", "LOCAL CONVERSATIONS"));
+     heading.appendChild(createElement("h2", "history-drawer-title", "對話紀錄"));
+     header.appendChild(heading);
+     const close = button("icon-button", "×", () => this.setHistoryOpen(false));
+@@ -439,10 +474,11 @@
+     actions.appendChild(button("primary-button", "＋ 新對話", () => this.createNewHistory()));
+     const search = createElement("input", "history-search") as HTMLInputElement;
+     search.type = "search";
+-    search.placeholder = "搜尋對話";
++    search.placeholder = "搜尋專案或對話";
+     search.value = this.historyQuery;
+     search.setAttribute("aria-label", "搜尋對話紀錄");
+-    search.addEventListener("input", () => {
++    search.addEventListener("input", (event: InputEvent) => {
++      if (event.isComposing) return;
+       this.historyQuery = search.value;
+       this.renderHistoryDrawer();
+       window.setTimeout(() => {
+@@ -459,10 +495,16 @@
+     const query = this.historyQuery.trim().toLowerCase();
+     const filtered = records.filter((record) => {
+       if (!query) return true;
+-      return `${text(record.title)} ${text(record.preview)}`.toLowerCase().includes(query);
++      return this.projects?.matches(record, query) ||
++        `${text(record.title)} ${text(record.preview)}`.toLowerCase().includes(query);
+     });
+     const activeUid = text(this.history.current_history_uid ?? this.chat.currentHistoryUid);
+
++    if (this.history.ok && this.projects) {
++      const projects = this.projects;
++      projects.render(list, filtered, query, record => this.historyRow(record, record.uid === activeUid),
++        id => this.createNewHistory(projects, id));
++    }
+     if (!this.history.ok && !records.length) {
+       const empty = createElement("div", "history-empty");
+       empty.appendChild(createElement("strong", "", "對話服務尚未連線"));
+@@ -474,9 +516,11 @@
+       empty.appendChild(createElement("span", "", query ? "換個關鍵字，或建立新對話。" : "按上方按鈕開始第一段對話。"));
+       list.appendChild(empty);
+     } else {
+-      filtered.forEach((record) => list.appendChild(this.historyRow(record, record.uid === activeUid)));
++      if (!this.history.ok || !this.projects)
++        filtered.forEach((record) => list.appendChild(this.historyRow(record, record.uid === activeUid)));
+     }
+     drawer.appendChild(list);
++    if (!query) list.scrollTop = previousScroll;
+   }
+
+   private historyRow(record: HistorySummary, active: boolean): HTMLElement {
+@@ -497,11 +541,19 @@
    private applyHistoryPayload(payload: ChatHistoryPayload): void {
      this.history = payload || { ok: false, histories: [], messages: [] };
      const currentUid = text(payload.current_history_uid ?? payload.selected_history_uid);
@@ -79,7 +153,80 @@
        this.chat.currentHistoryUid = currentUid;
        this.runtime.currentHistoryUid = currentUid;
      }
-@@ -974,6 +1006,34 @@
+-    if (payload.title) {
++    if (payload.title !== undefined) {
+       this.chat.currentHistoryTitle = payload.title;
+       this.runtime.currentHistoryTitle = payload.title;
+     }
+@@ -512,18 +564,31 @@
+     }
+   }
+
+-  private async createNewHistory(): Promise<void> {
++  private async createNewHistory(projects?: HistoryProjects, folderId = ""): Promise<void> {
++    if (this.creatingHistory) return;
++    this.creatingHistory = true;
+     this.showToast("正在建立新對話…");
+-    const result = await bridge.createHistory();
+-    if (!result?.ok) {
+-      this.showToast(text(result?.error, "新對話建立失敗。"), true);
+-      return;
+-    }
+-    this.contextItem = null;
+-    this.draft = "";
+-    this.applyHistoryPayload(result);
+-    this.setHistoryOpen(false);
+-    this.showToast("已建立新對話。");
++    try {
++      const result = await bridge.createHistory();
++      if (!result?.ok || !result.current_history_uid) {
++        this.showToast(historyError(result?.error), true, 5500);
++        return;
++      }
++      this.contextItem = null;
++      this.historyQuery = "";
++      this.projects = null;
++      this.applyHistoryPayload(result);
++      this.setHistoryOpen(false);
++      if (this.mode === "chat") {
++        this.renderChatContext();
++        this.viewRoot().querySelector<HTMLTextAreaElement>("[data-composer-input]")?.focus();
++      }
++      if (projects && !await projects.fileNew(result, folderId)) {
++        this.showToast("已建立新對話，專案歸類未確認。請開啟紀錄查看。", true, 5500);
++        return;
++      }
++      this.showToast("已建立新對話。");
++    } finally { this.creatingHistory = false; }
+   }
+
+   private async selectHistory(historyUid: string): Promise<void> {
+@@ -699,7 +764,14 @@
+       this.renderChatContext();
+     });
+     root.querySelector<HTMLButtonElement>("[data-history-toggle]")?.addEventListener("click", async () => {
+-      if (!this.historyOpen) await this.refreshHistory();
++      if (!this.historyOpen) {
++        await this.refreshHistory();
++        const history = this.history;
++        const projects = await HistoryProjects.read(bridge as HistoryBridge, history, () => {
++          if (this.projects === projects) this.renderHistoryDrawer();
++        });
++        if (this.history === history) this.projects = projects;
++      }
+       this.setHistoryOpen(!this.historyOpen);
+     });
+     root.querySelectorAll<HTMLButtonElement>("[data-sensor]").forEach((element) => {
+@@ -728,7 +800,7 @@
+     const titleElement = this.viewRoot().querySelector<HTMLElement>("[data-chat-title]");
+     const subtitleElement = this.viewRoot().querySelector<HTMLElement>("[data-chat-subtitle]");
+     const runtimeElement = this.viewRoot().querySelector<HTMLElement>("[data-chat-runtime]");
+-    const historyTitle = text(this.chat.currentHistoryTitle ?? this.history.title, "普通對話");
++    const historyTitle = text(this.chat.currentHistoryTitle ?? this.history.title, this.chat.currentHistoryUid ? "新對話" : "普通對話");
+     if (titleElement) titleElement.textContent = historyTitle;
+     if (subtitleElement) {
+       subtitleElement.textContent = this.chat.currentHistoryUid
+@@ -974,6 +1046,34 @@
  
    private mergedChatMessages(): HistoryMessage[] {
      const messages = Array.isArray(this.history.messages) ? [...this.history.messages] : [];
@@ -114,7 +261,7 @@
      const latestUser = text(this.chat.latestUserText);
      const latestAssistant = text(this.chat.latestAssistantText);
      const lastUser = [...messages].reverse().find((item) => ["human", "user"].includes(text(item.role).toLowerCase()));
-@@ -1006,7 +1066,7 @@
+@@ -1006,7 +1106,7 @@
          const row = createElement("article", `message ${messageRoleClass(message.role)}`);
          row.appendChild(createElement("div", "message-role", messageRoleLabel(message.role)));
          const content = createElement("div");
@@ -123,7 +270,8 @@
          const timeValue = formatDateLabel(message.timestamp, true);
          if (timeValue) content.appendChild(createElement("div", "message-time", timeValue));
          row.appendChild(content);
-@@ -1188,7 +1248,7 @@
+@@ -1187,8 +1287,8 @@
+
      const primary = createElement("div", "today-primary");
      primary.appendChild(this.renderPriorityBlock());
 +    frame.appendChild(this.schedules.root);
@@ -132,7 +280,8 @@
      frame.appendChild(this.renderSourcesBlock());
      root.appendChild(frame);
      this.renderDetail();
-@@ -1397,6 +1457,15 @@
+@@ -1396,6 +1496,15 @@
+
    private renderSettings(): void {
      const root = this.viewRoot();
 +    // Keep the playback range mounted across periodic state updates. Refresh
@@ -147,8 +296,7 @@
      root.replaceChildren();
      const frame = createElement("section", "view-frame settings-frame");
      const header = createElement("div", "section-heading-row");
-     const heading = createElement("div");
-@@ -1427,7 +1496,11 @@
+@@ -1427,7 +1536,11 @@
      const content = createElement("div", "settings-content");
      if (this.settingsSection === "assistant") content.appendChild(this.settingsAssistantGroup());
      else if (this.settingsSection === "conversation") content.append(this.settingsConversationGroup(), this.settingsMemoryGroup());
@@ -161,7 +309,7 @@
      else if (this.settingsSection === "tools") content.appendChild(this.settingsToolsGroup());
      else if (this.settingsSection === "pet") content.appendChild(this.settingsPetGroup());
      else content.append(this.settingsExperienceGroup(), this.settingsRuntimeGroup(), this.settingsSourceGroup());
-@@ -1549,6 +1622,44 @@
+@@ -1549,6 +1662,44 @@
        group.appendChild(empty);
        return group;
      }
@@ -206,7 +354,7 @@
      const addBox = createElement("div", "memory-add");
      const input = createElement("textarea", "memory-input") as HTMLTextAreaElement;
      input.rows = 2;
-@@ -1564,7 +1662,39 @@
+@@ -1564,7 +1715,39 @@
        empty.append(createElement("strong", "", "目前沒有長期記憶"), createElement("span", "", "新增後會保留來源、狀態與更新時間。"));
        list.appendChild(empty);
      } else {
@@ -247,7 +395,7 @@
      }
      group.appendChild(list);
      if (records.length) {
-@@ -1580,8 +1710,36 @@
+@@ -1580,8 +1763,36 @@
      const top = createElement("div", "memory-row-top");
      top.appendChild(createElement("span", `status-pill tone-${record.status === "active" ? "good" : record.status === "pending_confirmation" ? "warn" : "quiet"}`, text(record.status, "unknown")));
      top.appendChild(createElement("span", "memory-meta", `${text(record.memory_type, "fact")} · ${text(record.scope, "character")}`));
@@ -285,7 +433,7 @@
      if (record.status === "pending_confirmation") {
        actions.appendChild(button("text-button", "核准", () => this.runMemoryAction("status", { entry_id: record.id, status: "active", content_digest: record.content_digest })));
        actions.appendChild(button("text-button", "拒絕", () => this.runMemoryAction("status", { entry_id: record.id, status: "disabled" })));
-@@ -1613,8 +1771,13 @@
+@@ -1613,8 +1824,13 @@
        this.showToast(text(result?.error, "記憶操作失敗。"), true);
        return;
      }

@@ -72,7 +72,8 @@ class WebSocketServer:
     """
 
     def __init__(self, config: Config, default_context_cache: ServiceContext = None):
-        self.app = FastAPI(title="Open-LLM-VTuber Server")  # Added title for clarity
+        from .personal_experience import history_formation_lifespan
+        self.app = FastAPI(title="Open-LLM-VTuber Server", lifespan=history_formation_lifespan)
         self.config = config
         self.default_context_cache = (
             default_context_cache or ServiceContext()

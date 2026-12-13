@@ -11,6 +11,9 @@ conf.yaml
 !/live2d-models/shizuku
 !/live2d-models/kuro/
 !/live2d-models/kuro/**
+!/live2d-models/yumi/
+/live2d-models/yumi/*
+!/live2d-models/yumi/performance.json
 
 # ignore non-default character configs
 /characters/*

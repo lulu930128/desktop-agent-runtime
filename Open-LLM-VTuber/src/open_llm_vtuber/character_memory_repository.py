@@ -108,6 +108,15 @@ class CharacterMemoryRepository:
             "entries": [],
         })
 
+    @staticmethod
+    def _validate_snapshot(conf_uid: str, data: dict[str, Any]) -> None:
+        if type(data.get("version")) is not int or data["version"] != 1:
+            raise ValueError("Unsupported memory store version.")
+        if data.get("conf_uid") != conf_uid:
+            raise ValueError("Memory store namespace mismatch.")
+        if not isinstance(data.get("entries"), list) or not all(isinstance(e, dict) for e in data["entries"]):
+            raise ValueError("Invalid memory entries; refusing an empty replacement.")
+
     def load(self, conf_uid: str) -> dict[str, Any]:
         path = self.store_path(conf_uid)
         if not path.exists():
@@ -128,13 +137,13 @@ class CharacterMemoryRepository:
         data.setdefault("conf_uid", conf_uid)
         data.setdefault("created_at", _now_iso())
         data.setdefault("updated_at", data.get("created_at") or _now_iso())
-        if not isinstance(data.get("entries"), list):
-            raise ValueError("Invalid memory entries; refusing an empty replacement.")
+        self._validate_snapshot(conf_uid, data)
         snapshot = MemorySnapshot(data)
         snapshot.disk_digest = hashlib.sha256(raw).hexdigest()
         return snapshot
 
     def save(self, conf_uid: str, data: dict[str, Any]) -> None:
+        self._validate_snapshot(conf_uid, data)
         path = self.store_path(conf_uid)
         path.parent.mkdir(parents=True, exist_ok=True)
         with store_lock(path):

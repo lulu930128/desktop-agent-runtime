@@ -191,7 +191,11 @@ export function createHistoryListReader(t: OwnerTransport, readyTimeout = 30000)
   };
 }
 
-export function makeOwnerBridge(t: OwnerTransport): WorkPanelBridge {
+export type HistoryBridge = WorkPanelBridge & {
+  historyProjects(expected: Identity, payload: RecordValue): Promise<any>;
+};
+
+export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
   const call = (method: string, payload: RecordValue = {}) => t.call(method, payload);
   const getHistories = createHistoryListReader(t);
   let notifications: any = null;
@@ -218,6 +222,8 @@ export function makeOwnerBridge(t: OwnerTransport): WorkPanelBridge {
     getChatState: () => call("getChatState"), getChatHistory: () => call("getChatHistory"),
     getProfile: () => call("getProfile"), applyProfile: payload => call("applyProfile", payload),
     getHistories,
+    historyProjects: (expected, payload) => same(expected, t.identity)
+      ? call("historyProjects", payload) : Promise.resolve(failure("stale_context")),
     createHistory: () => call("createHistory"), selectHistory: historyUid => call("selectHistory", {historyUid}),
     deleteHistory: (historyUid, historyTitle = "") => call("deleteHistory", {historyUid, historyTitle}),
     getMemories: () => call("getMemories"), memoryAction: (action, payload = {}) => call("memoryAction", {action, payload}),

@@ -317,6 +317,21 @@ def start_tts(
 
 
 CORE_KEYS = ("KURO_CORE_URL", "KURO_CORE_TOKEN", "KURO_CORE_INSTANCE")
+_experience_token = None
+
+
+def claim_experience_handoff():
+    """Remove the Host credential from the environment shared by Launcher children."""
+    global _experience_token
+    _experience_token = os.environ.pop("KURO_PERSONAL_EXPERIENCE_TOKEN", None)
+    protected = os.environ.pop("KURO_PERSONAL_EXPERIENCE_TOKEN_FILE", None)
+    if protected:
+        import kuro_dpapi
+        try:
+            _experience_token = kuro_dpapi.unprotect(Path(protected).read_bytes()).decode("utf-8")
+        except (OSError, RuntimeError, UnicodeError):
+            _experience_token = None
+            print("[launcher-qt] Personal experience credential unavailable.", flush=True)
 
 
 def llm_core_environment(env, handoff):
@@ -339,6 +354,8 @@ def start_llm(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str, core_e
     env["KURO_MEMORY_ROOT"] = str((Path(cfg.open_llm_dir) / "memories").resolve())
     env["KURO_LAUNCHER_SETTINGS_FILE"] = str(cfg.config_path.resolve())
 
+    if _experience_token:
+        env["KURO_PERSONAL_EXPERIENCE_TOKEN"] = _experience_token
 
     # 讓 launcher 起的 python 優先 import repo 版本（避免吃到 site-packages 舊版）
     repo_src = str(Path(cfg.open_llm_dir) / "src")

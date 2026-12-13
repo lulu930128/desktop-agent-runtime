@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "model": "小黑01.model3.json",
+  "bindings": {
+    "smileLeft": "ParamEyeLSmile",
+    "smileRight": "ParamEyeRSmile",
+    "mouth": "ParamMouthForm",
+    "cheek": "ParamCheek",
+    "browLeft": "ParamBrowLY",
+    "browRight": "ParamBrowRY",
+    "frownLeft": "ParamBrowLForm",
+    "frownRight": "ParamBrowRForm",
+    "blush": "Param6",
+    "angry": "Param7",
+    "sad": "Param8"
+  },
+  "expressions": {
+    "joy": { "smileLeft": 0.62, "smileRight": 0.62, "mouth": 0.32, "blush": 0.65, "cheek": 0.3 },
+    "smirk": { "smileLeft": 0.52, "smileRight": 0.18, "mouth": 0.38, "browRight": 0.24, "cheek": 0.14 },
+    "surprise": { "browLeft": 0.65, "browRight": 0.65, "mouth": -0.12 },
+    "sadness": { "sad": 0.6, "browLeft": -0.28, "browRight": -0.28, "mouth": -0.38 },
+    "anger": { "angry": 0.55, "frownLeft": -0.5, "frownRight": -0.5, "mouth": -0.32 },
+    "fear": { "browLeft": 0.38, "browRight": 0.3, "mouth": -0.4, "sad": 0.16 },
+    "disgust": { "frownLeft": -0.28, "frownRight": -0.42, "mouth": -0.36 }
+  },
+  "gestures": {
+    "axes": {
+      "yaw": "ParamAngleX",
+      "pitch": "ParamAngleY",
+      "roll": "ParamAngleZ",
+      "lookX": "ParamEyeBallX",
+      "lookY": "ParamEyeBallY",
+      "closeLeft": "ParamEyeLOpen",
+      "closeRight": "ParamEyeROpen"
+    },
+    "cues": {
+      "listening": {
+        "name": "attentive-tilt",
+        "tracks": {
+          "roll": [[620, 0.18], [1300, 0.12]],
+          "pitch": [[420, 0.09], [1000, 0.04]]
+        }
+      },
+      "thinking": {
+        "name": "ponder",
+        "tracks": {
+          "lookX": [[190, 0.34], [1050, 0.29], [1640, 0.05]],
+          "lookY": [[180, 0.24], [1260, 0.17], [1720, 0]],
+          "yaw": [[580, 0.18], [1960, 0.04]],
+          "roll": [[740, -0.2], [2100, -0.08]]
+        }
+      },
+      "neutral": {
+        "name": "small-nod",
+        "tracks": {
+          "pitch": [[170, 0.04], [410, -0.12], [730, 0.02], [1000, 0]]
+        }
+      },
+      "joy": {
+        "name": "smiling-double-nod",
+        "tracks": {
+          "lookY": [[150, 0.14], [440, -0.06], [750, 0]],
+          "pitch": [[190, 0.13], [450, -0.21], [720, 0.11], [940, -0.09], [1310, 0.04]],
+          "roll": [[520, 0.22], [1150, 0.1], [2300, 0.04]],
+          "closeLeft": [[190, 0.06], [370, 0.82], [480, 0.82], [710, 0.07]],
+          "closeRight": [[190, 0.06], [370, 0.82], [480, 0.82], [710, 0.07]]
+        }
+      },
+      "smirk": {
+        "name": "playful-wink",
+        "tracks": {
+          "lookX": [[160, -0.18], [600, 0]],
+          "yaw": [[480, -0.14], [1180, -0.04]],
+          "roll": [[490, -0.25], [1360, -0.08]],
+          "closeLeft": [[230, 0], [380, 1], [550, 1], [760, 0]]
+        }
+      },
+      "surprise": {
+        "name": "quick-lift",
+        "tracks": {
+          "lookY": [[120, 0.23], [400, 0]],
+          "pitch": [[280, 0.27], [620, -0.04], [990, 0.06]],
+          "roll": [[670, 0.14], [1480, 0.04]]
+        }
+      },
+      "sadness": {
+        "name": "lowered-gaze",
+        "tracks": {
+          "lookY": [[220, -0.35], [1240, -0.25], [2100, -0.08]],
+          "pitch": [[820, -0.26], [2190, -0.14]],
+          "roll": [[920, -0.12], [2500, -0.06]],
+          "closeLeft": [[630, 0.29], [1760, 0.14]],
+          "closeRight": [[630, 0.29], [1760, 0.14]]
+        }
+      },
+      "anger": {
+        "name": "firm-shake",
+        "tracks": {
+          "yaw": [[280, -0.19], [590, 0.17], [920, 0]],
+          "pitch": [[370, -0.14], [1320, -0.06]],
+          "lookY": [[180, 0.11], [690, 0]]
+        }
+      },
+      "fear": {
+        "name": "worried-glance",
+        "tracks": {
+          "lookX": [[170, 0.29], [570, -0.21], [1120, 0]],
+          "yaw": [[410, 0.13], [970, -0.09], [1690, 0]],
+          "pitch": [[680, -0.11], [1480, -0.05]]
+        }
+      },
+      "disgust": {
+        "name": "resigned-turn",
+        "tracks": {
+          "lookX": [[160, -0.28], [1280, -0.16], [1920, 0]],
+          "yaw": [[650, -0.23], [2240, -0.07]],
+          "roll": [[790, 0.15], [2010, 0.05]],
+          "closeLeft": [[310, 0.95], [480, 0.95], [740, 0.16]],
+          "closeRight": [[310, 0.95], [480, 0.95], [740, 0.16]]
+        }
+      }
+    }
+  }
+}

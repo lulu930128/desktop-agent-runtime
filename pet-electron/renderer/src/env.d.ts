@@ -116,7 +116,7 @@ declare global {
       ) => () => void;
     };
     __kuroPetPlayback?: (command?: {
-      action: string; revision: number; volume: number; confUid: string; audio: string;
+      action: string; revision: number; volume: number; confUid: string; audio: string; emotion?: string;
     }) => Record<string, unknown>;
     __kuroPetRendererState?: Record<string, unknown>;
     __kuroPetApplyBackendConfig?: (

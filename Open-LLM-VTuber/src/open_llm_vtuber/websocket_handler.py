@@ -30,6 +30,7 @@ from .chat_history_manager import (
     touch_history_opened,
 )
 from .chat_event_manager import read_history_events
+from .conversations.speech_presentation import SPEECH_EMOTIONS
 from .config_manager.utils import (
     scan_config_alts_directory,
     scan_bg_directory,
@@ -86,6 +87,7 @@ class PrimaryConversationOutput:
         self.synth_complete = False
         self.playback_status = "completed"
         self.audio_sequence = 0
+        self.speech_emotion = None
         self.delivered_audio = {}
         self.required_segments = set()
         self.segment_seconds = {}
@@ -120,6 +122,10 @@ class PrimaryConversationOutput:
         original = json.loads(raw)
         if original.get("type") == "control" and original.get("text") == "conversation-chain-end":
             self.ending = True
+        # Bind the private turn cue to playable audio, never to display-only packets.
+        if original.get("type") == "emotion":
+            cue = original.get("emotion")
+            self.speech_emotion = cue if isinstance(cue, str) and cue in SPEECH_EMOTIONS else None
         await self.send(json.dumps({**original, "conversation_scope": self.identity, "speech_request_id": self.request_id}, ensure_ascii=False)
                         if self.identity else raw)
         payload = self.presentation_payload(original)
@@ -128,6 +134,10 @@ class PrimaryConversationOutput:
         subscribers = dict(self.subscribers())
         payload["request_id"] = self.request_id
         if payload["type"] == "audio" and payload.get("audio"):
+            if self.speech_emotion:
+                payload["emotion"] = self.speech_emotion
+                if self.identity.get("conf_uid"):
+                    payload["actor"] = self.identity["conf_uid"]
             if isinstance(payload.get("segment_id"), int):
                 segment = payload["segment_id"]
                 self.required_segments.add(segment)
@@ -523,6 +533,7 @@ class WebSocketHandler:
         return await self._create_history_for_context(websocket, context)
 
     def get_launcher_status(self, client_uid: Optional[str] = None) -> dict:
+        from .personal_experience import runtime_status
         self._prune_finished_tasks()
         resolved_client_uid, connected_clients, resolve_error = (
             self._resolve_launcher_target(client_uid)
@@ -543,6 +554,7 @@ class WebSocketHandler:
             "reason": "",
             "default_persona": self.default_context_cache.persona_status(),
             "backend_pid": os.getpid(),
+            "personal_experience": runtime_status(),
             "profile_owner": self._profile_owner,
             "default_profile_id": getattr(getattr(self.default_context_cache, "config", None), "launcher_profile_id", ""),
             "switches_in_flight": sorted(self._switches_in_flight),

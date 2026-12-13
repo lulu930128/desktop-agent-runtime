@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 from .mail_adapter import build_mail_status, validate_mail_limits
 from .hub_integration import HubIntegration, validate_hubs
 
@@ -90,7 +91,10 @@ class IntegrationRegistry:
         options = validate_hubs(hubs)
         if study_enabled and any(v['enabled'] for v in options.values()):
             raise ValueError('Legacy study snapshot and independent Hubs cannot be enabled together')
-        self.readonly_sources = {source: HubIntegration(source, value) for source,value in options.items()}
+        self.readonly_sources = {}
+        self._routes_registered = False
+        for source, value in options.items():
+            self.register_readonly(source, HubIntegration(source, value))
         self._hub_turn = 0
         if mail_enabled:
             self.integrations["mail"] = MailIntegration(mail_status_path, mail_ttl_seconds, mail_max_bytes)
@@ -98,7 +102,17 @@ class IntegrationRegistry:
             self.integrations["study"] = StudyIntegration(
                 resolve_study_path(study_snapshot_path), study_ttl_seconds, study_max_bytes)
 
+    def register_readonly(self, name, adapter):
+        """Register a trusted snapshot adapter before binding the GET routes."""
+        if (self._routes_registered or not isinstance(name, str)
+                or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", name)
+                or name in {"study", "mail"} or name in self.readonly_sources
+                or not all(callable(getattr(adapter, method, None)) for method in ("read", "work"))):
+            raise ValueError("Invalid or duplicate read-only integration, or routes already registered")
+        self.readonly_sources[name] = adapter
+
     def register_routes(self, api):
+        self._routes_registered = True
         for name, integration in self.integrations.items():
             api.register("GET", f"/v1/integrations/{name}", integration.read)
         for name, integration in self.readonly_sources.items():
@@ -119,5 +133,6 @@ class IntegrationRegistry:
     def status(self):
         # Configuration only: startup/readiness never reads a private handoff.
         return {"contract": "kuro.core.integrations.v1", "configured": sorted(self.integrations),
-                'readonlySources': {name: {'enabled': value.options['enabled']}
-                    for name,value in self.readonly_sources.items() if isinstance(value,HubIntegration)}}
+                # Dynamic policies (e.g. OMI) are evaluated only during work(), never at startup.
+                'readonlySources': {name: {'enabled': value.options['enabled'] if isinstance(value, HubIntegration) else None}
+                    for name, value in self.readonly_sources.items()}}

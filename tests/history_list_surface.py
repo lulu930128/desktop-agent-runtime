@@ -1,4 +1,4 @@
-"""Bounded signed-bundle Qt DOM probe; synthetic list, no production services."""
+"""Signed Qt drawer probe with synthetic messages and an isolated project database."""
 import argparse
 import json
 from pathlib import Path
@@ -35,6 +35,7 @@ def main():
     owner.setWindowTitle("SYNTHETIC History list acceptance")
     owner.resize(1100, 820)
     owner.controller = controller_fixture()
+    owner.controller.cfg.root = output
     owner.chat_client = chat = QtRuntimeChatClient(owner)
     sent, replies, checks = [], [], []
     fail = [False]
@@ -43,13 +44,22 @@ def main():
         raise AssertionError("History surface must not connect to a service")
     socket.socket.connect = denied
 
+    records = [{"uid": f"anonymous-{i}", "title": f"SYNTHETIC {i}", "last_preview": "SYNTHETIC",
+                "is_empty": False} for i in range(22)]
+
     def send(payload):
-        assert payload["type"] == "fetch-history-list", "Only list reads are authorized"
+        assert payload["type"] in {"fetch-history-list", "create-new-history", "fetch-and-set-history"}
         sent.append(payload["type"])
         body = {key: payload[key] for key in ("request_id", "client_uid", "conf_uid", "context_id")}
-        body.update(type="history-error" if fail[0] else "history-list", current_history_uid="",
-            error="history_operation_failed" if fail[0] else "",
-            histories=[{"uid": f"anonymous-{i}", "title": f"SYNTHETIC {i}", "last_preview": "SYNTHETIC", "is_empty": False} for i in range(22)])
+        if payload["type"] == "create-new-history":
+            uid = f"new-{len(records)}"
+            records.insert(0, {"uid": uid, "title": "新對話", "is_empty": True})
+            body.update(type="new-history-created", history_uid=uid)
+        elif payload["type"] == "fetch-and-set-history":
+            body.update(type="history-data", history_uid=payload["history_uid"], timeline=[])
+        else:
+            body.update(type="history-error" if fail[0] else "history-list", current_history_uid=chat.current_history_uid,
+                error="history_operation_failed" if fail[0] else "", histories=records)
         QTimer.singleShot(10, lambda: chat._on_message(chat._ws_app, json.dumps(body)))
         return True
 
@@ -58,7 +68,9 @@ def main():
     view = create_existing_window_host(owner, bundle)
     port = view.owner_port
     port.adapter.read_status = lambda: {"ok": False, "error": "synthetic-offline"}
-    port.adapter._owned_call = lambda method, *_: {"ok": False, "error": "synthetic-unavailable"}
+    owned_call = port.adapter._owned_call
+    port.adapter._owned_call = lambda method, *args: (owned_call(method, *args) if method == "historyProjects"
+                                                      else {"ok": False, "error": "synthetic-unavailable"})
     port.wire.response.connect(lambda raw: replies.append(json.loads(raw)))
     owner.setCentralWidget(view)
     owner.show()
@@ -81,7 +93,7 @@ def main():
                 return
             app.processEvents()
             time.sleep(.01)
-        raise TimeoutError(condition)
+        raise TimeoutError((condition, sent))
 
     def check(name, condition):
         passed = bool(js("return (" + condition + ");"))
@@ -129,6 +141,35 @@ def main():
             app.processEvents()
             time.sleep(.01)
         view.grab().save(str(output / "synthetic-history-22.png"))
+        js("document.querySelector('.project-heading button').click();")
+        until("!!document.querySelector('.project-edit input')")
+        js("const field=document.querySelector('.project-edit input'); field.value='日文練習'; field.form.requestSubmit();")
+        until("document.querySelector('.project-toggle')?.textContent === '日文練習'")
+        js("document.querySelector('.history-row .project-action').click(); document.querySelector('.project-edit select').selectedIndex=1; document.querySelector('.project-edit button').click()")
+        until("document.querySelectorAll('.project-child').length === 1")
+        check("move-into-project", "document.querySelector('.project-child .history-title').textContent==='SYNTHETIC 0'")
+        js("document.querySelector('.project-toggle').click()")
+        check("collapse-folder", "!document.querySelector('.project-child')")
+        js("const q=document.querySelector('.history-search'); q.value='日文'; q.dispatchEvent(new Event('input'))")
+        check("search-folder", "document.querySelectorAll('.history-row').length===1 && !!document.querySelector('.project-child')")
+        js("const q=document.querySelector('.history-search'); q.value=''; q.dispatchEvent(new Event('input'))")
+        js("const b=document.querySelector('.project-line button:nth-of-type(2)'); b.click(); b.click()")
+        until("!document.querySelector('[data-stage]').classList.contains('has-history') && document.querySelector('.chat-title').textContent==='新對話'")
+        assert sent.count("create-new-history") == 1
+        until("document.querySelector('.toast').textContent.includes('已建立新對話')")
+        js("document.querySelector('[data-history-toggle]').click();")
+        until("document.querySelectorAll('.project-child').length===2 && !!document.querySelector('.project-child.is-active')")
+        check("project-create-and-reopen", "document.querySelector('.history-list').scrollWidth <= document.querySelector('.history-list').clientWidth")
+        check("connected-idle", "!document.querySelector('[data-chat-runtime]').textContent.toLowerCase().includes('offline')")
+        deadline = time.monotonic() + .5
+        while time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(.01)
+        view.grab().save(str(output / "synthetic-project.png"))
+        js("document.querySelector('.history-drawer .primary-button').click()")
+        until("!document.querySelector('[data-stage]').classList.contains('has-history')")
+        assert sent.count("create-new-history") == 2 and chat.current_history_uid == "new-23"
+        checks.append({"name": "new-chat-without-folder", "passed": True})
     except Exception as exc:
         result.update(status="FAIL", checks=checks, errorType=type(exc).__name__, error=str(exc))
     finally:

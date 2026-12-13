@@ -7,6 +7,8 @@ import unicodedata
 from decimal import Decimal
 from typing import Any
 
+from .speech_failure_log import SpeechFailure
+
 
 SPEECH_ROUTE_SILENT_DISPLAY = "silent_display"
 SPEECH_ROUTE_RENDER_THEN_TTS = "render_then_tts"
@@ -28,7 +30,7 @@ SPEECH_LANE_MARKER = "\n<<<KURO_SPEECH_V1>>>"
 SPEECH_LANE_V2_CONTRACT = "kuro.speech-lanes.v2"
 SPEECH_LANE_V2_MARKER = "\n<<<KURO_SPEECH_V2>>>"
 _LANE_MARKERS = (SPEECH_LANE_MARKER, SPEECH_LANE_V2_MARKER)
-_EMOTIONS = {"neutral", "joy", "sadness", "anger", "surprise", "fear", "disgust", "smirk"}
+SPEECH_EMOTIONS = frozenset({"neutral", "joy", "sadness", "anger", "surprise", "fear", "disgust", "smirk"})
 
 
 def _inside_markdown_literal(text: str) -> bool:
@@ -56,6 +58,58 @@ def _inside_markdown_literal(text: str) -> bool:
 class SpeechLaneResult(dict):
     """Only public diagnostics serialize; repair drafts stay inside Conversation."""
     candidate = None
+    failure = None
+    # Private, untrusted text only. Never merge an invalid object into a lane.
+    draft = None
+    raw_footer = None
+
+
+def spoken_draft(value, settings):
+    """Project only spoken strings and a known emotion. Ignore model routing data."""
+    if isinstance(value, dict):
+        if "speech" in value and "text" in value:
+            return None
+        speech = value.get("speech", value.get("text"))
+        emotion = value.get("emotion", "neutral")
+    else:
+        speech, emotion = value, "neutral"
+    if not isinstance(emotion, str) or emotion not in SPEECH_EMOTIONS:
+        emotion = "neutral"
+    if isinstance(speech, str):
+        speech = [speech]
+    if not isinstance(speech, list) or not speech:
+        return None
+    texts = []
+    for part in speech:
+        text = part.get("text") if isinstance(part, dict) else part
+        if not isinstance(text, str) or not text.strip():
+            return None
+        texts.append(text.strip())
+    text = " ".join(texts)
+    # Preserve the conclusion and its qualifications as one utterance when
+    # possible. These IDs are local synthesis dependencies, never model claims.
+    ids = ["answer"] if _semantic_flags(text) or _critical_values(text) else []
+    return dict(contract=SPEECH_LANE_V2_CONTRACT, locale=settings["locale"],
+                policy=settings["policy"], emotion=emotion, state="ready", text=text,
+                speech=[dict(text=text, source_ids=ids)])
+
+
+class _DuplicateSpeechField(ValueError):
+    def __init__(self, key: str, index: int):
+        self.key = key
+        self.index = index
+
+
+def _object_issue(value, keys, field):
+    if not isinstance(value, dict):
+        return dict(field=field, reason="expected_object")
+    for key in keys:
+        if key not in value:
+            return dict(field=key, reason="missing_field")
+    for index, key in enumerate(value):
+        if key not in keys:
+            return dict(field=field, field_index=index, reason="unexpected_field")
+    return {}
 
 
 class SpeechLaneParser:
@@ -66,8 +120,11 @@ class SpeechLaneParser:
         self.display = ""
         self.footer = ""
         self.in_speech = False
+        self.marker = None
         self.contract = SPEECH_LANE_CONTRACT
         self.leading_checked = not strip_control_prefix
+        self.literal_marker_seen = False
+        self.marker_prefix_length = 0
 
     def feed(self, chunk: str) -> str:
         if self.in_speech:
@@ -86,10 +143,10 @@ class SpeechLaneParser:
             # A leading tag is ambiguous with a Markdown reference label. Only
             # this noncompliant prefix is held (<=4096 chars) until the real
             # footer proves the complete Display; ordinary streaming is unchanged.
-            tokens = tuple(f"[{emotion}]" for emotion in _EMOTIONS)
+            tokens = tuple(f"[{emotion}]" for emotion in SPEECH_EMOTIONS)
             if any(token.startswith(self.pending) or self.pending == token + "\r" for token in tokens):
                 return ""
-            match = re.match(r"^\[(" + "|".join(sorted(_EMOTIONS)) + r")\](\r?\n|[ \t])", self.pending)
+            match = re.match(r"^\[(" + "|".join(sorted(SPEECH_EMOTIONS)) + r")\](\r?\n|[ \t])", self.pending)
             if match:
                 boundaries = []
                 for candidate in _LANE_MARKERS:
@@ -115,6 +172,7 @@ class SpeechLaneParser:
         literal = ""
         while index >= 0 and _inside_markdown_literal(self.display + literal + self.pending[:index] + "\n"):
             # A marker inside Markdown literal content is ordinary display.
+            self.literal_marker_seen = True
             end = index + len(marker)
             literal += self.pending[:end]
             self.pending = self.pending[end:]
@@ -122,6 +180,7 @@ class SpeechLaneParser:
         if index >= 0:
             visible = literal + self.pending[:index]
             self.contract = SPEECH_LANE_V2_CONTRACT if marker == SPEECH_LANE_V2_MARKER else SPEECH_LANE_CONTRACT
+            self.marker = marker[1:]
             self.footer = self.pending[index + len(marker):]
             self.pending = ""
             self.in_speech = True
@@ -144,6 +203,12 @@ class SpeechLaneParser:
             self.leading_checked = True
             flushed = self.feed("")
         tail, self.pending = self.pending, ""
+        # Record only how much of a control marker was recognized, never the tail.
+        candidate = tail.lstrip("\n")
+        if (not self.in_speech and candidate.startswith("<<<")
+                and any(marker[1:].startswith(candidate) for marker in _LANE_MARKERS)
+                and not _inside_markdown_literal(self.display + "\n")):
+            self.marker_prefix_length = len(candidate)
         # A truncated reserved control line is private too.
         if tail.startswith(("\n<<<KURO_", "<<<KURO_")) and not _inside_markdown_literal(self.display + "\n"):
             tail = ""
@@ -153,41 +218,99 @@ class SpeechLaneParser:
     def result(self, settings: dict) -> dict:
         result = SpeechLaneResult(type="speech_lane", contract=self.contract, state="missing",
                                   text="", emotion="neutral")
-        if not self.in_speech:
+        def failed(stage, field, reason, **details):
+            result.failure = SpeechFailure(
+                "primary", result["state"], dict(stage=stage, field=field, reason=reason, **details),
+                self.footer if self.in_speech else None, marker=self.marker,
+            )
             return result
+
+        if not self.in_speech:
+            return failed("marker", "footer", "marker_not_recognized",
+                          marker_prefix_length=self.marker_prefix_length,
+                          markdown_marker_ignored=self.literal_marker_seen)
+        result.raw_footer = self.footer
         result["state"] = "malformed"
         try:
             def unique_pairs(pairs):
                 obj = {}
-                for key, value in pairs:
+                for index, (key, value) in enumerate(pairs):
                     if key in obj:
-                        raise ValueError("duplicate speech field")
+                        raise _DuplicateSpeechField(key, index)
                     obj[key] = value
                 return obj
             value = json.loads(self.footer, object_pairs_hook=unique_pairs)
-            if self.contract == SPEECH_LANE_V2_CONTRACT:
-                diagnostics = {}
-                spoken, reason = SpeechPolicyEngine().validate_semantic_lane(value, self.display, settings, diagnostics=diagnostics)
-                result["diagnostics"] = dict(diagnostics, rule_id=reason)
+        except _DuplicateSpeechField as exc:
+            known = {"contract", "locale", "policy", "text", "emotion", "anchors", "speech",
+                     "source_ids", "id", "source", "importance", "kind"}
+            return failed("json", exc.key if exc.key in known else "footer", "duplicate_field",
+                          field_index=exc.index)
+        except json.JSONDecodeError as exc:
+            # Plain speech after the reserved marker can be checked like a
+            # renderer result. Never reinterpret malformed JSON as narration.
+            raw = self.footer.strip()
+            if self.display.strip() and raw and not raw.startswith(("{", "[", '"', "`")):
+                result.draft = spoken_draft(raw, settings)
+            reason = "empty_payload" if not self.footer.strip() else "invalid_json"
+            return failed("json", "footer", reason, line=exc.lineno, column=exc.colno,
+                          offset=exc.pos, json_reason=exc.msg)
+        except (ValueError, RecursionError):
+            return failed("json", "footer", "invalid_json_value")
+        if self.display.strip() and isinstance(value, (dict, str)):
+            result.draft = spoken_draft(value, settings)
+        if self.contract == SPEECH_LANE_V2_CONTRACT:
+            # Compact form. Strict V2 validation below remains useful for
+            # evidence-rich clients and for diagnosing defective metadata.
+            if (isinstance(value, dict) and set(value) <= {"speech", "emotion"}
+                    and isinstance(value.get("speech"), str)
+                    and isinstance(value.get("emotion", "neutral"), str)
+                    and value.get("emotion", "neutral") in SPEECH_EMOTIONS):
+                if not self.display.strip():
+                    result["state"] = "empty_display"
+                    return failed("display", "display", "empty_display")
+                if not value["speech"].strip():
+                    result["state"] = "silent"
+                    return result
+                text, reason = filter_speech_lane(value["speech"], settings["locale"])
                 result["state"] = reason
-                if reason in {"ready", "semantic_unverified"}:
-                    result.update(value, text=spoken)
-                elif diagnostics.get("stage") in {"segment", "required_anchor", "display"}:
-                    # Internal recovery input only. Never forward rejected drafts to presentation.
-                    result.candidate = value
+                if not text:
+                    return failed("segment", "text", reason)
+                result.update(result.draft)
+                result["diagnostics"] = {"stage": "compact", "rule_id": "ready"}
+                result.draft = None
                 return result
-            if (not isinstance(value, dict)
-                    or set(value) != {"contract", "locale", "policy", "text", "emotion"}
-                    or value["contract"] != SPEECH_LANE_CONTRACT
-                    or value["locale"] != settings["locale"]
-                    or value["policy"] != settings["policy"]
-                    or not isinstance(value["text"], str)
-                    or value["emotion"] not in _EMOTIONS):
-                return result
-            result.update(value)
-            result["state"] = "ready" if value["text"].strip() else "silent"
-        except (ValueError, TypeError, KeyError):
-            pass
+            diagnostics, rejection = {}, {}
+            spoken, reason = SpeechPolicyEngine().validate_semantic_lane(
+                value, self.display, settings, diagnostics=diagnostics, rejection=rejection,
+            )
+            result["diagnostics"] = dict(diagnostics, rule_id=reason)
+            result["state"] = reason
+            if reason in {"ready", "semantic_unverified"}:
+                result.update(value, text=spoken)
+            elif diagnostics.get("stage") in {"segment", "required_anchor", "display"}:
+                # Internal recovery input only. Never forward rejected drafts to presentation.
+                result.candidate = value
+            if rejection:
+                return failed(**rejection)
+            return result
+        issue = _object_issue(value, ("contract", "locale", "policy", "text", "emotion"), "footer")
+        if issue:
+            return failed("schema", **issue)
+        if value["contract"] != SPEECH_LANE_CONTRACT:
+            return failed("schema", "contract", "contract_mismatch")
+        for name in ("locale", "policy"):
+            if name not in settings:
+                return failed("schema", name, "setting_missing")
+            if value[name] != settings[name]:
+                return failed("schema", name, "setting_mismatch")
+        if not isinstance(value["text"], str):
+            return failed("schema", "text", "expected_string")
+        if not isinstance(value["emotion"], str):
+            return failed("schema", "emotion", "expected_string")
+        if value["emotion"] not in SPEECH_EMOTIONS:
+            return failed("schema", "emotion", "unsupported_emotion")
+        result.update(value)
+        result["state"] = "ready" if value["text"].strip() else "silent"
         return result
 
 
@@ -250,7 +373,7 @@ def filter_speech_lane(text: str, locale: str) -> tuple[str, str]:
     )
     if any(re.search(pattern, value) for pattern in technical):
         return "", "technical_payload"
-    if re.search(r"[\x00-\x08\x0b-\x1f]", value):
+    if re.search(r"[\x00-\x08\x0b-\x1f\ud800-\udfff]", value):
         return "", "invalid_text"
     # Script validation is a guard, not an input-language classifier.
     if locale == "ja-JP" and not re.search(r"[ぁ-ゖァ-ヺ]", value) and not re.fullmatch(r"[\u3400-\u9fff々〇〆ヶ、。！？\s]+", value):
@@ -311,11 +434,11 @@ def _semantic_prose(text: str) -> str:
 _SEMANTIC_FLAGS = {
     "failure": r"失敗|失败|エラー|\b(?:failed|failure|error)\b|未執行|未実行|not executed",
     "blocked": r"阻擋|受阻|拒絕|拒否|ブロック|\b(?:blocked|denied)\b",
-    "unverified": r"未驗證|尚未驗證|未検証|未確認|(?:検証|確認)(?:していません|されてい(?:ない|ません)|できてい(?:ない|ません))|確認.{0,4}(?:未完了|していません)|\b(?:unverified|not verified|not tested)\b",
-    "stale": r"(?:資料|數據|來源|データ).{0,8}(?:過期|陳舊|古い|古く)|\bstale\b|out.of.date",
+    "unverified": r"未驗證|尚未驗證|尚未確認|未検証|未確認|(?:検証|確認)(?:していません|されてい(?:ない|ません)|できてい(?:ない|ません))|確認.{0,4}(?:未完了|していません)|\b(?:unverified|not verified|not tested)\b",
+    "stale": r"(?:資料|數據|來源|データ|情報).{0,8}(?:過期|陳舊|古い|古く|古かった|古さ)|\bstale\b|out.of.date",
     "partial": r"部分(?:成功|失敗|缺失)|(?:資料|結果|工具|データ).{0,8}(?:不全|不完整|一部のみ)|一部.{0,8}(?:失敗|欠落)|\bpartial(?:ly)?\s+(?:success|failure|data|results?)\b",
     "missing": r"(?:資料|數據|來源|結果|狀態|データ|結果|状態).{0,8}(?:缺失|缺少|不明|欠落|不足)|(?:missing|unknown|unavailable)\s+(?:data|source|results?|status)\b|(?:data|source|results?|status).{0,8}\b(?:missing|unknown|unavailable)\b|無法取得|取得でき(?:ません|ない)",
-    "negative": r"(?:不能|不可|不會|不建議|不要|不得|無法).{0,10}(?:執行|操作|下單|交易|重試|修改|使用|判定|視為|當成)|できません|できない|禁止|\b(?:cannot|can't|mustn't|never|do not|don't)\s+(?:execute|run|trade|retry|modify|use|place|order|confirm)\b",
+    "negative": r"(?:不能|不可|不會|不建議|不要|不得|無法).{0,10}(?:執行|操作|下單|交易|重試|修改|使用|判定|視為|當成)|できません|できない|できず|してはいけません|禁止|\b(?:cannot|can't|mustn't|never|do not|don't)\s+(?:execute|run|trade|retry|modify|use|place|order|confirm)\b",
 }
 
 
@@ -324,7 +447,7 @@ def _semantic_flags(text: str) -> set[str]:
     value = re.sub(r"(?:沒有|並未|未曾)失敗|失敗(?:していません|ではありません|ではない)|(?:did not|didn't|not) fail(?:ed)?", "", text, flags=re.I)
     value = re.sub(r"(?:不是|並非|沒有)(?:權限)?(?:拒絕|阻擋)|(?:エラー|失敗|拒否)(?:は|が)?(?:ありません|ない)|\bno (?:error|failure)s?\b", "", value, flags=re.I)
     flags = {name for name, pattern in _SEMANTIC_FLAGS.items() if name != "negative" and re.search(pattern, value, re.I)}
-    for name in flags:
+    for name in sorted(flags):
         value = re.sub(_SEMANTIC_FLAGS[name], "", value, flags=re.I)
     if re.search(_SEMANTIC_FLAGS["negative"], value, re.I):
         flags.add("negative")
@@ -340,7 +463,7 @@ def _status_conflict(source: str, spoken: str) -> bool:
     opposite = {
         "failure": r"成功しました|処理は成功|操作は成功|失敗していません|\bsucceeded\b",
         "blocked": r"成功しました|処理は成功|許可されました|\bsucceeded\b",
-        "unverified": r"(?<!未)確認しました|検証済み|確認済み|\bverified\b",
+        "unverified": r"(?<!未)確認しました|検証済み|確認済み|確認できました|\bverified\b",
         "partial": r"(?:データ|資料|結果).{0,8}(?:完全|全部揃)|\bcomplete data\b",
         "missing": r"(?:データ|資料|結果).{0,8}(?:完全|全部揃)|\bcomplete data\b",
         "stale": r"(?:データ|資料).{0,8}(?:最新です|即時)|\bup.to.date\b",
@@ -354,8 +477,9 @@ def _status_conflict(source: str, spoken: str) -> bool:
 
 def _semantic_numbers(text: str) -> set[str]:
     value = unicodedata.normalize("NFKC", text).replace("−", "-")
+    value = re.sub(r"(?<=\d)パーセント", "%", value)
     numbers = set()
-    for match in re.finditer(r"(?<![\w.])[-+]?\d+(?:,\d{3})*(?:\.\d+)?\s*%?|(?<=[\u3040-\u9fff])[-+]?\d+(?:\.\d+)?\s*%?", value):
+    for match in re.finditer(r"(?<![A-Za-z0-9_.])[-+]?\d+(?:,\d{3})*(?:\.\d+)?\s*%?", value):
         token = match[0].strip()
         percent = token.endswith("%")
         numbers.add(str(Decimal(token.rstrip("% ").replace(",", "")).normalize()) + ("%" if percent else ""))
@@ -373,9 +497,42 @@ def _critical_values(text: str) -> set[str]:
         ("stop", r"停損|止損|損切り?|\bstop loss"),
         ("target", r"止盈|利確|\btarget"),
     ):
-        for match in re.finditer(r"(?:" + pattern + r")[^\d\n。；;]{0,12}([-+−]?\d+(?:,\d{3})*(?:\.\d+)?)", text, re.I):
+        for match in re.finditer(r"(?:" + pattern + r")[^\d\n。；;]{0,12}?([-+−]?\d+(?:,\d{3})*(?:\.\d+)?)", text, re.I):
             values.update(role + ":" + number for number in _semantic_numbers(match[1]))
     return values
+
+
+def _required_values(prose: str) -> set[str]:
+    """Numbers with a decision role, not every digit sharing their paragraph."""
+    required = set()
+    for part in re.split(r"[\n。！？!?；;，、]|,(?!\d{3}\b)", prose):
+        if re.search(r"參考價|参考価|reference price|歷史範例|診斷耗時", part, re.I) and not re.search(
+                r"停損|止損|止盈|損切|利確|stop loss|target", part, re.I):
+            continue
+        for value in _critical_values(part):
+            if ":" in value or value.endswith("%"):
+                required.add(value)
+            elif value in _semantic_numbers(part) and re.search(
+                    r"支撐|壓力|比率|百分|ratio|percent", part, re.I):
+                required.add(value)
+    return required
+
+
+def _number_units(text: str) -> set[tuple[str, str]]:
+    """Keep explicit measurements/currencies tied to their own number."""
+    units = {
+        "USD": r"美元|美金|米ドル|ドル|USD", "JPY": r"日圓|日元|円|JPY",
+        "TWD": r"新台幣|台幣|臺幣|台湾ドル|台湾元|TWD|NT\$",
+        "minutes": r"分鐘|分間|分(?!之|數)|minutes?\b",
+        "seconds": r"秒|seconds?\b", "hours": r"小時|時間|hours?\b",
+        "kg": r"公斤|キログラム|kg", "km": r"公里|キロメートル|km",
+    }
+    pairs = set()
+    text = unicodedata.normalize("NFKC", text).replace("−", "-")
+    for unit, pattern in units.items():
+        for m in re.finditer(r"([-+−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:" + pattern + ")", text, re.I):
+            pairs.update((n, unit) for n in _semantic_numbers(m[1]))
+    return pairs
 
 
 def _asserted_success(text: str) -> bool:
@@ -844,9 +1001,8 @@ class PresentationEnvelope:
     speech_source: sanitized source sent to the spoken renderer.
     spoken_text: final text allowed to reach the TTS engine.
 
-    expression_hint is intentionally only a route placeholder for now; the
-    existing emotion behavior remains unchanged until an expression mapper is
-    introduced.
+    expression_hint records the legacy renderer hint. PrimaryConversationOutput
+    binds the validated emotion event to the Pet's playable audio.
     """
 
     raw_content: str = ""
@@ -934,7 +1090,8 @@ class SpeechPolicyEngine:
             return "", "tts_disabled"
         return filter_speech_lane(text, locale)
 
-    def validate_semantic_lane(self, lane: Any, display: str, settings: dict, *, diagnostics: dict | None = None) -> tuple[str, str]:
+    def validate_semantic_lane(self, lane: Any, display: str, settings: dict, *,
+                               diagnostics: dict | None = None, rejection: dict | None = None) -> tuple[str, str]:
         """Validate the whole v2 lane before any speech is queued.
 
         Only recognised lexical states, numeric forms and option actions can be
@@ -945,34 +1102,57 @@ class SpeechPolicyEngine:
         # Only bounded counts/locations leave the parser on rejection, never
         # rejected text or anchors. Received != successfully validated counts.
         diag = diagnostics if diagnostics is not None else {}
+        def reject(state, field, reason=None, **location):
+            if rejection is not None:
+                rejection.update(stage=diag["stage"], field=field, reason=reason or state)
+                for name in ("anchor_index", "segment_index"):
+                    if name in diag:
+                        rejection[name] = diag[name]
+                rejection.update(location)
+            return "", state
+
         diag.update(received_anchors=(len(lane["anchors"]) if isinstance(lane, dict) and isinstance(lane.get("anchors"), list) else None),
                     received_semantic_segments=(len(lane["speech"]) if isinstance(lane, dict) and isinstance(lane.get("speech"), list) else None),
                     validated_anchors=0, validated_semantic_segments=0, stage="schema")
-        if (not isinstance(lane, dict)
-                or set(lane) != {"contract", "locale", "policy", "anchors", "speech", "emotion"}
-                or lane["contract"] != SPEECH_LANE_V2_CONTRACT
-                or lane["locale"] != settings.get("locale")
-                or lane["policy"] != settings.get("policy")
-                or not isinstance(lane["emotion"], str) or lane["emotion"] not in _EMOTIONS
-                or not isinstance(lane["anchors"], list)
-                or not isinstance(lane["speech"], list)):
-            return "", "invalid_schema"
+        issue = _object_issue(lane, ("contract", "locale", "policy", "anchors", "speech", "emotion"), "footer")
+        if issue:
+            return reject("invalid_schema", **issue)
+        if lane["contract"] != SPEECH_LANE_V2_CONTRACT:
+            return reject("invalid_schema", "contract", "contract_mismatch")
+        for name in ("locale", "policy"):
+            if lane[name] != settings.get(name):
+                return reject("invalid_schema", name, "setting_mismatch")
+        if not isinstance(lane["emotion"], str):
+            return reject("invalid_schema", "emotion", "expected_string")
+        if lane["emotion"] not in SPEECH_EMOTIONS:
+            return reject("invalid_schema", "emotion", "unsupported_emotion")
+        for name in ("anchors", "speech"):
+            if not isinstance(lane[name], list):
+                return reject("invalid_schema", name, "expected_array")
         if not display.strip():
-            return "", "empty_display"
+            return reject("empty_display", "display", stage="display")
         anchors = {}
         diag["stage"] = "anchor"
         for index, anchor in enumerate(lane["anchors"]):
             diag["anchor_index"] = index
-            if (not isinstance(anchor, dict) or set(anchor) != {"id", "source", "importance", "kind"}
-                    or not isinstance(anchor["id"], str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", anchor["id"])
-                    or not isinstance(anchor["source"], str) or not anchor["source"].strip()
-                    or not isinstance(anchor["importance"], str) or anchor["importance"] not in {"required", "display_only"}
-                    or not isinstance(anchor["kind"], str) or anchor["kind"] not in {"fact", "status", "option", "options", "code", "url", "path", "json", "log", "table", "detail"}):
-                return "", "invalid_anchor"
+            issue = _object_issue(anchor, ("id", "source", "importance", "kind"), "anchors")
+            if issue:
+                return reject("invalid_anchor", **issue)
+            for name in ("id", "source", "importance", "kind"):
+                if not isinstance(anchor[name], str):
+                    return reject("invalid_anchor", name, "expected_string")
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,31}", anchor["id"]):
+                return reject("invalid_anchor", "id", "invalid_id")
+            if not anchor["source"].strip():
+                return reject("invalid_anchor", "source", "empty_source")
+            if anchor["importance"] not in {"required", "display_only"}:
+                return reject("invalid_anchor", "importance", "unsupported_importance")
+            if anchor["kind"] not in {"fact", "status", "option", "options", "code", "url", "path", "json", "log", "table", "detail"}:
+                return reject("invalid_anchor", "kind", "unsupported_kind")
             if anchor["id"] in anchors:
-                return "", "duplicate_anchor"
+                return reject("duplicate_anchor", "id")
             if anchor["source"] not in display:
-                return "", "anchor_source_missing"
+                return reject("anchor_source_missing", "source")
             anchors[anchor["id"]] = anchor
             diag["validated_anchors"] += 1
         diag.pop("anchor_index", None)
@@ -980,17 +1160,27 @@ class SpeechPolicyEngine:
         diag["stage"] = "segment"
         for index, segment in enumerate(lane["speech"]):
             diag["segment_index"] = index
-            if (not isinstance(segment, dict) or set(segment) != {"source_ids", "text"}
-                    or not isinstance(segment["source_ids"], list)
-                    or not all(isinstance(key, str) for key in segment["source_ids"])
-                    or len(set(segment["source_ids"])) != len(segment["source_ids"])
-                    or not isinstance(segment["text"], str)):
-                return "", "invalid_segment"
-            if any(key not in anchors for key in segment["source_ids"]):
-                return "", "unknown_source_id"
+            issue = _object_issue(segment, ("source_ids", "text"), "speech")
+            if issue:
+                return reject("invalid_segment", **issue)
+            ids = segment["source_ids"]
+            if not isinstance(ids, list):
+                return reject("invalid_segment", "source_ids", "expected_array")
+            seen = set()
+            for offset, key in enumerate(ids):
+                if not isinstance(key, str):
+                    return reject("invalid_segment", "source_ids", "expected_string", field_index=offset)
+                if key in seen:
+                    return reject("invalid_segment", "source_ids", "duplicate_source_id", field_index=offset)
+                seen.add(key)
+            if not isinstance(segment["text"], str):
+                return reject("invalid_segment", "text", "expected_string")
+            for offset, key in enumerate(ids):
+                if key not in anchors:
+                    return reject("unknown_source_id", "source_ids", field_index=offset)
             text, reason = self.validate_lane(segment["text"], settings["locale"])
             if not text:
-                return "", reason
+                return reject(reason, "text")
             texts.append(text)
             for key in segment["source_ids"]:
                 linked[key].append(text)
@@ -1005,23 +1195,23 @@ class SpeechPolicyEngine:
             diag["anchor_index"] = index
             text = " ".join(linked[anchor["id"]])
             if not text:
-                return "", "required_anchor_missing"
+                return reject("required_anchor_missing", "source_ids")
             source = _semantic_prose(anchor["source"])
             if _status_conflict(source, text):
-                return "", "anchor_status_mismatch"
+                return reject("anchor_status_mismatch", "text")
             if _semantic_flags(source) - _semantic_flags(text):
                 diag.setdefault("soft_failures", []).append(dict(
                     rule_id="anchor_status_unverified", stage="required_anchor", anchor_index=index))
             if (_semantic_flags(source) & {"failure", "blocked"} and not _asserted_success(source)
                     and _asserted_success(text) and not _asserted_success(_semantic_prose(display))):
-                return "", "anchor_status_conflict"
+                return reject("anchor_status_conflict", "text")
             if _critical_values(source) - (_critical_values(text) | _semantic_numbers(text)):
-                return "", "anchor_value_mismatch"
+                return reject("anchor_value_mismatch", "text")
             if anchor["kind"] in {"option", "options"}:
                 for part in (_option_parts(source) or [source]):
                     supported = _option_supported(part, text)
                     if supported is False:
-                        return "", "option_unverified"
+                        return reject("option_unverified", "text")
                     if supported is None:
                         diag.setdefault("soft_failures", []).append(dict(
                             rule_id="option_unverified", stage="required_anchor", anchor_index=index))
@@ -1032,20 +1222,20 @@ class SpeechPolicyEngine:
         prose = _semantic_prose(display)
         sources = "\n".join(_semantic_prose(anchor["source"]) for anchor in required)
         if _status_conflict(prose, spoken):
-            return "", "anchor_status_mismatch"
+            return reject("anchor_status_mismatch", "speech")
         if (_semantic_flags(prose) & {"failure", "blocked"} and _asserted_success(spoken)
                 and not _asserted_success(prose)):
-            return "", "anchor_status_conflict"
+            return reject("anchor_status_conflict", "speech")
         if _semantic_flags(prose) - _semantic_flags(sources):
             diag.setdefault("soft_failures", []).append(dict(rule_id="unanchored_status", stage="display"))
         if _critical_values(spoken) - (_critical_values(prose) | _semantic_numbers(prose)):
-            return "", "unbacked_value"
+            return reject("unbacked_value", "speech")
         # Check every segment, including display-only anchors. A summary may
         # omit an incidental number but cannot introduce one absent from Display.
         if _semantic_numbers(spoken) - _semantic_numbers(prose):
-            return "", "unbacked_value"
+            return reject("unbacked_value", "speech")
         if _critical_values(spoken) - (_critical_values(sources) | _semantic_numbers(sources)):
-            return "", "unanchored_value"
+            return reject("unanchored_value", "speech")
         for part in _option_parts(prose):
             candidates = [anchor for anchor in required if part in anchor["source"] or anchor["source"] in part]
             if not candidates:
@@ -1055,13 +1245,15 @@ class SpeechPolicyEngine:
                 continue
             supported = _option_supported(part, " ".join(text for anchor in candidates for text in linked[anchor["id"]]))
             if supported is False:
-                return "", "option_unverified"
+                return reject("option_unverified", "speech")
             if supported is None:
                 diag.setdefault("soft_failures", []).append(dict(rule_id="option_unverified", stage="display"))
         if not spoken:
             return "", "silent"
         diag["stage"] = "final"
         spoken, reason = self.validate_lane(spoken, settings["locale"])
+        if not spoken:
+            return reject(reason, "speech")
         if spoken and reason == "ready" and diag.get("soft_failures"):
             reason = "semantic_unverified"
         return spoken, reason

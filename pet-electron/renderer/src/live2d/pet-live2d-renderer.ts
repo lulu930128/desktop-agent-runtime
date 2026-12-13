@@ -528,6 +528,17 @@ export class PetLive2DRenderer {
     };
   }
 
+  private automaticExpressionEnabled(): boolean {
+    return (!this.expressionId || this.expressionId === "neutral") &&
+      !Object.keys(this.expressionParameters).length;
+  }
+
+  public setSpeechEmotion(emotion: string | null, requestId?: string): void {
+    if (!this.automaticExpressionEnabled()) return;
+    this.model?.performance.setEmotion(emotion, performance.now(), requestId);
+    this.bumpActivity(750);
+  }
+
   public setLipSyncValue(value: number): void {
     this.model?.setExternalLipSyncValue(value);
     if (Number(value) > 0.02) {
@@ -541,6 +552,7 @@ export class PetLive2DRenderer {
       return;
     }
     this.aiState = normalized;
+    if (this.automaticExpressionEnabled()) this.model?.performance.setActivity(normalized);
     this.bumpActivity(
       normalized === "speaking" || normalized === "listening" ? 1200 : 600
     );
@@ -708,6 +720,7 @@ export class PetLive2DRenderer {
   }
 
   public setExpressionParameters(parameters: Record<string, number>): void {
+    this.model?.performance.reset();
     const nextParameters: Record<string, number> = {};
 
     for (const [parameterId, value] of Object.entries(parameters || {})) {
@@ -733,6 +746,7 @@ export class PetLive2DRenderer {
   }
 
   public setExpressionId(expressionId: string): void {
+    this.model?.performance.reset();
     const normalizedExpressionId = String(expressionId || "").trim();
     if (!normalizedExpressionId) {
       return;

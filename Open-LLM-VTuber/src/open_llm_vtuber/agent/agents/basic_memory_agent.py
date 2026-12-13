@@ -48,7 +48,7 @@ from ...mcpp.market_preflight import format_omi_events_for_memory
 from ...character_memory_manager import format_character_memories_for_prompt, suppressed_sources
 from ...character_memory_retriever import suppressed_turn_ids
 from ...conversation_history_index import format_past_conversations_for_prompt
-from ...conversations.speech_presentation import display_lane_text, route_speech_lanes
+from ...conversations.speech_presentation import SpeechLaneResult, display_lane_text, route_speech_lanes
 
 
 class BasicMemoryAgent(AgentInterface):
@@ -191,6 +191,9 @@ class BasicMemoryAgent(AgentInterface):
             return
 
         if getattr(self, "_memory_turn_id", ""):
+            from ...personal_experience import centrally_managed_turn
+            if centrally_managed_turn(getattr(self, "_memory_conf_uid", ""), self._memory_turn_id):
+                return
             message_data["_source_turn"] = self._memory_turn_id
             message_data["_source_project"] = getattr(self,"_memory_project_id","")
         self._memory.append(message_data)
@@ -274,6 +277,8 @@ class BasicMemoryAgent(AgentInterface):
 
         self._memory = []
         for msg in messages:
+            if msg.get("central_grant"):
+                continue
             role = "user" if msg["role"] == "human" else "assistant"
             content = msg["content"]
             if isinstance(content, str) and content:
@@ -469,6 +474,14 @@ class BasicMemoryAgent(AgentInterface):
         if not self._memory_conf_uid:
             return ""
         sections: list[str] = []
+        from ...personal_experience import context as experience_context
+        try:
+            personal = experience_context(self._memory_conf_uid, getattr(self, "_memory_project_id", ""),
+                                          query_text)
+            if personal:
+                sections.append(personal)
+        except (OSError, ValueError, KeyError):
+            sections.append("個人紀錄目前無法讀取，來源覆蓋未知。")
         try:
             character_memory_prompt = format_character_memories_for_prompt(
                 self._memory_conf_uid,
@@ -912,7 +925,11 @@ class BasicMemoryAgent(AgentInterface):
                 if isinstance(item, dict) and item.get("type") == "speech_lane":
                     # Keep the same turn receipts for the existing optional speech repair.
                     item.execution_evidence = evidence
-                    item = evidence.check_speech(item)
+                    checked = evidence.check_speech(item)
+                    if checked is not item and item.failure is not None:
+                        checked = SpeechLaneResult(checked)
+                        checked.failure = item.failure
+                    item = checked
                 yield item
 
         async def chat_with_memory(
@@ -1037,7 +1054,8 @@ class BasicMemoryAgent(AgentInterface):
                                 notices[key] = f"{name} {notice}"
                         yield output
                 if discovered and not attempted:
-                    notices["discovery"] = "本輪只查了工具目錄，尚未執行資料查詢。"
+                    notices["discovery"] = ("本輪 MCP 僅查閱工具目錄。" if "event_local_date" in memory_prompt
+                                            else "本輪只查了工具目錄，尚未執行資料查詢。")
                 if notices:
                     receipt = "\n".join(dict.fromkeys(notices.values()))
                     self._add_message(receipt, "assistant")

@@ -6,6 +6,78 @@ REDACTED = "[redacted]"
 _KEY = re.compile(r"^(?:authorization|cookie|set-cookie|password|passwd|pwd|secret|api[-_]?key|access[-_]?token|refresh[-_]?token|id[-_]?token|token|code[-_]?verifier|client[-_]?secret|signed[-_]?url)$", re.I)
 _TEXT = re.compile(r"(?:\b(?:authorization|cookie|token|access[_-]?token|refresh[_-]?token|api[_-]?key|password|client[_-]?secret|code[_-]?verifier)\b[\"']?\s*[=:]|[?&](?:code|state|token|sig|signature|key)=|\bBearer\s+|\bsk-[A-Za-z0-9_-]{12,})", re.I)
 _MASKED_FIELD = re.compile(r'''["']?(?:authorization|cookie|token|access[_-]?token|refresh[_-]?token|api[_-]?key|password|client[_-]?secret|code[_-]?verifier)["']?\s*[=:]\s*["']\[redacted\]["']''', re.I)
+_DIAGNOSTIC_STRING = r'"(?:[^"\\]|\\[\s\S])*(?:"|\\?\Z)'
+_DIAGNOSTIC_TOKEN = re.compile(
+    _DIAGNOSTIC_STRING + r"|'[^'\r\n]+'(?=\s*[:=])|(?<![\w-])[A-Za-z_][\w-]*(?=\s*[:=])"
+)
+_DIAGNOSTIC_VALUE = re.compile(
+    _DIAGNOSTIC_STRING + r"|'(?:[^'\\]|\\[\s\S])*(?:'|\\?\Z)|[^,}\]\r\n]+"
+)
+_DIAGNOSTIC_ASSIGNMENT = re.compile(r"\s*[:=]\s*")
+_DIAGNOSTIC_SECRET_KEY = re.compile(
+    r"(?:[\w-]+[-_])?(?:api[-_]?key|password|access[-_]?token|refresh[-_]?token|client[-_]?secret|"
+    r"private[-_]?key|session[-_]?token|credentials|secret)", re.I,
+)
+_DIAGNOSTIC_INLINE = re.compile(
+    r"\bBearer\s+[A-Za-z0-9._~+/=-]+|\bBasic\s+[A-Za-z0-9+/]{12,}={0,2}(?![A-Za-z0-9+/=])|"
+    r"\bsk-[A-Za-z0-9_-]{12,}|"
+    r"(?<=[?&])(?:code|state|token|sig|signature|key)=[^&#\s\"']+",
+    re.I,
+)
+
+
+def _diagnostic_secret_key(literal: str) -> bool:
+    return bool(_KEY.fullmatch(literal) or _DIAGNOSTIC_SECRET_KEY.fullmatch(literal))
+
+
+def redact_diagnostic_text(text: str) -> str:
+    """Mask credentials at their original locations without reserializing the payload."""
+    parts = []
+    offset = 0
+    while token := _DIAGNOSTIC_TOKEN.search(text, offset):
+        parts.append(_DIAGNOSTIC_INLINE.sub(REDACTED, text[offset:token.start()]))
+        literal = token[0]
+        decoded = literal.strip("\"'")
+        if literal.startswith('"'):
+            try:
+                decoded = json.loads(literal)
+            except ValueError:
+                pass
+        assignment = _DIAGNOSTIC_ASSIGNMENT.match(text, token.end())
+        offset = token.end()
+        if assignment and _diagnostic_secret_key(decoded):
+            start = assignment.end()
+            parts.append(text[token.start():start])
+            if text[start:start + 1] in ("{", "["):
+                try:
+                    _, offset = json.JSONDecoder().raw_decode(text, start)
+                except (ValueError, RecursionError):
+                    offset = len(text)
+                parts.append(json.dumps(REDACTED))
+                continue
+            value = _DIAGNOSTIC_VALUE.match(text, start)
+            if value:
+                raw = value[0].rstrip()
+                offset = start + len(raw)
+                quote = raw[:1] if raw.startswith(("'", '"')) else '"'
+                closer = quote if not raw.startswith(quote) or (len(raw) > 1 and raw.endswith(quote)) else ""
+                parts.append(quote + REDACTED + closer)
+            else:
+                offset = start
+        elif literal.startswith('"') and (
+            _TEXT.search(_MASKED_FIELD.sub("", decoded))
+            or _DIAGNOSTIC_INLINE.search(decoded)
+            or any(_diagnostic_secret_key(key[0].strip("\"'")) and _DIAGNOSTIC_ASSIGNMENT.match(decoded, key.end())
+                   for key in _DIAGNOSTIC_TOKEN.finditer(decoded))
+        ):
+            parts.append('"' + REDACTED + ('"' if literal.endswith('"') else ""))
+        else:
+            parts.append(literal)
+    parts.append(_DIAGNOSTIC_INLINE.sub(REDACTED, text[offset:]))
+    safe = "".join(parts)
+    if _TEXT.search(_MASKED_FIELD.sub("", safe)):
+        return "[sensitive content omitted]"
+    return safe
 
 
 def secret_values(value, depth=0) -> set[str]:

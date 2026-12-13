@@ -1,10 +1,11 @@
+import asyncio
 import os
 import json
 from typing import Optional
 from uuid import uuid4
 import numpy as np
 from datetime import datetime
-from fastapi import APIRouter, WebSocket, UploadFile, File, Response
+from fastapi import APIRouter, Request, WebSocket, UploadFile, File, Response
 from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketDisconnect
 from loguru import logger
@@ -48,10 +49,19 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
             raise
 
     @router.get("/launcher/status")
-    async def launcher_status(client_uid: Optional[str] = None):
+    async def launcher_status(request: Request, client_uid: Optional[str] = None, experience_probe: bool = False):
         """Return backend/session hot-switch availability for the launcher."""
         try:
-            return JSONResponse(ws_handler.get_launcher_status(client_uid))
+            result = ws_handler.get_launcher_status(client_uid)
+            if experience_probe:
+                if not request.client or request.client.host not in {"127.0.0.1", "::1"}:
+                    return JSONResponse({"error": "Local diagnostic only"}, status_code=403)
+                from .personal_experience import probe_host_access
+                try:
+                    result["experience_access"] = await asyncio.to_thread(probe_host_access)
+                except Exception as exc:
+                    result["experience_access"] = dict(status="unavailable", error=type(exc).__name__)
+            return JSONResponse(result)
         except Exception as e:
             logger.exception(f"Error getting launcher status ({type(e).__name__})")
             return JSONResponse(

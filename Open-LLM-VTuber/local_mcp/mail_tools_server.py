@@ -7,6 +7,7 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -18,7 +19,7 @@ from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import httpx
 from mail_status_handoff import AUTH_FAILURES
-from mail_status_handoff import MailStatusWriteError, attempt_time, write_status
+from mail_status_handoff import MailStatusWriteError, _atomic_replace, _commit_lock, attempt_time, write_status
 from mail_work_handoff import MailWorkWriteError, write_work
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
@@ -379,13 +380,23 @@ def _pkce_challenge(verifier: str) -> str:
     return _b64url(hashlib.sha256(verifier.encode("ascii")).digest())
 
 
+def _publish_private_file(path: Path, data: bytes) -> None:
+    # Callers supply the final representation (including DPAPI when required).
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".mail-", suffix=".tmp")
+    staged = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        _atomic_replace(staged, path)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
 def _write_json_file(path: Path, payload: dict[str, Any]) -> None:
     _ensure_private_dir()
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    try:
-        os.chmod(path, 0o600)
-    except Exception:
-        pass
+    _publish_private_file(path, json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8"))
 
 
 def _read_json_file(path: Path) -> dict[str, Any]:
@@ -575,20 +586,20 @@ def _dpapi_unprotect(data: bytes) -> bytes:
         raise MailAuthError(str(exc)) from exc
 
 
-def _save_token(token: dict[str, Any]) -> None:
+def _save_token(token: dict[str, Any], *, expected: dict[str, Any] | None = None) -> None:
     path = _token_file()
     _ensure_private_dir()
     payload = dict(token)
     payload["stored_at"] = _now_ts()
     data = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
     if os.name == "nt" and path.suffix.lower() == ".dpapi":
-        path.write_bytes(_dpapi_protect(data))
-    else:
-        path.write_bytes(data)
-    try:
-        os.chmod(path, 0o600)
-    except Exception:
-        pass
+        data = _dpapi_protect(data)
+    # Never hold this lock during a provider call. A late refresh must not
+    # replace credentials from a newer authorization or another writer.
+    with _commit_lock(path.with_name(path.name + ".lock")):
+        if expected is not None and _load_token() != expected:
+            raise MailAuthError("Gmail authorization changed while refreshing.", code="oauth_state_changed")
+        _publish_private_file(path, data)
 
 
 def _load_token() -> dict[str, Any] | None:
@@ -643,7 +654,7 @@ def _refresh_token(client: OAuthClient, token: dict[str, Any]) -> dict[str, Any]
     merged = dict(token)
     merged.update(refreshed)
     merged["refresh_token"] = refresh_token
-    _save_token(merged)
+    _save_token(merged, expected=token)
     return merged
 
 

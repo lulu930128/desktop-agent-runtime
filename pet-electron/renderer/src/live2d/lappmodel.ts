@@ -6,6 +6,9 @@
  */
 
 import { CubismDefaultParameterId } from '@framework/cubismdefaultparameterid';
+import { ModelPerformance } from './performance';
+import type { CubismModel } from '@framework/model/cubismmodel';
+import { ICubismUpdater, CubismUpdateOrder } from '@framework/motion/icubismupdater';
 import { CubismModelSettingJson } from '@framework/cubismmodelsettingjson';
 import {
   BreathParameterData,
@@ -213,6 +216,16 @@ enum LoadStep {
   CompleteSetup
 }
 
+class GestureUpdater extends ICubismUpdater {
+  constructor(private readonly controller: ModelPerformance) {
+    super(CubismUpdateOrder.CubismUpdateOrder_Physics - 1);
+  }
+
+  onLateUpdate(model: CubismModel): void {
+    this.controller.applyGesture(model);
+  }
+}
+
 const LIVE2D_FEATURES = {
   expressions: true,
   physics: true,
@@ -383,6 +396,7 @@ export class LAppModel extends CubismUserModel {
   private _pendingMotionLoads: Map<string, Promise<ACubismMotion | null>>;
   private _rendererBootFinalized: boolean;
   private _externalParameterTargets: Map<string, ExternalParameterTarget>;
+  readonly performance = new ModelPerformance();
   private _assetCacheBust: string;
 
   private resolveAssetPath(assetPath: string): string {
@@ -422,7 +436,7 @@ export class LAppModel extends CubismUserModel {
         this._state = LoadStep.LoadModel;
 
         // 結果を保存
-        this.setupModel(setting);
+        this.setupModel(setting, modelUrl);
       })
       .catch(error => {
         // model3.json読み込みでエラーが発生した時点で描画は不可能なので、setupせずエラーをcatchして何もしない
@@ -436,7 +450,7 @@ export class LAppModel extends CubismUserModel {
    *
    * @param setting ICubismModelSettingのインスタンス
    */
-  private setupModel(setting: ICubismModelSetting): void {
+  private setupModel(setting: ICubismModelSetting, modelUrl: string): void {
     this._updating = true;
     this._initialized = false;
     this._expressionCount = 0;
@@ -928,6 +942,11 @@ export class LAppModel extends CubismUserModel {
         );
       }
 
+      void this.performance.load(modelUrl, this._model,
+        new Set(this._externalLipSyncIds.map(cubismIdToString)),
+        new Set(this._eyeBlinkIds.map(cubismIdToString)));
+      this._updateScheduler.addUpdatableList(new GestureUpdater(this.performance));
+
       // LipSync Updaterの追加
       if (LIVE2D_FEATURES.lipSync && this._lipSyncIds.length > 0) {
         const lipSyncUpdater = new CubismLipSyncUpdater(
@@ -1183,6 +1202,7 @@ export class LAppModel extends CubismUserModel {
     this.applyExternalLookTarget(deltaTimeSeconds);
     this.applyExternalLipSync();
     this.applyExternalParameterTargets(deltaTimeSeconds);
+    this.performance.apply(this._model);
     this.applyMouthDebugPulse(deltaTimeSeconds);
 
     this._model.update();
@@ -1760,6 +1780,7 @@ export class LAppModel extends CubismUserModel {
         hasUserDataFile: safeModelSettingString(this._modelSetting, 'getUserDataFile') !== ""
       },
       loadedExpressionCount: expressions.filter(expression => expression.loaded).length,
+      performance: this.performance.snapshot(),
       loadedMotionCount: this._motionCount
     };
   }

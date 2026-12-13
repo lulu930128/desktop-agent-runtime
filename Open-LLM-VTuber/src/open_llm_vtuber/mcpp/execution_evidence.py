@@ -275,6 +275,8 @@ class ExecutionEvidence:
                 if isinstance(item, dict)
             )
             for text in spoken:
+                if not isinstance(text, str):
+                    continue  # Malformed fields cannot be spoken. Check the actual repair again.
                 quotes = []
                 for sentence in re.split(r"(?<=[。！？!?；;\n.])", text or ""):
                     if self.sentence(sentence, quotes) != sentence:

@@ -24,6 +24,7 @@ from .conversation_utils import (
 )
 from .types import WebSocketSend
 from .tts_manager import TTSTaskManager
+from .speech_failure_log import SpeechFailure, log_speech_failures
 from ..chat_event_manager import store_history_event
 from ..chat_history_manager import store_message
 from ..mcpp.privacy import project, safe_text
@@ -532,6 +533,7 @@ async def process_single_conversation(
                     history_uid=context.history_uid,
                     role="human",
                     content=visible_input_text, turn_id=turn_id, completion="received", project_id=project_id,
+                    capture_live_source=True,
                     name=context.character_config.human_name,
                 )
             except (OSError,ValueError) as exc:
@@ -637,16 +639,50 @@ async def process_single_conversation(
                 translate_engine=translate_engine_to_use)
             tts_manager.speech_metrics.update(route="legacy_bridge", bridge_requests=translate_engine_to_use.request_count)
         else:
-            if (response_complete and settings_available and context.tts_engine is not None
-                    and speech_lane is not None and speech_lane.get("state") != "execution_conflict"):
-                evidence = getattr(speech_lane, "execution_evidence", None)
-                from .speech_recovery import recover_speech_lane
-                speech_lane = await recover_speech_lane(
-                    speech_lane, display=full_response, settings=chat_speech,
-                    agent=agent, metrics=tts_manager.speech_metrics, send=websocket_send,
-                    style=spoken, evidence=list(speech_tool_status.values()))
-                if evidence is not None:
+            failures = []
+            if response_complete and settings_available and chat_speech["route"] == "dual_lane":
+                failure = getattr(speech_lane, "failure", None)
+                if speech_lane is None:
+                    failure = SpeechFailure("primary", "missing",
+                                            dict(stage="marker", field="footer", reason="lane_not_emitted"), None)
+                if failure is not None:
+                    failures.append(failure)
+            tts_manager.speech_metrics.update(
+                speech_pipeline=3, primary_state=(speech_lane or {}).get("state", "missing"),
+                turn_id=turn_id, locale=locale, policy=chat_speech["policy"],
+            )
+            recovery_state = "not_run"
+            try:
+                if (response_complete and settings_available and context.tts_engine is not None
+                        and chat_speech["route"] == "dual_lane"
+                        and (speech_lane or {}).get("state") not in {"execution_conflict", "silent"}):
+                    evidence = getattr(speech_lane, "execution_evidence", None)
+                    if evidence is None:
+                        # A provider may finish Display without a final lane event.
+                        from ..mcpp.execution_evidence import ExecutionEvidence
+                        evidence = ExecutionEvidence(display_input_text)
+                    from .speech_recovery import recover_speech_lane
+                    recovery_state = "interrupted"
+                    speech_lane = await recover_speech_lane(
+                        speech_lane, display=full_response, settings=chat_speech,
+                        agent=agent, metrics=tts_manager.speech_metrics, send=websocket_send,
+                        style=spoken, evidence=list(speech_tool_status.values()), failures=failures)
                     speech_lane = evidence.check_speech(speech_lane)
+                    recovery_state = (speech_lane or {}).get("state", "missing")
+            except Exception:
+                recovery_state = "error"
+                raise
+            finally:
+                if failures:
+                    for failure in failures:
+                        failure.mask_context_echo(full_response, display_input_text, input_text)
+                    log_speech_failures(
+                        failures, request_id=tts_manager.speech_metrics.get("request_id"),
+                        turn_id=turn_id, character=context.character_config.conf_uid,
+                        recovery=dict(state=recovery_state, attempts=tts_manager.speech_metrics.get("repair_requests", 0),
+                                      last_attempt_state=tts_manager.speech_metrics.get("repair_state"),
+                                      missing_units=len((speech_lane or {}).get("missing_units", []))),
+                    )
             await queue_generated_speech(
                 lane=speech_lane if response_complete and settings_available else None,
                 settings=chat_speech, tts_manager=tts_manager, tts_engine=context.tts_engine,

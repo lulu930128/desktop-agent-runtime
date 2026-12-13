@@ -9,6 +9,8 @@ export type KuroBackendEvent =
     }
   | {
       type: "assistant-audio";
+      emotion?: string;
+      actor?: string;
       speechStatus?: string;
       displayText: string;
       audioBase64: string | null;

@@ -157,3 +157,35 @@
 .playback-actions [hidden] { display:none; }
 .playback-status { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .playback-status.is-error { color:var(--warn); }
+
+/* Private conversation folders use the drawer's typography and spacing. */
+.history-drawer .history-drawer-header { padding:18px 24px 12px; align-items:center; }
+.history-drawer .history-search { min-width:0; }
+.project-heading, .project-line, .project-edit {
+  display:flex; gap:6px; align-items:center; min-width:0; min-height:36px;
+}
+.project-heading {
+  justify-content:space-between; padding:4px 8px 4px 12px; margin-top:4px;
+  color:var(--muted); font-size:12px; border-bottom:1px solid var(--line);
+}
+.project-heading strong { font-weight:600; }
+.project-action {
+  background:transparent; color:var(--moon); border:0; font:12px var(--ui-font);
+  cursor:pointer; white-space:nowrap; min-height:32px; padding:0 6px; border-radius:3px;
+}
+.project-action:hover, .project-action:focus-visible { background:#202735; color:var(--paper); }
+.history-drawer button:focus-visible { outline:2px solid var(--iris); outline-offset:-2px; }
+.project-line { margin-top:4px; padding-left:6px; }
+.project-toggle {
+  overflow:hidden; text-overflow:ellipsis; min-width:0; flex:1; text-align:left;
+  font-size:14px; font-weight:600; color:var(--paper);
+}
+.project-toggle::before { content:"▸"; display:inline-block; width:20px; color:var(--iris); }
+.project-toggle[aria-expanded=true]::before { content:"▾"; }
+.project-toggle:disabled { opacity:1; cursor:default; }
+.project-count { font:11px var(--data-font); color:var(--muted); }
+.history-drawer .project-movable { grid-template-columns:minmax(0,1fr) auto 32px; gap:0; }
+.history-drawer .project-child { margin-left:20px; }
+.project-edit { flex:1; grid-column:1/-1; }
+.project-edit .history-search { padding:0 8px; }
+.project-notice { padding:8px 12px; color:var(--warn); font-size:12px; }

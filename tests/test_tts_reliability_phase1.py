@@ -170,7 +170,7 @@ class Phase1ConversationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.calls), 1 if state in {"ready", "semantic_unverified"} else 2)
         self.assertEqual(context.agent_engine._memory[-1]['content'], display)
         self.assertEqual(self.stores.call_args.kwargs['content'], display)
-        self.assertEqual(self.memories.call_args.kwargs['assistant_text'], display)
+        self.assertEqual(self.memories.call_args.args[3]['assistant_text'], display)
         public = json.dumps(self.send.events, ensure_ascii=False)
         self.assertNotIn('source_ids', public)
         self.assertNotIn('KURO_SPEECH', public)

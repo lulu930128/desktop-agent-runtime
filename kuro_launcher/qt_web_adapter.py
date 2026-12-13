@@ -41,6 +41,16 @@ def today_projection(raw):
                       "updatedAt": raw.get("generatedAt")}}}
 
 
+class ProfilePending(RuntimeError):
+    def __init__(self, switch_id, reason):
+        super().__init__(reason)
+        self.switch_id = switch_id
+
+
+class ProfileUnchanged(RuntimeError):
+    pass
+
+
 class QtOwnerAdapter:
     def __init__(self, controller, chat, run_worker, *, window_action, event=lambda *_: None,
                  request_status=None, request_data=None, profile_action=None, archive_picker=None):
@@ -92,7 +102,8 @@ class QtOwnerAdapter:
 
     def chat_state(self):
         identity = self.identity()
-        return {"ok": True, "aiState": self.state, "wsConnected": self.chat.connected,
+        state = "idle" if self.state == "offline" and self.chat.history_ready else self.state
+        return {"ok": True, "aiState": state, "wsConnected": self.chat.connected,
             "confUid": self.chat.conf_uid, "confName": getattr(self.chat, "character_name", "") or self.chat.conf_name,
             "currentHistoryUid": self.chat.current_history_uid,
             "currentHistoryTitle": self.chat.current_history_title,
@@ -114,6 +125,12 @@ class QtOwnerAdapter:
         if idle and self.state not in {"idle", "interrupted", "offline"}: raise Rejected("turn_busy")
 
     def prepare(self, method, p):
+        if method == "historyProjects":
+            if not self.chat.history_ready or self.profile_wait:
+                raise Rejected("conversation_not_ready")
+            if p["action"] == "move" and p["historyUid"] != self.chat.current_history_uid and not any(
+                    row.get("uid") == p["historyUid"] for row in self.histories):
+                raise Rejected("history_not_found_for_profile")
         if method in {"getMemories", "memoryAction"} and (self.chat.connected is not True or self.chat.history_ready is not True):
             self.memory_snapshot = None
             raise Rejected("memory_actor_not_ready")
@@ -246,6 +263,10 @@ class QtOwnerAdapter:
                 return error("context_changed_before_operation")
             try:
                 return self._owned_call(method, p, context)
+            except ProfilePending as exc:
+                return {**error("profile_effect_unknown", unknown=True), "_switch_id": exc.switch_id}
+            except ProfileUnchanged:
+                return error("profile_unchanged")
             except Rejected as exc:
                 return error(str(exc))
             except Exception:
@@ -256,10 +277,10 @@ class QtOwnerAdapter:
             if expected != self.identity() and method != "applyProfile":
                 done(error("context_changed_during_operation", unknown=method in {"memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "changePlayback"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"}))
                 return
-            if method == "applyProfile" and result.get("ok"):
-                c = self.controller
+            if method == "applyProfile" and (result.get("ok") or result.get("_switch_id")):
                 target = (p["character_id"], p["project_id"], p["model"], p["thinking_power"])
-                self.profile_wait = {"target": target, "context": expected["context"], "done": done, "active": active}
+                self.profile_wait = {"target": target, "context": expected["context"], "done": done,
+                                     "active": active, "switch_id": result.get("_switch_id")}
                 self._reconcile_profile()
                 return
             if method == "getMemories":
@@ -321,6 +342,9 @@ class QtOwnerAdapter:
 
     def _owned_call(self, method, p, context):
         c = self.controller
+        if method == "historyProjects":
+            from .history_projects import history_projects
+            return history_projects(c.cfg.root, context["identity"]["actor"], p)
         if method == "getData": return today_projection(c.read_today())
         if method in {"refreshMail", "getMailMessage"}: return error("mail_canonical_contract_unavailable")
         if method == "getAssistantSettings": return {"ok": True, **c.read_assistant_settings()}
@@ -366,13 +390,19 @@ class QtOwnerAdapter:
                 result = c.start_profile()
                 if not result.get("ok") or result.get("pending"):
                     raise RuntimeError("profile_effect_unknown")
-            except Exception:
+            except Exception as exc:
                 if previous is None:
                     raise
                 if c._profile_effect == "unknown":
                     c._selection_before = (previous, health)
+                    # The launcher reconciles this exact request in its lifecycle worker.
+                    # Keep the UI request open until both the receipt and WS agree.
+                    switch = getattr(c, "_pending_switch", None)
+                    if switch and switch[0]:
+                        raise ProfilePending(switch[0], str(exc)) from exc
                 elif c._profile_effect == "unchanged":
                     c.restore_selection(previous, health)
+                    raise ProfileUnchanged(str(exc)) from exc
                 raise
             finally:
                 if lock is not None: lock.release()
@@ -498,16 +528,38 @@ class QtOwnerAdapter:
             attachments([item]); result.append({**item, "source": row["source"]})
         return result
 
+    @property
+    def has_pending_switch(self):
+        return bool(self.profile_wait and self.profile_wait.get("switch_id"))
+
+    def profile_outcome(self):
+        """Nonblocking read of launcher reconciliation; never submit a second switch."""
+        wait = self.profile_wait
+        if not wait:
+            return None
+        if wait.get("switch_id"):
+            c = self.controller
+            switch = getattr(c, "_pending_switch", None)
+            if not switch or switch[0] != wait["switch_id"]:
+                return None
+            if c._profile_effect == "unchanged":
+                return error("profile_unchanged")
+            if c._profile_effect != "adopted":
+                return None
+        actual = (self.chat.conf_uid, self.chat.active_project_id, self.chat.effective_model, self.chat.thinking_power)
+        if (self.chat.connected and self.chat.history_ready
+                and actual == wait["target"] and self.chat.context_id != wait["context"]):
+            return {"ok": True, "effective": True}
+        return None
+
     def _reconcile_profile(self):
         wait = self.profile_wait
-        if wait and not wait["active"]():
+        if wait and wait["active"]():
+            outcome = self.profile_outcome()
+            if outcome is None:
+                return
             self.profile_wait = None
-            return
-        actual = (self.chat.conf_uid, self.chat.active_project_id, self.chat.effective_model, self.chat.thinking_power)
-        if (wait and self.chat.connected and self.chat.history_ready
-                and actual == wait["target"] and self.chat.context_id != wait["context"]):
-            self.profile_wait = None
-            wait["done"]({"ok": True, "effective": True})
+            wait["done"](outcome)
 
     def receive(self, payload):
         """Only connect to QtRuntimeChatClient.message_received (already fenced)."""
@@ -525,6 +577,9 @@ class QtOwnerAdapter:
             self.history_wait = None
             if kind == "history-list":
                 self.histories = copy.deepcopy(payload.get("histories", []))
+                for row in self.histories:
+                    if row.get("last_preview") and not row.get("preview"):
+                        row["preview"] = row["last_preview"]
                 # The original renderer expects list + selected transcript in one result.
                 # Fetch only the already-selected history via the existing fenced owner.
                 if self.chat.current_history_uid and self.chat.select_history(self.chat.current_history_uid):

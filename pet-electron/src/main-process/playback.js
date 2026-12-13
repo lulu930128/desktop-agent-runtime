@@ -37,6 +37,7 @@ function createPlayback(initial, persist, send, sample) {
       const voice = data.voice;
       if (!((voice === "kuro" && data.confUid === "kuro_01") || (voice === "yuki" && data.confUid === "yumi_01"))) return { ok: false, error: "preview-unavailable" };
       payload.confUid = data.confUid;
+      if (typeof data.emotion === "string" && data.emotion.length <= 12) payload.emotion = data.emotion;
       try { payload.audio = sample(voice); }
       catch { return { ok: false, error: "preview-unavailable" }; }
     } else if (action !== "stop-preview") return { ok: false, error: "invalid-preview" };

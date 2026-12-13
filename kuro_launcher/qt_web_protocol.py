@@ -12,7 +12,7 @@ from threading import Event
 
 CONTRACT = "kuro.qt.work.v1"
 METHODS = frozenset(("schedule", "getState", "getData", "getChatState", "getChatHistory",
-    "getProfile", "applyProfile", "getHistories", "createHistory", "selectHistory",
+    "getProfile", "applyProfile", "getHistories", "createHistory", "selectHistory", "historyProjects",
     "deleteHistory", "getMemories", "memoryAction", "getTools", "sendText",
     "refreshMail", "getMailMessage", "control", "closeWindow", "minimizeWindow",
     "toggleMaximizeWindow", "getWindowState", "startWindowMove", "startWindowResize",
@@ -76,6 +76,26 @@ def validate(method, p):
     """Return whether a command changes state (separate from native confirmation)."""
     if method not in METHODS:
         raise Rejected("unsupported_method")
+    if method == "historyProjects":
+        fields = {"list": set(), "create": {"name"}, "rename": {"folderId", "name"},
+                  "remove": {"folderId", "name"}, "move": {"folderId", "historyUid"}}
+        action = p.get("action") if isinstance(p, dict) else None
+        if not isinstance(action, str) or action not in fields:
+            raise Rejected("invalid_project_action")
+        required = fields[action] | ({"action"} if action == "list" else {"action", "revision"})
+        object_fields(p, required, required)
+        if action == "list":
+            return False
+        if type(p["revision"]) is not int or p["revision"] < 0:
+            raise Rejected("invalid_revision")
+        if "name" in p and not string(p["name"], 60).isprintable():
+            raise Rejected("invalid_project_name")
+        if "folderId" in p and not (action == "move" and p["folderId"] == ""):
+            if not re.fullmatch("[0-9a-f]{32}", string(p["folderId"])):
+                raise Rejected("invalid_folder")
+        if "historyUid" in p:
+            string(p["historyUid"], 300)
+        return True
     if method == "startWindowResize":
         object_fields(p, {"edge"}, {"edge"})
         if not isinstance(p["edge"], str) or p["edge"] not in WINDOW_EDGES:
@@ -219,6 +239,7 @@ def validate(method, p):
 def requires_confirmation(method, payload):
     # Ordinary chat/create/select use the explicit UI action + downstream policy.
     return (method == "memoryAction" and payload.get("action") != "source"
+            or method == "historyProjects" and payload["action"] == "remove"
             or method in {"deleteHistory", "applyProfile", "updateAssistantSettings", "updateToolPolicy"}
             or method == "schedule" and (payload.get("action") in {"mutate", "notification-action"}
                 or payload.get("action") == "calendar" and payload["payload"]["action"] in
@@ -402,6 +423,18 @@ class RequestBroker:
     def expire(self):
         if self.closed: return
         for pending in list(self.pending.values()):
+            deferred = (pending.request["method"] == "applyProfile"
+                        and getattr(self.adapter, "has_pending_switch", False))
+            if deferred:
+                # A lost HTTP receipt can be resolved by the launcher after
+                # the WS change. Only settle this particular deferred switch.
+                outcome = self.adapter.profile_outcome()
+                if outcome is not None:
+                    self.adapter.abandon("applyProfile")
+                    if pending.timed_out:
+                        self.uncertain = False
+                    self.complete(pending.request["id"], outcome)
+                    continue
             calendar = pending.request["method"] == "schedule" and pending.request["payload"].get("action") == "calendar"
             limit = 95 if pending.request["method"] == "applyProfile" else 75 if calendar else self.timeout
             if not pending.timed_out and self.clock() - pending.started >= limit:
@@ -409,7 +442,8 @@ class RequestBroker:
                 pending.cancelled.set()
                 if pending.mutation: self._mark_unknown(pending)
                 abandon = getattr(self.adapter, "abandon", None)
-                if callable(abandon): abandon(pending.request["method"])
+                if callable(abandon) and not deferred:
+                    abandon(pending.request["method"])
                 unknown = pending.mutation or pending.request["method"] == "changePlayback"
                 self.response(pending.request, error("timeout_result_unknown" if unknown else "read_timeout", unknown=unknown))
                 if not pending.mutation: self.pending.pop(pending.request["id"], None)

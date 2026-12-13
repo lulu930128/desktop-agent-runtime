@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 import zipfile
 
@@ -208,6 +209,9 @@ def backfill(
                     if apply and facts and file_digest(path) != revision:
                         raise ValueError("source_changed")
                     for human, assistant in selected:
+                        if human.get("central_grant"):
+                            excluded["central_owner"] = excluded.get("central_owner", 0) + 1
+                            continue
                         if human["turn_id"] in blocked_turns:
                             excluded["suppressed"] += 1
                             continue
@@ -353,17 +357,26 @@ def processing_status(root, character, project):
         }
 
 
+_ARCHIVE_VERSION = 2
+_TURN_FILE = r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.json"
+# Introduced version, discovery pattern, exact archive member grammar. Never
+# recursively collect private state, lock files, credentials or derived indexes.
+_ARCHIVE_PATHS = (
+    (1, "chat_history/*/*.json", r"chat_history/[^/]+/[^/]+\.json"),
+    (1, "chat_history/*/*.events.jsonl", r"chat_history/[^/]+/[^/]+\.events\.jsonl"),
+    (1, "chat_history/*/.formation-pending/*.json", r"chat_history/[^/]+/\.formation-pending/[A-Za-z0-9_-]+\.json"),
+    (1, "memories/characters/*/long_term.json", r"memories/characters/[^/]+/long_term\.json"),
+    (1, "memories/shared/user/long_term.json", r"memories/shared/user/long_term\.json"),
+    (1, "memories/shared/project/*/long_term.json", r"memories/shared/project/[0-9a-f]{64}/long_term\.json"),
+    (1, "memories/formation-policy.json", r"memories/formation-policy\.json"),
+    (2, "chat_history/*/.formation-pending/experience/*.json", r"chat_history/[^/]+/\.formation-pending/experience/" + _TURN_FILE),
+    (2, "chat_history/*/.formation-receipts/*.json", r"chat_history/[^/]+/\.formation-receipts/" + _TURN_FILE),
+    (2, "chat_history/*/.formation-receipts/locations/*.json", r"chat_history/[^/]+/\.formation-receipts/locations/" + _TURN_FILE),
+)
+
+
 def _sources(root):
-    patterns = (
-        "chat_history/*/*.json",
-        "chat_history/*/*.events.jsonl",
-        "chat_history/*/.formation-pending/*.json",
-        "memories/characters/*/long_term.json",
-        "memories/shared/user/long_term.json",
-        "memories/shared/project/*/long_term.json",
-        "memories/formation-policy.json",
-    )
-    files = sorted({p for pattern in patterns for p in root.glob(pattern)})
+    files = sorted({p for _, pattern, _ in _ARCHIVE_PATHS for p in root.glob(pattern)})
     for path in files:
         if path.resolve() != path or not path.is_file():
             raise ValueError("Snapshot source redirects outside its canonical location")
@@ -389,7 +402,7 @@ def backup(root, archive):
                 )
             out.writestr(
                 "manifest.json",
-                json.dumps({"version": 1, "files": manifest}, sort_keys=True),
+                json.dumps({"version": _ARCHIVE_VERSION, "files": manifest}, sort_keys=True),
             )
         _verify_archive(staging)
         if os.name == "nt":
@@ -404,16 +417,15 @@ def backup(root, archive):
 def _verify_archive(archive):
     with zipfile.ZipFile(archive) as src:
         manifest = json.loads(src.read("manifest.json"))
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("files"), dict):
+            raise ValueError("Invalid archive manifest")
+        version = manifest.get("version")
         files = manifest["files"]
-        if manifest["version"] != 1 or sorted(src.namelist()) != sorted(
+        if type(version) is not int or version not in (1, _ARCHIVE_VERSION) or sorted(src.namelist()) != sorted(
             [*files, "manifest.json"]
         ):
             raise ValueError("Archive inventory mismatch")
-        import re
-
-        allowed = re.compile(
-            r"(?:chat_history/[^/]+/(?:[^/]+\.(?:json|events\.jsonl)|\.formation-pending/[A-Za-z0-9_-]+\.json)|memories/(?:formation-policy\.json|(?:characters/[^/]+|shared/user|shared/project/[0-9a-f]{64})/long_term\.json))"
-        )
+        allowed = re.compile("|".join(pattern for since, _, pattern in _ARCHIVE_PATHS if since <= version))
         seen = set()
         for name, expected in files.items():
             if (
@@ -429,7 +441,7 @@ def _verify_archive(archive):
             seen.add(name.casefold())
             if hashlib.sha256(src.read(name)).hexdigest() != expected:
                 raise ValueError("Archive digest mismatch")
-        return files
+        return version, files
 
 
 def restore(archive, destination):
@@ -438,7 +450,7 @@ def restore(archive, destination):
         raise FileExistsError(
             "Restore requires a new destination; existing updates preserved"
         )
-    files = _verify_archive(archive)
+    version, files = _verify_archive(archive)
     with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
         staging = Path(tmp) / "restore"
         staging.mkdir()
@@ -451,7 +463,8 @@ def restore(archive, destination):
                 if file_digest(target) != expected:
                     raise ValueError("Restore verification failed")
         staging.rename(destination)
-    return {"files": len(files), "verified": True}
+    return {"files": len(files), "verified": True, "archive_version": version,
+            "limitations": ["experience_state_not_covered"] if version == 1 else []}
 
 
 def rebuild_copy(source, destination, characters, *, projects=()):

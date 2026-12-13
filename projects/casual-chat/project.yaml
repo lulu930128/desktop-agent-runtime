@@ -1,3 +1,5 @@
+schema_version: 1
+revision: 1
 project_id: casual-chat
 display_name: 普通聊天
 project_root: ../..

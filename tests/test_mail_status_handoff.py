@@ -276,6 +276,33 @@ class MailUpdateHandoffTests(unittest.TestCase):
             setattr(self, name, mock.start())
             self.addCleanup(mock.stop)
 
+    def test_interrupted_private_writes_keep_previous_files(self):
+        mail = self.server
+        token = self.private / "synthetic.json"
+        session = mail.PENDING_SESSION_FILE
+        with patch.object(mail, "_token_file", return_value=token):
+            mail._save_token({"access_token": "first"})
+            mail._write_json_file(session, {"state": "first"})
+            before = {p: p.read_bytes() for p in (session, token)}
+            with patch.object(os, "replace", side_effect=OSError("simulated interruption")):
+                with self.assertRaises(OSError):
+                    mail._save_token({"access_token": "second"})
+                with self.assertRaises(OSError):
+                    mail._write_json_file(session, {"state": "second"})
+            self.assertEqual(before, {p: p.read_bytes() for p in before})
+            self.assertFalse(list(self.private.glob("*.tmp")))
+
+    def test_late_refresh_does_not_overwrite_new_authorization(self):
+        mail = self.server
+        with patch.object(mail, "_token_file", return_value=self.private / "synthetic.json"):
+            mail._save_token({"access_token": "initial", "refresh_token": "original"})
+            old = mail._load_token()
+            mail._save_token({"access_token": "replacement", "refresh_token": "new"})
+            with patch.object(mail, "_token_request", return_value={"access_token": "late"}):
+                with self.assertRaises(mail.MailAuthError):
+                    mail._refresh_token(None, old)
+            self.assertEqual(mail._load_token()["access_token"], "replacement")
+
     def test_local_grant_does_not_prove_live_access(self):
         mail = self.server
         with patch.object(mail, "_load_oauth_client", return_value=mail.OAuthClient(

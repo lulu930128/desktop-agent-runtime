@@ -333,6 +333,8 @@ def _create_host(owner, bundle, *, fixture):
                     box.setText(f"驗證封存並還原至新目錄？\n來源 {payload['archive']}\n目的地 {payload['destination']}")
                 else:
                     box.setText(f"重新核對此對話的衍生索引？\n角色 {payload['expected_conf_uid']}\n對話 {payload['history_uid']}\n專案 {payload['expected_project_id']}")
+            elif method == "historyProjects":
+                box.setText(f"移除對話專案「{payload['name']}」？\n所有對話都會保留，並移回未分類。")
             elif method == "toolOperation":
                 return confirm_tool_operation(owner, review)
             elif method == "schedule" and payload.get("action") == "calendar":

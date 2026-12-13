@@ -137,10 +137,12 @@ class ToolPolicySettings:
         self._load()  # Refuse invalid/redirected input before creating the writer lock.
         # One writer across Launcher instances. No retry or stale-lock removal.
         lock = self.path.with_name(self.path.name + '.settings.lock')
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        # Windows removes our exclusive lock on last handle close, even after
+        # a crashed writer. Never reclaim a lock created by a different owner.
+        delete_on_close = getattr(os, "O_TEMPORARY", 0)
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY | delete_on_close, 0o600)
         temporary = None
         try:
-            os.close(fd)
             raw, data, policy = self._load()
             if policy.digest != payload['expectedDigest']:
                 raise ValueError('tool_policy_stale_digest')
@@ -166,6 +168,10 @@ class ToolPolicySettings:
                 raise RuntimeError('tool_policy_readback_unverified')
             return {**readback, 'persisted': True}
         finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
-            lock.unlink()
+            try:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            finally:
+                os.close(fd)
+                if not delete_on_close:
+                    lock.unlink()

@@ -1,6 +1,8 @@
 import json
 import os
 import uuid
+from pathlib import Path
+from .character_memory_repository import store_lock
 from .mcpp.privacy import project, safe_text
 from datetime import datetime
 from typing import Any, Literal
@@ -74,11 +76,14 @@ def store_history_event(
             event["detail"] = project(detail)
 
     try:
-        path = _event_path(conf_uid, history_uid)
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")))
-            f.write("\n")
+        transcript = Path(_get_safe_history_path(conf_uid, history_uid))
+        if not transcript.parent.is_dir():
+            return False
+        with store_lock(transcript, wait=True):
+            if not transcript.is_file():
+                return False
+            with transcript.with_suffix(".events.jsonl").open("a", encoding="utf-8") as f:
+                f.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
         return True
     except Exception as e:
         logger.warning(f"Failed to store history event: {e}")

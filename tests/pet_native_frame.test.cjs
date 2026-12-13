@@ -73,6 +73,31 @@ test("reconciliation never grants status, layout, drag, zoom or envelope mutatio
 const mainSource=fs.readFileSync(path.join(root,"pet-electron/src/main.js"),"utf8");
 const mainTree=ts.createSourceFile("main.js",mainSource,ts.ScriptTarget.Latest,true,ts.ScriptKind.JS);
 const functions=new Map(mainTree.statements.filter(ts.isFunctionDeclaration).map(n=>[n.name.text,n.getText(mainTree)]));
+
+test("only a Windows pet starts as a tool window before any mouse-policy changes", () => {
+  function optionsFor(platform, mode) {
+    let options;
+    const stop = new Error("captured BrowserWindow options");
+    const ctx = {
+      process: { platform }, appState: { mode }, resolveTargetBoundsForMode: () => displays[0].bounds,
+      rendererEntry: "fixture", fs: { existsSync: () => true }, path, __dirname,
+      MIN_PET_WINDOW_WIDTH: 280, MIN_PET_WINDOW_HEIGHT: 420, APP_NAME: "fixture", iconPath: "",
+      BrowserWindow: class { constructor(value) { options = value; throw stop; } }
+    };
+    assert.throws(() => vm.runInNewContext(functions.get("createWindow") + "\ncreateWindow()", ctx),
+      error => error === stop);
+    return options;
+  }
+  const pet = optionsFor("win32", "pet");
+  assert.equal(pet.type, "toolbar");
+  assert.equal(pet.transparent, true);
+  assert.equal(pet.focusable, false);
+  assert.equal(pet.alwaysOnTop, true);
+  assert.equal(pet.skipTaskbar, true);
+  assert.equal(optionsFor("win32", "window").type, undefined);
+  assert.equal(optionsFor("linux", "pet").type, undefined);
+});
+
 function mainFixture() {
   const native=nativeFixture(b=>b.width>2560 ? displays[0].bounds : b);
   const sent=[];
@@ -88,6 +113,7 @@ function mainFixture() {
     broadcast:(_channel,payload)=>sent.push(plain(payload)),petLog:()=>{},
     saveCurrentState:()=>assert.fail("native reconciliation saved state"),
     ipcMain:{on:(name,callback)=>handlers.set(name,callback),handle:()=>{}},
+    playback:{bootstrap:()=>({volume:50, revision:0})},
     process:{env:{}},localPresentation:null,screen:{getCursorScreenPoint:()=>({x:0,y:0})}};
   const names=["rebuildFixedPetShellBounds","getFixedPetShellBounds","getPetHostBounds","getPetHostSizingMode",
     "applyMainWindowBounds","buildPetHostStatePayload","broadcastPetHostState","isPetInteractionActive",

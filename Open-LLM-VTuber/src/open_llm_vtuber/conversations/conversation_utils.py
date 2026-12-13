@@ -2952,6 +2952,12 @@ async def queue_generated_speech(
         # generated summary or a repair of rejected/malformed semantic speech.
         spoken, reason = SpeechPolicyEngine().validate_lane(SPEECH_POLICY_DETAIL_ITEMS_JA, "ja-JP")
         reason = "missing_display_acknowledgment" if spoken else reason
+    # A model can also emit just a stock screen notice. A real ACK for the
+    # notice does not establish that the requested answer was spoken.
+    notice_only = spoken.strip() in {
+        SPEECH_POLICY_CODE_JA, SPEECH_POLICY_TABLE_JA, SPEECH_POLICY_URL_JA,
+        SPEECH_POLICY_ERROR_JA, SPEECH_POLICY_STOCK_NUMBERS_JA, SPEECH_POLICY_DETAIL_ITEMS_JA,
+    }
     if settings["locale"] != "ja-JP":
         spoken, reason = "", "locale_voice_unverified"
     if spoken and tts_engine is None:
@@ -3012,10 +3018,11 @@ async def queue_generated_speech(
                                          "reason": reason, "locale": settings["locale"],
                                          "validation": diagnostics, "missing_units": sorted(tts_manager.missing_units)}))
         return
-    if display_ack:
+    if display_ack or notice_only:
         tts_manager.speech_metrics["delivery"] = "display_acknowledgment"
         await websocket_send(json.dumps({"type": "speech-status", "status": "fallback",
-                                         "reason": "missing", "locale": settings["locale"],
+                                         "reason": "missing" if display_ack else "notice_only",
+                                         "locale": settings["locale"],
                                          "delivery": "display_acknowledgment"}))
     if reason == "semantic_unverified":
         await websocket_send(json.dumps({"type": "speech-status", "status": "degraded",
@@ -3549,7 +3556,10 @@ async def finalize_conversation_turn(
         await websocket_send(json.dumps({"type": "speech-status", "status": status,
                                          "reason": "playback_result", "missing_segments": missing,
                                          "missing_units": missing_units}))
-        logger.info("speech_playback_result {}", json.dumps({"status": status}))
+        logger.info("speech_playback_result {}", json.dumps({
+            "request_id": tts_manager.speech_metrics.get("request_id"), "status": status,
+            "missing_segments": missing, "missing_units": missing_units,
+        }))
 
     if not tts_manager.audio_output_count and tts_manager.failed_segments:
         await websocket_send(json.dumps({"type": "speech-status", "status": "unavailable",

@@ -268,6 +268,14 @@ class AsyncLLM(StatelessLLMInterface):
                 if kind == "response.output_text.delta":
                     if getattr(event, "delta", None):
                         yield event.delta
+                elif kind == "response.completed":
+                    usage = _failure_value(getattr(event, "response", None), "usage")
+                    counts = [_failure_value(usage, key) for key in ("input_tokens", "output_tokens")]
+                    cached = _failure_value(_failure_value(usage, "input_tokens_details"), "cached_tokens")
+                    # Never log the response, model input, identifiers or reasoning.
+                    if all(type(n) is int and n >= 0 for n in counts):
+                        logger.info("llm_usage input_tokens={} output_tokens={} cached_tokens={}",
+                                    *counts, cached if type(cached) is int else None)
                 elif kind in {"response.output_item.added", "response.output_item.done"}:
                     item = getattr(event, "item", None)
                     update_call(getattr(event, "output_index", 0), item)

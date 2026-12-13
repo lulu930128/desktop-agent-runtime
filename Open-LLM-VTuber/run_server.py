@@ -128,6 +128,8 @@ def parse_args():
 
 @logger.catch
 def run(console_log_level: str):
+    from src.open_llm_vtuber.personal_experience import claim_host_credential
+    claim_host_credential()
     init_logger(console_log_level)
     logger.info(f"Open-LLM-VTuber, version v{get_version()}")
 

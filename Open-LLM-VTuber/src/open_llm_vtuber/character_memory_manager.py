@@ -1187,6 +1187,9 @@ def process_character_memory_turn(
     """Conservatively extract long-term character memories from a completed turn."""
     if not conf_uid:
         return False, []
+    from .personal_experience import centrally_managed_turn
+    if centrally_managed_turn(conf_uid, turn_id):
+        return False, ["excluded:central-owner"]
 
     if not user_text.strip():
         return False, []
@@ -1418,6 +1421,9 @@ def finish_pending_turns(character, history, current_turn, live_input):
         except (OSError,ValueError,KeyError,TypeError,sqlite3.Error) as exc:
             logger.warning("Memory formation pending ({})", type(exc).__name__)
             notes.append("formation-deferred")
+    from .personal_experience import notify_worker, resume_configured
+    if not notify_worker():
+        notes.extend(resume_configured())
     return changed,notes
 
 
@@ -1550,6 +1556,8 @@ def format_character_memories_for_prompt(
             provenance = " ".join(f"{key}={value}" for key,value in (
                 ("observed",observed),("event_date",evidence.get("event_date")),("valid_to",entry.get("valid_to")),
                 ("revision",entry.get("revision",1)),("source",entry.get("source")),
+                ("source_character",evidence.get("character_id") or "unknown"),
+                ("verification_status",evidence.get("verification_status") or "unknown"),
                 ("history",entry.get("source_history_uid")),("turn",evidence.get("turn_id"))) if value)
             lines.append(f"- [{scope_label} {validity} {provenance} id={entry.get('id')}] ({memory_type}) {content}")
     return "\n".join(lines).strip()

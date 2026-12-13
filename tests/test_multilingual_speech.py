@@ -345,7 +345,8 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             result = await self.run_turn(context)
             self.assertTrue(result.startswith("完整文字"))
             self.tts.async_generate_audio.assert_not_awaited()
-            self.assertEqual(len(llm.calls), 1 if any(isinstance(c, Exception) for c in chunks) else 2)
+            silent = any(isinstance(c, Exception) or c.endswith(footer("")) for c in chunks)
+            self.assertEqual(len(llm.calls), 1 if silent else 2)
 
     async def test_voice_unavailable_keeps_text_and_completes(self):
         self.tts.async_generate_audio.return_value = None

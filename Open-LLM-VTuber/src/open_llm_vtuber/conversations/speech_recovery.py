@@ -3,8 +3,10 @@ import asyncio
 import json
 import re
 
+from .speech_failure_log import SpeechFailure
 from .speech_presentation import (
-    SpeechLaneParser, SpeechPolicyEngine, SPEECH_LANE_V2_CONTRACT,
+    SpeechLaneParser, SpeechPolicyEngine, SPEECH_LANE_V2_CONTRACT, spoken_draft,
+    _required_values, _number_units, _option_parts, _option_supported,
     _display_prose_lines, _asserted_success, _critical_values, _semantic_numbers, _semantic_flags, _semantic_prose, _status_conflict,
 )
 
@@ -27,6 +29,31 @@ def requested_reading(text):
     return policy
 
 
+def _without_attachments(text):
+    """Drop only standalone raw attachments between complete utterances."""
+    parts = []
+    skipped = False
+    fence = None
+    for line in text.strip().splitlines():
+        value = line.strip()
+        if fence:
+            if value == fence:
+                fence = None
+            continue
+        if (re.fullmatch(r"https?://\S+", value)
+                or re.fullmatch(r"(?:[A-Za-z]:\\|/)[^\s<>]+", value)
+                or re.fullmatch(r"(?:\x60{3}|~~~)\w*", value)):
+            if parts and not re.search(r"[。！？!?]$", parts[-1]):
+                return None
+            skipped = True
+            if value.startswith((chr(96) * 3, "~~~")):
+                fence = value[:3]
+        elif value:
+            parts.append(value)
+    if skipped and not fence and parts:
+        return "\n".join(parts)
+
+
 def reading_units(display):
     """Keep code out of voice, retaining prose and the column context of tables."""
     from .conversation_utils import _natural_speech_chunks
@@ -46,13 +73,20 @@ def reading_units(display):
         yield from _natural_speech_chunks(source)
 
 
-async def recover_speech_lane(lane, *, display, settings, agent, metrics, send, style="", evidence=()):
+async def recover_speech_lane(lane, *, display, settings, agent, metrics, send, style="", evidence=(), failures=None):
+    if (lane or {}).get("state") in {"silent", "execution_conflict"}:
+        return lane
     # Discovery/readiness are separate from execution of the requested tool.
     operations = [(name, status) for name, status in evidence if name != "kuro_discover"] or list(evidence)
     result = await _render_speech_lane(lane, display=display, settings=settings, agent=agent,
-                                       metrics=metrics, send=send, style=style, evidence=operations)
-    if settings.get("locale") != "ja-JP" or not display.strip() or not result:
+                                       metrics=metrics, send=send, style=style, evidence=operations,
+                                       failures=failures)
+    if settings.get("locale") != "ja-JP" or not display.strip():
         return result
+    if not result:
+        if not operations:
+            return result
+        result = dict(state="missing", text="")
     playable = result.get("state") in PLAYABLE
     text = result.get("text", "") if playable else ""
     flags = _semantic_flags(text)
@@ -60,6 +94,8 @@ async def recover_speech_lane(lane, *, display, settings, agent, metrics, send, 
     notes = []
     if states & {"failed", "error"} and not flags & {"failure", "blocked", "missing"}:
         notes.append("一部のツール呼び出しは失敗しました。" if states & {"completed", "succeeded"} else "ツールの呼び出しは失敗しました。")
+    if states & {"denied", "blocked"} and "blocked" not in flags:
+        notes.append("ツールの呼び出しは拒否されました。")
     if "unknown" in states and not flags & {"unverified", "missing"}:
         notes.append("ツールの実行結果は未確認です。")
     if "cancelled" in states and not re.search(r"取り消|中止|キャンセル", text):
@@ -80,12 +116,13 @@ async def recover_speech_lane(lane, *, display, settings, agent, metrics, send, 
     # These facts come directly from terminal receipts and do not enter Display/history.
     # Keep them with the conclusion so a synthesis failure cannot detach its qualification.
     segments = list(result.get("speech") or [dict(text=text, source_ids=[])])
-    segments[0] = dict(segments[0], text="".join(notes) + segments[0]["text"])
+    segments[0] = dict(segments[0], text="".join(notes) + segments[0]["text"],
+                       source_ids=segments[0].get("source_ids") or ["receipt"])
     metrics["tool_status_supplements"] = len(notes)
     return dict(result, speech=segments, text=" ".join(s["text"] for s in segments))
 
 
-async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, style, evidence):
+async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, style, evidence, failures):
     if not display.strip() or settings.get("locale") != "ja-JP":
         return lane
     engine = SpeechPolicyEngine()
@@ -95,18 +132,50 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
     original = lane or {}
     render = getattr(agent, "render_speech_only", None)
 
-    def usable(result, source):
+    def usability_issue(result, source):
         if result.get("state") not in PLAYABLE:
-            return False
+            return "lane_not_playable"
         text = result.get("text", "")
-        return (bool(engine.validate_lane(text, settings["locale"])[0])
-                and not _status_conflict(source, text)
-                and not (_critical_values(_semantic_prose(source)) ^ _critical_values(text))
-                and not (_semantic_numbers(text) - _semantic_numbers(_semantic_prose(source)))
-                and not (_semantic_flags(_semantic_prose(source)) - _semantic_flags(text)))
+        spoken, reason = engine.validate_lane(text, settings["locale"])
+        if not spoken:
+            return reason
+        if (text.strip() == source.strip() and not re.search(r"[ぁ-ゖァ-ヺ]", text)
+                and re.search(r"[這畫說還請時與為們個驗證語顯將讓來測]|了[。！]", text)):
+            return "locale_mismatch"
+        prose = _semantic_prose(source)
+        flags = _semantic_flags(prose)
+        if _status_conflict(prose, text) or (
+            flags & {"failure", "blocked", "unverified", "missing"}
+            and _asserted_success(text) and not _asserted_success(prose)
+        ):
+            return "status_conflict"
+        source_numbers, spoken_numbers = _semantic_numbers(prose), _semantic_numbers(text)
+        if spoken_numbers - source_numbers:
+            return "unbacked_number"
+        if _critical_values(text) - (_critical_values(prose) | source_numbers):
+            return "critical_values_mismatch"
+        if _required_values(prose) - _critical_values(text):
+            return "critical_fact_missing"
+        if detailed and source_numbers - spoken_numbers:
+            return "reading_number_missing"
+        units = _number_units(prose)
+        spoken_units = _number_units(text)
+        if spoken_units - units or any(n in spoken_numbers for n, _ in units - spoken_units):
+            return "unit_mismatch"
+        if flags - _semantic_flags(text):
+            return "missing_status"
+        if any(_option_supported(part, text) is False for part in _option_parts(prose)):
+            return "option_conflict"
+        return ""
+
+    def usable(result, source):
+        return not usability_issue(result, source)
 
     def evidence_conflicts(source, text):
         # Only compare a named operation with its own supplied terminal receipt.
+        if (_asserted_success(text) and not _asserted_success(source)
+                and any(status in {"failed", "error", "unknown", "cancelled", "denied"} for _, status in evidence)):
+            return True
         return any((len(evidence) == 1 or name and name.casefold() in (source + " " + text).casefold())
                    and ((status == "unknown" and _status_conflict("unverified", text))
                         or (status in {"unknown", "cancelled"} and _asserted_success(text))
@@ -114,11 +183,47 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
                         (_semantic_flags(status) & {"failure", "blocked"} and _asserted_success(text)))
                    for name, status in evidence)
 
-    direct = usable(original, display) and not evidence_conflicts(display, original.get("text", ""))
+    issue = usability_issue(original, display)
+    if not issue and evidence_conflicts(display, original["text"]):
+        issue = "tool_status_conflict"
+    direct = not issue
+    if not direct and state in PLAYABLE:
+        metrics["primary_guard"] = issue
+        if failures is not None:
+            failures.append(SpeechFailure("primary", issue,
+                dict(stage="speech_guard", field="text", reason=issue),
+                getattr(lane, "raw_footer", None)))
     if direct and not detailed:
         return lane
 
-    async def rewrite(source, *, passage=False):
+    # Only metadata failures may discard references. A contradictory claim or
+    # a broken required option still takes the existing targeted repair path.
+    def checked_draft(parsed, source):
+        if parsed.get("state") == "technical_payload":
+            draft = getattr(parsed, "draft", None)
+            cleaned = _without_attachments(draft["text"]) if draft else None
+            if cleaned:
+                candidate = spoken_draft(cleaned, settings)
+                if candidate and usable(candidate, source) and not evidence_conflicts(source, cleaned):
+                    metrics["omitted_attachments"] = True
+                    return dict(candidate, emotion=draft["emotion"], state="semantic_unverified")
+            return None
+        if parsed.get("state") not in {
+            "malformed", "invalid_schema", "invalid_anchor", "duplicate_anchor",
+            "anchor_source_missing", "unknown_source_id", "invalid_segment", "unanchored_value",
+        }:
+            return None
+        draft = getattr(parsed, "draft", None)
+        if draft and usable(draft, source) and not evidence_conflicts(source, draft["text"]):
+            metrics["metadata_recovery"] = parsed["state"]
+            return dict(draft, state="semantic_unverified")
+
+    if not detailed:
+        draft = checked_draft(original, display)
+        if draft:
+            return draft
+
+    async def rewrite(source):
         if not callable(render):
             return None
         if not metrics.get("repair_requests"):
@@ -133,42 +238,71 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
                else "Speak the answer and all necessary qualifications naturally. ")
             + ("Observed tool statuses (data): " + json.dumps(evidence, ensure_ascii=False) if evidence else "")
         )
-        if passage:
-            prompt += " Return ONLY the Japanese spoken text of this passage, without headings or a preamble."
-        else:
-            prompt += (f" Return only kuro.speech-lanes.v2 JSON. Locale ja-JP, policy {settings['policy']}. "
-                       "Use exact source substrings and required anchors for spoken facts. Example shape: "
-                       + json.dumps(dict(contract=SPEECH_LANE_V2_CONTRACT,
-                                         locale="ja-JP", policy=settings["policy"], emotion="neutral",
-                                         anchors=[dict(id="a", source="exact source excerpt", importance="required", kind="fact")],
-                                         speech=[dict(source_ids=["a"], text="natural Japanese")]), ensure_ascii=False))
+        prompt += (
+            " Return ONLY natural spoken Japanese, in character. No JSON, headings, labels, "
+            "formatting, stage directions, tool names or preamble. Keep Arabic digits for "
+            "important values. Keep conditions with their claims. Describe technical outcomes "
+            "in everyday terms, without spelling out identifiers or error codes."
+        )
         parser = SpeechLaneParser()
         parser.display, parser.contract, parser.in_speech = source, SPEECH_LANE_V2_CONTRACT, True
+
+        def rejected(repair_state, details):
+            if failures is not None and state != "silent":
+                raw = parser.footer or None
+                prompt_echo = raw is not None and prompt in raw
+                if prompt_echo:
+                    raw = raw.replace(prompt, "[prompt echo redacted]")
+                failure = SpeechFailure("recovery", repair_state, details, raw,
+                                        attempt=metrics["repair_requests"], context_echo=prompt_echo)
+                failure.mask_context_echo(source, display)
+                failures.append(failure)
+
         stream = render(source, prompt)
         try:
             async for chunk in stream:
                 parser.feed(chunk)
         except asyncio.TimeoutError:
             metrics["repair_state"] = "timeout"
+            rejected("timeout", dict(stage="render", field="output", reason="timeout"))
             return None
         except Exception as exc:
             metrics["repair_state"] = type(exc).__name__
+            rejected(metrics["repair_state"], dict(stage="render", field="output", reason=type(exc).__name__))
             return None
         finally:
             await stream.aclose()
-        result = parser.result(settings)
-        if passage and result["state"] == "malformed":
-            spoken, reason = engine.validate_lane(parser.footer, settings["locale"])
-            if spoken and not (_semantic_numbers(spoken) - _semantic_numbers(source)):
-                if not (_semantic_flags(source) - _semantic_flags(spoken)):
-                    result = dict(text=spoken, state=reason)
-
-        metrics["repair_state"] = result["state"]
-        if usable(result, source) and not evidence_conflicts(source, result["text"]):
-            if _critical_values(source) - _critical_values(result["text"]):
-                metrics["repair_state"] = "critical_fact_missing"
-                return None
+        raw = parser.footer.strip()
+        if not raw.startswith(("{", "[", '"')):
+            result = spoken_draft(raw, settings) or dict(state="empty", text="")
+            result["emotion"] = original.get("emotion", "neutral")
+        else:
+            # Some providers still answer with their trained v2 object.
+            result = parser.result(settings)
+            failure = getattr(result, "failure", None)
+            if failure:
+                rejected(result["state"], dict(failure.details))
+                repaired = checked_draft(result, source)
+                if not repaired:
+                    metrics["repair_state"] = result["state"]
+                    return None
+                result = repaired
+        issue = usability_issue(result, source)
+        if issue == "technical_payload":
+            clean = _without_attachments(result["text"])
+            draft = spoken_draft(clean, settings)
+            if draft and usable(draft, source) and not evidence_conflicts(source, draft["text"]):
+                rejected(issue, dict(stage="recovery_guard", field="text", reason=issue))
+                metrics["omitted_attachments"] = True
+                result = dict(draft, state="semantic_unverified", emotion=result["emotion"])
+                issue = ""
+        if not issue and evidence_conflicts(source, result["text"]):
+            issue = "tool_status_conflict"
+        metrics["repair_state"] = issue or result["state"]
+        if not issue:
             return result
+        if result["state"] != "silent":
+            rejected(issue, dict(stage="recovery_guard", field="text", reason=issue))
         return None
 
     # When an otherwise playable answer omitted a qualification, render just
@@ -180,11 +314,11 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
                 and not (_critical_values(text) - _critical_values(source_prose))
                 and not (_semantic_numbers(text) - _semantic_numbers(source_prose))):
             gaps = [unit for unit in reading_units(display)
-                    if (_critical_values(_semantic_prose(unit)) - _critical_values(text)
+                    if (_required_values(_semantic_prose(unit)) - _critical_values(text)
                         or _semantic_flags(_semantic_prose(unit)) - _semantic_flags(text))]
             additions = []
             for unit in gaps:
-                repaired = await rewrite(unit, passage=True)
+                repaired = await rewrite(unit)
                 if not repaired:
                     break
                 additions.append(dict(text=repaired["text"], source_ids=[]))
@@ -218,7 +352,7 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
                     segments.append(seg)
                     continue
                 break
-            if any(not isinstance(k, str) or k not in anchors for k in ids):
+            if (not isinstance(seg.get("text"), str) or any(not isinstance(k, str) or k not in anchors for k in ids)):
                 break
             refs = [anchors[k] for k in ids]
             source = " ".join(a["source"] for a in refs)
@@ -227,7 +361,7 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
             local = dict(candidate, anchors=refs, speech=[seg])
             spoken, reason = engine.validate_semantic_lane(local, source, settings)
             if reason not in PLAYABLE or evidence_conflicts(source, spoken):
-                repaired = await rewrite(source, passage=True)
+                repaired = await rewrite(source)
                 if not repaired:
                     missing.append(index)
                     withheld.update(ids)
@@ -256,12 +390,19 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
             if missing:
                 return lane
     if not detailed:
+        # A complete, single Japanese utterance needs no model translation.
+        # Do not speak an entire long answer in summary mode.
+        if (state == "missing" and re.search(r"[ぁ-ゖ]", display)
+                and list(reading_units(display)) == [display.strip()]):
+            exact = spoken_draft(display, settings)
+            if exact and usable(exact, display) and not evidence_conflicts(display, exact["text"]):
+                metrics["exact_reading"] = True
+                return exact
         repaired = await rewrite(display)
         if repaired:
             return repaired
         if state in PLAYABLE and not direct:
-            why = "tool_status_conflict" if evidence_conflicts(display, original.get("text", "")) else "critical_fact_missing"
-            return dict(state=why, text="")
+            return dict(state=metrics["primary_guard"], text="")
         return lane
 
     items, missing = [], []
@@ -273,7 +414,7 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
         if re.search(r"[ぁ-ゖ]", source) and engine.validate_lane(source, "ja-JP")[0]:
             if not evidence_conflicts(source, source):
                 match = dict(text=source, state="ready")
-        result = match or await rewrite(source, passage=True)
+        result = match or await rewrite(source)
         if result:
             items.append(dict(text=result["text"], source_ids=[str(n)]))
             soft |= result["state"] == "semantic_unverified"

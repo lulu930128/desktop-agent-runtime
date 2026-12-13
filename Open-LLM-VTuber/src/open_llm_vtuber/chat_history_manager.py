@@ -189,6 +189,7 @@ def store_message(
     completion: str = "",
     project_id: str = "",
     formation_rule: str | None = None,
+    capture_live_source: bool = False,
 ):
     """Store a message in a specific history file
 
@@ -220,6 +221,7 @@ def store_message(
             logger.error(f"Failed to load history file: {filepath}")
             raise ValueError("Unreadable history; preserving original file") from None
 
+    original_content = content
     content = safe_text(content)
     if not isinstance(history_data,list) or not all(isinstance(row,dict) for row in history_data):
         raise ValueError("Invalid History source; preserving original")
@@ -244,6 +246,24 @@ def store_message(
 
     if turn_id:
         new_item.update(turn_id=turn_id, completion=completion, project_id=project_id)
+        if role == "human" and capture_live_source and original_content == content:
+            from . import personal_experience
+            from .character_memory_manager import _contains_sensitive_data, infer_memory_delete_plan
+            if not _contains_sensitive_data(content) and not infer_memory_delete_plan(content).skip_write:
+                try:
+                    grant = personal_experience.capture_grant(conf_uid, project_id, now_str)
+                except (OSError, ValueError, KeyError, TypeError):
+                    logger.warning("Personal source configuration unavailable; preserving history")
+                    grant = None
+                if grant:
+                    new_item["central_grant"] = grant
+                    new_item["source_history_id"] = history_uid
+        elif role == "ai":
+            grant = next((row.get("central_grant") for row in reversed(history_data)
+                          if row.get("turn_id") == turn_id and row.get("role") == "human"), None)
+            if grant:
+                new_item["central_grant"] = grant
+                formation_rule = None
 
     # Add optional display information if provided
     if name is not None:
@@ -278,14 +298,41 @@ def store_message(
                 first_human.get("content", ""), max_len=72
             )
 
+    created_intent = None
+    if role == "human" and new_item.get("central_grant"):
+        created_intent = personal_experience.stage(
+            conf_uid, history_uid, turn_id, project_id, now_str, new_item["central_grant"]
+        )
     if role == "ai" and completion == "complete" and formation_rule is not None:
         if not re.fullmatch(r"[a-zA-Z0-9_-]+", turn_id):
             raise ValueError("Invalid formation turn identity")
         pending = Path(filepath).parent / ".formation-pending"
         pending.mkdir(exist_ok=True)
-        _write_history(pending / (turn_id + ".json"),
-                       {"history":history_uid, "turn":turn_id, "project_id":project_id, "policy_digest":formation_rule})
-    _write_history(filepath, history_data)
+        marker = pending / (turn_id + ".json")
+        job = {"history":history_uid, "turn":turn_id, "project_id":project_id, "policy_digest":formation_rule}
+        if marker.exists():
+            if json.loads(marker.read_bytes()) != job:
+                raise ValueError("Conflicting formation operation")
+        else:
+            _write_history(marker, job)
+            created_intent = marker
+    try:
+        _write_history(filepath, history_data)
+    except (OSError, ValueError, TypeError):
+        # We still own the transcript lock. Only undo a new intent on a known
+        # pre-replace failure. Never discard a prior retry or an uncertain commit.
+        if created_intent is not None:
+            try:
+                path = Path(filepath)
+                unchanged = (not path.exists() if previous_stat is None
+                             else os.path.samestat(previous_stat, path.stat()))
+                if unchanged:
+                    created_intent.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("History publish failed; formation intent requires reconciliation")
+        raise
+    if role == "human" and new_item.get("central_grant"):
+        personal_experience.notify_worker()
     try:
         from .conversation_history_index import _CONVERSATION_HISTORY_INDEX
         _CONVERSATION_HISTORY_INDEX.record_append(conf_uid,history_uid,previous_stat,Path(filepath),
@@ -306,6 +353,16 @@ def read_memory_source(root: Path, actor: str, history: str, turn: str):
     if not (actor and history and turn):
         return None
     candidates=[history]
+    directory = (root / _get_safe_history_path(actor, history)).parent
+    from uuid import UUID
+    try:
+        identity = str(UUID(turn))
+    except ValueError:
+        identity = None
+    if identity:
+        location = directory / ".formation-receipts" / "locations" / (identity + ".json")
+        if location.is_file():
+            candidates.extend(json.loads(location.read_bytes())["histories"])
     db = root/"memories/conversation_history.sqlite3"
     if db.is_file():
         try:
@@ -321,7 +378,9 @@ def read_memory_source(root: Path, actor: str, history: str, turn: str):
             rows=json.loads(path.read_bytes())
             for row in rows:
                 if row.get("role") in {"human","user"} and row.get("turn_id")==turn:
-                    return {"history":uid,"observed_at":row.get("timestamp",""),"project_id":row.get("project_id",""),"text":row.get("content","")}
+                    return {"history":uid,"observed_at":row.get("timestamp",""),"project_id":row.get("project_id",""),
+                            "text":row.get("content",""), "central_grant":row.get("central_grant"),
+                            "source_history_id":row.get("source_history_id") or history}
     return None
 
 
@@ -676,7 +735,30 @@ def rename_history_file(
                     pending = path.parent / ".index-pending"
                     pending.mkdir(exist_ok=True)
                     (pending / path.name).touch()
-                os.rename(old_filepath, new_filepath)
+                directory = Path(old_filepath).parent
+                old_events = Path(old_filepath).with_suffix(".events.jsonl")
+                new_events = Path(new_filepath).with_suffix(".events.jsonl")
+                if not Path(old_filepath).is_file() or Path(new_filepath).exists() or new_events.exists():
+                    return False
+                if (directory / ".formation-pending" / "experience").is_dir():
+                    # Preserve the location of selected turns even before the FTS projection runs.
+                    # Keeping both names makes the reference valid on either side of the rename.
+                    from uuid import UUID
+                    locations = directory / ".formation-receipts" / "locations"
+                    for row in json.loads(Path(old_filepath).read_bytes()):
+                        if row.get("role") == "human" and row.get("central_grant"):
+                            locations.mkdir(parents=True, exist_ok=True)
+                            location = locations / (str(UUID(row["turn_id"])) + ".json")
+                            _write_history(location, {"histories": [new_history_uid, old_history_uid]})
+                moved_events = old_events.is_file()
+                if moved_events:
+                    os.rename(old_events, new_events)
+                try:
+                    os.rename(old_filepath, new_filepath)
+                except OSError:
+                    if moved_events:
+                        os.rename(new_events, old_events)
+                    raise
             logger.info(
                 f"Renamed history file from {old_history_uid} to {new_history_uid}"
             )

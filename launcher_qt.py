@@ -218,6 +218,8 @@ def _load_env() -> None:
 def main() -> int:
     _set_windows_app_user_model_id()
     _load_env()
+    from kuro_launcher.services import claim_experience_handoff
+    claim_experience_handoff()
 
     cfg_path = BASE_DIR / "kuro_launcher.settings.yaml"
     print(f"[launcher-qt] start: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
