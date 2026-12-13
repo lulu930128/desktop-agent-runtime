@@ -135,42 +135,57 @@ def profile_issue(row):
     return reason if isinstance(reason, str) and reason in PROFILE_ISSUES else "startup_failed"
 
 
-def compose_desktop(cfg, primary, project, *, agents, records, projects, thinking, model, builder=None):
-    """Build a complete roster in memory. One invalid peer is not a lost desktop."""
+def compose_desktop(cfg, primary, project, *, agents, records, projects, thinking, model,
+                    builder=None, bootstrap=False, warn=None):
+    """Validate each role before publishing any of them. Only a new, untargeted
+    desktop can use another transport owner. No work or identity is transferred.
+    """
     from uuid import uuid4
+    from open_llm_vtuber.config_manager import Config
     from open_llm_vtuber.persona import resolve
+    from .services import validate_profile_assets
+
+    requested = primary.conf_uid
+    if not agents:
+        runtime, role = compose_profile(cfg, primary, project, DesktopAgent(requested), thinking, model, builder)
+        resolve(role, root=cfg.open_llm_dir)
+        runtime["launcher_profile_id"] = uuid4().hex
+        return runtime, role
+    if requested not in agents and not bootstrap:
+        raise ValueError("agent_not_registered")
 
     by_uid = {}
     for record in records.values():
         by_uid.setdefault(record.conf_uid, []).append(record)
-    uid = primary.conf_uid
-    if agents:
-        if uid not in agents:
-            raise ValueError("agent_not_registered")
-        if len(by_uid.get(uid, ())) != 1:
-            raise ValueError("ambiguous_primary_actor")
-    binding = agents.get(uid, DesktopAgent(uid))
-    runtime, role = compose_profile(cfg, primary, project, binding, thinking, model, builder)
-    resolve(role, root=cfg.open_llm_dir)
-    runtime["launcher_profile_id"] = uuid4().hex
-    if not agents:
-        return runtime, role
+    if not bootstrap and len(by_uid.get(requested, ())) != 1:
+        raise ValueError("ambiguous_primary_actor")
 
-    peers, problems = {}, {}
+    ready, problems = {}, {}
     for actor, spec in agents.items():
-        if actor == uid:
-            continue
         matches = by_uid.get(actor, ())
         if len(matches) != 1:
             problems[actor] = "ambiguous_profile" if matches else "missing_profile"
             continue
-        peer, = matches
-        assigned = next((p for p in projects.values() if p.project_id == peer.default_project_id), project)
+        record, = matches
+        selected = actor == requested
+        assigned = project if selected else next(
+            (p for p in projects.values() if p.project_id == record.default_project_id), project)
         stage = "invalid_profile"
         try:
-            data, peer_role = compose_profile(cfg, peer, assigned, spec, "normal", cfg.openai_default_model, builder)
+            errors, warnings = validate_profile_assets(cfg, record.yaml_path, binding=spec)
+            if warn:
+                for warning in warnings:
+                    warn(warning)
+            if errors:
+                raise ValueError("agent_assets_invalid")
+            data, role = compose_profile(cfg, record, assigned, spec,
+                                         thinking if selected else "normal",
+                                         model if selected else cfg.openai_default_model, builder)
+            if spec.local_only and role["agent_config"].get("conversation_agent_choice") != "basic_memory_agent":
+                raise ValueError("local_agent_provider_required")
+            Config.model_validate(data)
             stage = "invalid_persona"
-            resolve(peer_role, root=cfg.open_llm_dir)
+            resolve(role, root=cfg.open_llm_dir)
         except Exception as exc:
             if (spec.local_only and isinstance(exc, ValueError) and exc.args
                     and str(exc.args[0]).startswith("local_agent_")):
@@ -178,9 +193,15 @@ def compose_desktop(cfg, primary, project, *, agents, records, projects, thinkin
             problems[actor] = stage
             continue
         data["launcher_profile_id"] = uuid4().hex
-        peers[actor] = data
-    runtime["desktop_agents"] = peers
+        ready[actor] = (data, role)
+
+    if requested not in ready:
+        if not bootstrap or not ready:
+            raise ValueError(problems.get(requested, "no_usable_profile"))
+        requested = next(iter(ready))
+    runtime, role = ready[requested]
+    runtime["desktop_agents"] = {uid: profile for uid, (profile, _) in ready.items() if uid != requested}
     runtime["desktop_agent_failures"] = problems
     runtime["desktop_aliases"] = {name.casefold(): key for key, agent in agents.items()
-                                  for name in agent.aliases if key == uid or key in peers}
+                                  if key in ready for name in agent.aliases}
     return runtime, role

@@ -279,7 +279,7 @@ class KuroQtLauncherWindow(QMainWindow):
 
     def _start_profile(self) -> None:
         self.chat_auto_connect_paused = False
-        self._run_task("start-profile", self.controller.start_profile)
+        self._run_task("start-profile", self.controller.ensure_profile_running)
 
     def _runtime_chat_url(self) -> str:
         return f"ws://{self.cfg.llm_host}:{self.cfg.llm_port}/client-ws?client_role=qt-primary"

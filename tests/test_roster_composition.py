@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace as NS
 import unittest
+from unittest.mock import Mock, patch
 
 import launcher_qt  # noqa: F401
 from kuro_launcher.agent_profiles import profile_issue
@@ -30,7 +31,14 @@ class FileProfiles(unittest.TestCase):
         self.settings.characters_dir.mkdir()
         self.settings.projects_dir.mkdir()
         self.owners = ["start", "mira_local", "duplicate", "broken", "invalid", "unreadable"]
-        write_yaml_file(root/"conf.yaml", {})
+        self.base = dict(
+            system_config=dict(conf_version="v1", config_alts_dir="characters"),
+            character_config=dict(asr_config=dict(asr_model="whisper"),
+                                  tts_config=dict(tts_model="edge_tts"), vad_config={},
+                                  tts_preprocessor_config=dict(remove_special_char=False,
+                                      translator_config=dict(translate_audio=False, translate_provider="deeplx",
+                                                             deeplx=dict(deeplx_target_lang="JA")))))
+        write_yaml_file(root/"conf.yaml", self.base)
         write_yaml_file(root/"desktop_agents.yaml", dict(version=1, agents=[
             dict(id=k, aliases=[k+"-alias"], local_only=True, headless=True) for k in self.owners
         ]))
@@ -83,7 +91,8 @@ class FileProfiles(unittest.TestCase):
         base = dict(agent_settings=dict(basic_memory_agent=dict(
             use_mcpp=True, mcp_enabled_servers=["base-provider"])),
             llm_configs=dict(openai_llm=dict(llm_api_key="SYNTHETIC_UNUSED_VALUE")))
-        write_yaml_file(self.root/"conf.yaml", dict(character_config=dict(agent_config=base)))
+        self.base["character_config"]["agent_config"] = base
+        write_yaml_file(self.root/"conf.yaml", self.base)
         self.settings.core_enabled = True
         self.settings.core_schedule_mcp_agents = ("start",)
 
@@ -128,6 +137,108 @@ class FileProfiles(unittest.TestCase):
         c.character_records["another"] = primary
         self.assertEqual(c._prepare_runtime_profile(primary, self.project), (None,None))
         self.assertFalse(self.settings.runtime_conf_path.exists())
+
+    def corrupt(self, name="start", **updates):
+        path = self.settings.characters_dir/(name+".yaml")
+        role = read_yaml_file(path)
+        role["character_config"].update(updates)
+        write_yaml_file(path, role)
+        self.c.reload_profiles()
+
+    def test_typed_validation_precedes_generation_and_boot_can_use_a_healthy_peer(self):
+        from open_llm_vtuber.config_manager import Config
+        c = self.c
+        self.corrupt(asr_config={"asr_model": "invalid-sensitive-value"})
+        before = b"previous runtime"
+        self.settings.runtime_conf_path.write_bytes(before)
+        self.assertEqual(c._prepare_runtime_profile(c.selected_character(), self.project), (None, None))
+        self.assertEqual(self.settings.runtime_conf_path.read_bytes(), before)
+        data, role = c._prepare_runtime_profile(c.selected_character(), self.project, bootstrap=True)
+        self.assertEqual(role["conf_uid"], "mira_local")
+        self.assertEqual(Config.model_validate(data).character_config.conf_uid, "mira_local")
+        self.assertFalse(data["desktop_agents"])
+        self.assertEqual(data["desktop_aliases"], {"mira_local-alias":"mira_local"})
+        self.assertEqual(data["desktop_agent_failures"]["start"], "invalid_profile")
+        self.assertNotIn("invalid-sensitive-value", json.dumps([self.lines, data]))
+
+    def test_missing_startup_does_not_select_an_unregistered_file_or_broken_actor(self):
+        c = self.c
+        path = self.settings.characters_dir/"start.yaml"
+        moved = read_yaml_file(path)
+        moved["character_config"]["conf_uid"] = "aaa"
+        write_yaml_file(self.settings.characters_dir/"aaa.yaml", moved)
+        path.unlink()
+        c.reload_profiles()
+        self.assertEqual(c.selected_character().conf_uid, "mira_local")
+        data, _ = c._prepare_runtime_profile(c.selected_character(), self.project, bootstrap=True)
+        self.assertEqual(data["desktop_agent_failures"]["start"], "missing_profile")
+        self.assertNotIn("aaa", json.dumps(data["desktop_aliases"]))
+
+    def failed_default(self):
+        from kuro_launcher.runtime_lifecycle import RuntimeLifecycle
+        c = self.c
+        self.corrupt(asr_config={"asr_model": "invalid"})
+        self.project.project_id = "p"
+        c.project_records, c.selected_project_key = {"p":self.project}, "p"
+        c.cfg.bridge_host, c.cfg.bridge_port = "localhost", 2
+        c.cfg.logs_dir, c.cfg.llm_url = self.root, "fixture"
+        (self.root/"launcher_qt.py").touch()
+        c.lifecycle = RuntimeLifecycle(self.root, Mock())
+        c.core_runtime = Mock()
+        c.start_desktop_services = c.stop_profile = c._preload_profile_voice = c._check_voice_capability = Mock()
+        c.launch_pet_electron = Mock()
+        c._wait_for_port_closed = c._wait_for_service_ready = Mock(return_value=(True, "ready"))
+        (self.root/"kuro_launcher.settings.yaml").write_text("pet_enabled: true\n")
+        return c
+
+    def test_cold_start_binds_the_surviving_role_no_inherited_pet_or_history(self):
+        c = self.failed_default()
+        with patch("kuro_launcher.qt_controller.port_is_open", side_effect=[False,True,False]), \
+                patch("kuro_launcher.qt_controller.get_listening_pid_windows", return_value=None), \
+                patch("kuro_launcher.qt_controller.start_llm") as start:
+            result = c.ensure_profile_running()
+        start.assert_called_once()
+        self.assertEqual(result["mode"], "fresh-start")
+        self.assertTrue(result["history"]["skipped"])
+        self.assertEqual(c.selected_character().conf_uid, "mira_local")
+        self.assertEqual(c._pending_switch[1], "mira_local")
+        self.assertEqual(set(c._presentation_agents()), {"mira_local"})
+        c.launch_pet_electron.assert_not_called()
+
+    def test_targeted_start_and_late_listener_never_get_another_actor(self):
+        for case in ("explicit", "history", "new", "late_listener"):
+            with self.subTest(case):
+                c = self.failed_default()
+                c._try_hot_switch_profile = Mock()
+                ports = [False, True, True] if case == "late_listener" else [True, False]
+                with patch("kuro_launcher.qt_controller.port_is_open", side_effect=ports), \
+                        patch("kuro_launcher.qt_controller.start_llm") as start, self.assertRaises(RuntimeError):
+                    if case == "late_listener":
+                        c.ensure_profile_running()
+                    else:
+                        c.start_profile(_bootstrap=case!="explicit", force_new_history=case=="new",
+                                        desired_history_uid="private" if case=="history" else "")
+                self.assertEqual(c.selected_character().conf_uid, "start")
+                self.assertFalse(self.settings.runtime_conf_path.exists())
+                c._try_hot_switch_profile.assert_not_called()
+                start.assert_not_called()
+
+    def test_no_healthy_role_has_no_side_effect(self):
+        c = self.c
+        self.corrupt(persona_package_path="missing/manifest.yaml")
+        self.corrupt("mira_local", persona_package_path="missing/manifest.yaml")
+        self.assertEqual(c._prepare_runtime_profile(c.selected_character(), self.project, bootstrap=True), (None, None))
+        self.assertFalse(self.settings.runtime_conf_path.exists())
+
+    def test_no_local_role_can_dispatch_to_a_nonlocal_agent_implementation(self):
+        c = self.c
+        path = self.settings.characters_dir/"mira_local.yaml"
+        role = read_yaml_file(path)["character_config"]
+        role["agent_config"]["conversation_agent_choice"] = "letta_agent"
+        self.corrupt("mira_local", agent_config=role["agent_config"])
+        data, _ = c._prepare_runtime_profile(c.selected_character(), self.project)
+        self.assertEqual(data["desktop_agent_failures"]["mira_local"], "invalid_local_provider")
+        self.assertNotIn("mira_local", data["desktop_agents"])
 
     def test_an_unknown_error_is_not_forwarded_to_status(self):
         for raw in ("provider info", None, {}, ["invalid_profile"]):

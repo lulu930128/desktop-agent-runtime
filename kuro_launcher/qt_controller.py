@@ -224,10 +224,13 @@ class QtLauncherController:
             str(project.path): project
             for project in list_project_definitions(self.cfg.projects_dir)
         }
-        self.selected_character_key = (
-            self._find_startup_character_key(self.cfg.startup_character)
-            or next(iter(self.character_records), "")
-        )
+        preferred = self._find_startup_character_key(self.cfg.startup_character)
+        if self.desktop_agents:
+            registered = {uid: key for key, record in self.character_records.items()
+                          if (uid := record.conf_uid) in self.desktop_agents}
+            if preferred not in registered.values():
+                preferred = next((registered[uid] for uid in self.desktop_agents if uid in registered), "")
+        self.selected_character_key = preferred or next(iter(self.character_records), "")
         self.selected_project_key = (
             self._find_startup_project_key(self.cfg.startup_project)
             or self._default_project_key_for_selected_character()
@@ -1567,7 +1570,8 @@ class QtLauncherController:
         finally:
             self.lifecycle.lock.release()
 
-    def start_profile(self, *, desired_history_uid: str = '', force_new_history: bool = False, _automatic: bool = False) -> dict:
+    def start_profile(self, *, desired_history_uid: str = '', force_new_history: bool = False,
+                      _automatic: bool = False, _bootstrap: bool = False) -> dict:
         def start():
             if not self.reconcile_profile_effect():
                 raise RuntimeError("profile_effect_unknown")
@@ -1576,7 +1580,8 @@ class QtLauncherController:
             self._generated_before = None
             try:
                 result = self._start_profile_impl(
-                    desired_history_uid=desired_history_uid, force_new_history=force_new_history)
+                    desired_history_uid=desired_history_uid, force_new_history=force_new_history,
+                    bootstrap=_bootstrap and not desired_history_uid and not force_new_history)
                 self._profile_effect = "adopted"
                 return result
             except Exception:
@@ -1631,7 +1636,8 @@ class QtLauncherController:
         with self.lifecycle.lock:
             if self.lifecycle.closing:
                 raise RuntimeError("owner_stopping")
-            if port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
+            listening = port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2)
+            if listening:
                 child = self.proc_llm.popen if self.proc_llm else None
                 if (not child or child.poll() is not None or
                         get_listening_pid_windows(self.cfg.llm_port, self.cfg.llm_host) != child.pid):
@@ -1640,8 +1646,8 @@ class QtLauncherController:
                     if not self.proc_pet_electron or self.proc_pet_electron.poll() is not None:
                         self.start_preferred_pet()
                     return {"ok": True, "mode": "already-running"}
-            # A live but non-listening child is cleaned by the normal cold profile path.
-            return self.start_profile()
+            # Only initial desktop startup can fall back to another configured actor.
+            return self.start_profile(_bootstrap=not listening and not self.current_run_id)
 
     def retry_runtime(self) -> dict:
         if self.lifecycle.phase == 'ready' and port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
@@ -1661,6 +1667,7 @@ class QtLauncherController:
         *,
         desired_history_uid: str = "",
         force_new_history: bool = False,
+        bootstrap: bool = False,
     ) -> dict:
         character = self.selected_character()
         project = self.selected_project()
@@ -1676,11 +1683,14 @@ class QtLauncherController:
             if not port_is_open(self.cfg.bridge_host, self.cfg.bridge_port):
                 raise RuntimeError("Bridge 仍未成功上線。")
 
-        runtime_conf, char_cfg = self._prepare_runtime_profile(character, project)
+        runtime_conf, char_cfg = self._prepare_runtime_profile(character, project, bootstrap=bootstrap)
         if runtime_conf is None or char_cfg is None:
             raise RuntimeError("runtime profile 準備失敗。")
 
+        recovered = bootstrap and char_cfg.get("conf_uid") and char_cfg["conf_uid"] != character.conf_uid
         if port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
+            if recovered:
+                raise RuntimeError("bootstrap_listener_changed")
             if self._try_hot_switch_profile(runtime_conf, char_cfg, character, project):
                 self._profile_effect = "adopted"
                 self._preload_profile_voice(character)
@@ -1705,6 +1715,16 @@ class QtLauncherController:
             if getattr(self, "_profile_effect", "") == "unknown":
                 raise RuntimeError("profile_effect_unknown")
             raise RuntimeError("LLM 已在執行但無法熱切換；請先停止 profile 再重新啟動。")
+
+        if recovered:
+            # Preserve the healthy actor's own project and settings. No history
+            # choice, pending operation or tool grant follows the failed actor.
+            key, = (key for key, record in self.character_records.items() if record.conf_uid == char_cfg["conf_uid"])
+            self.set_selected_character(key)
+            character = self.selected_character()
+            self.llm_model = self.cfg.openai_default_model
+            self.thinking_power = "normal"
+            self.log(f"[{log_ts()}] 預設角色無法載入，桌面改由 {character.conf_uid} 啟動。")
 
         self._cold_attempt = True
         previous_llm_pid = get_listening_pid_windows(self.cfg.llm_port)
@@ -1748,6 +1768,7 @@ class QtLauncherController:
                 raise RuntimeError(llm_message)
         self._profile_effect = "adopted"
         self.log(f"[{log_ts()}] {llm_message}：{self.cfg.llm_url}")
+        self._loaded_desktop_actors = {char_cfg.get("conf_uid"), *runtime_conf.get("desktop_agents", {})}
         pet_status = self.start_preferred_pet()
         history_result = self._apply_history_choice_after_start(
             character, desired_history_uid=desired_history_uid, force_new_history=force_new_history,
@@ -1827,9 +1848,11 @@ class QtLauncherController:
         self,
         character: CharacterRecord,
         project: ProjectDefinition,
+        *,
+        bootstrap: bool = False,
     ) -> tuple[Optional[Dict[str, object]], Optional[Dict[str, object]]]:
-        binding = getattr(self, "desktop_agents", {}).get(character.conf_uid)
-        errors, warnings = validate_profile_assets(self.cfg, character.yaml_path, binding=binding)
+        registered = getattr(self, "desktop_agents", {})
+        errors, warnings = ([], []) if registered else validate_profile_assets(self.cfg, character.yaml_path)
         for warning in warnings:
             self.log(f"[{log_ts()}] 警告：{warning}")
         if errors:
@@ -1847,6 +1870,7 @@ class QtLauncherController:
                 self.cfg, character, project, agents=getattr(self, "desktop_agents", {}),
                 records=self.character_records, projects=self.project_records,
                 thinking=self.thinking_power, model=self.llm_model, builder=build_runtime_conf,
+                bootstrap=bootstrap, warn=lambda message: self.log(f"[{log_ts()}] 警告：{message}"),
             )
             for actor, reason in runtime_conf.get("desktop_agent_failures", {}).items():
                 self.log(f"Agent {actor} 未載入 ({reason})")
@@ -2299,9 +2323,17 @@ class QtLauncherController:
 
         return self._wait_for_pet_shell_ready_locked(proc, timeout_s=timeout_s)
 
+    def _presentation_agents(self):
+        agents = getattr(self, "desktop_agents", {})
+        loaded = getattr(self, "_loaded_desktop_actors", None)
+        return {uid: spec for uid, spec in agents.items() if loaded is None or uid in loaded}
+
     def start_preferred_pet(self) -> dict:
         from .config import pet_enabled
         if self.lifecycle.closing or not pet_enabled(self.cfg.root / "kuro_launcher.settings.yaml"):
+            return {}
+        agents = self._presentation_agents()
+        if getattr(self, "desktop_agents", None) and all(spec.headless for spec in agents.values()):
             return {}
         status = self.launch_pet_electron()
         self.apply_outfit(wait_for_shell=True)
