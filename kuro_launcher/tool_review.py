@@ -141,3 +141,18 @@ class ToolReviews:
             future.set_result(accepted)
         self.receipts[rid] = {"status": "approved" if accepted else "confirmation_cancelled"}
         return self.receipts[rid]
+
+def sign_workspace(client_uid, request_id, command):
+    """Separate message domain. Only the native Launcher holds the private key."""
+    if _signer is None or not client_uid or not request_id:
+        raise ValueError("workspace_not_paired")
+    return _signer.sign(encoded(["kuro.agent-work.v1", client_uid, request_id, command])).hex()
+
+
+def verify_workspace(client_uid, request_id, command, signature):
+    try:
+        public = Ed25519PublicKey.from_public_bytes(bytes.fromhex(os.environ[VERIFY_ENV]))
+        public.verify(bytes.fromhex(signature), encoded(["kuro.agent-work.v1", client_uid, request_id, command]))
+        return True
+    except (InvalidSignature, KeyError, TypeError, ValueError):
+        return False

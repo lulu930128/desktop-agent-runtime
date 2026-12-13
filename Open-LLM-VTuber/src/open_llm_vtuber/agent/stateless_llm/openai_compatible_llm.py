@@ -236,6 +236,11 @@ class AsyncLLM(StatelessLLMInterface):
         }
         if system:
             params["instructions"] = system
+        # Set only on a dedicated work-step client. Chat, tool and Speech V3
+        # streams retain their existing response protocol.
+        if getattr(self, "response_schema", None):
+            params["text"] = {"format": {"type": "json_schema", "name": "agent_contribution",
+                                         "strict": True, "schema": self.response_schema}}
         if api_tools:
             params["tools"] = api_tools
 
