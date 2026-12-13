@@ -3509,8 +3509,10 @@ async def finalize_conversation_turn(
     websocket_send: WebSocketSend,
     client_uid: str,
     broadcast_ctx: Optional[BroadcastContext] = None,
+    *,
+    publish_end: bool = True,
 ) -> None:
-    """Finalize a conversation turn"""
+    """Finish playback. Single chat publishes readiness after its checkpoint."""
     if tts_manager.task_list:
         await asyncio.gather(*tts_manager.task_list)
         await tts_manager._payload_queue.join()
@@ -3552,6 +3554,14 @@ async def finalize_conversation_turn(
     if not tts_manager.audio_output_count and tts_manager.failed_segments:
         await websocket_send(json.dumps({"type": "speech-status", "status": "unavailable",
             "reason": "synthesis_failed", "missing_segments": sorted(tts_manager.failed_segments)}))
+    if publish_end:
+        await publish_turn_complete(websocket_send, broadcast_ctx)
+
+
+async def publish_turn_complete(
+    websocket_send: WebSocketSend,
+    broadcast_ctx: Optional[BroadcastContext] = None,
+) -> None:
     await websocket_send(json.dumps({"type": "force-new-message"}))
 
     if broadcast_ctx and broadcast_ctx.broadcast_func:

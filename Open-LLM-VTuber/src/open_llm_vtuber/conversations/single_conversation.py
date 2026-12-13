@@ -16,6 +16,7 @@ from .conversation_utils import (
     format_uploaded_file_display_text,
     summarize_uploaded_files,
     finalize_conversation_turn,
+    publish_turn_complete,
     cleanup_conversation,
     flush_deferred_sentence_speech,
     queue_generated_speech,
@@ -658,6 +659,7 @@ async def process_single_conversation(
             tts_manager=tts_manager,
             websocket_send=websocket_send,
             client_uid=client_uid,
+            publish_end=False,
         )
 
         if history_failed:
@@ -704,6 +706,9 @@ async def process_single_conversation(
                     detail={"notes": memory_notes},
                 )
 
+        # Once Qt sees idle it can immediately send again or select history.
+        # The memory receipt and the history refresh must refer to this turn.
+        await publish_turn_complete(websocket_send)
         return full_response  # Return accumulated full_response
 
     except asyncio.CancelledError:
@@ -714,6 +719,7 @@ async def process_single_conversation(
         await websocket_send(
             json.dumps({"type": "error", "message": "Conversation error; details omitted."})
         )
+        await publish_turn_complete(websocket_send)
         raise
     finally:
         cleanup_conversation(tts_manager, session_emoji)

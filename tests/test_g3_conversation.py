@@ -60,6 +60,50 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
                 callback.assert_not_called()
         self.assertFalse(self.handler.current_conversation_tasks)
 
+    async def test_deferred_refresh_and_idle_are_not_sent_at_playback_end(self):
+        from open_llm_vtuber.conversations.conversation_utils import publish_turn_complete
+        output = PrimaryConversationOutput(self.qt.send_text, lambda: {})
+        manager = SimpleNamespace(task_list=[],audio_output_count=0,failed_segments=set())
+        await finalize_conversation_turn(manager,output,"qt",publish_end=False)
+        self.qt.send_text.assert_not_awaited()
+        await publish_turn_complete(output)
+        self.assertEqual([json.loads(call.args[0]) for call in self.qt.send_text.await_args_list],
+                         [{"type":"force-new-message"},{"type":"control","text":"conversation-chain-end"}])
+
+    async def test_end_signal_can_immediately_be_answered_during_pet_delivery(self):
+        sent = asyncio.Event()
+        release = asyncio.Event()
+        async def slow_pet(_):
+            sent.set()
+            await release.wait()
+        self.pet.send_text.side_effect = slow_pet
+        output = PrimaryConversationOutput(self.qt.send_text, lambda: {"pet": self.pet})
+        self.handler.primary_outputs["qt"] = output
+        ending = asyncio.create_task(output(json.dumps({"type":"control","text":"conversation-chain-end"})))
+        self.handler.current_conversation_tasks["qt"] = ending
+        await asyncio.wait_for(sent.wait(), 1)
+        with patch("open_llm_vtuber.websocket_handler.handle_conversation_trigger", new_callable=AsyncMock) as call:
+            next_turn = asyncio.create_task(self.handler._handle_conversation_trigger(self.qt,"qt",{"type":"text-input"}))
+            await asyncio.sleep(0)
+            self.assertFalse(next_turn.done())
+            release.set()
+            await asyncio.wait_for(next_turn, 1)
+            call.assert_awaited_once()
+        self.assertTrue(ending.done())
+        self.assertEqual(self.qt.send_text.await_count, 1)
+
+    async def test_active_task_still_rejects_an_overlapping_turn(self):
+        active = asyncio.create_task(asyncio.sleep(1))
+        self.handler.current_conversation_tasks["qt"] = active
+        try:
+            with patch("open_llm_vtuber.websocket_handler.handle_conversation_trigger", new_callable=AsyncMock) as call:
+                await self.handler._handle_conversation_trigger(self.qt,"qt",{"type":"text-input"})
+                call.assert_not_awaited()
+            self.assertEqual(json.loads(self.qt.send_text.await_args.args[0])["type"], "error")
+        finally:
+            active.cancel()
+            await asyncio.gather(active,return_exceptions=True)
+
     async def test_primary_fanout_is_allowlisted(self):
         output = PrimaryConversationOutput(self.qt.send_text, lambda: {"pet": self.pet})
         for kind in ("history-list", "history-data", "config-files", "admin", "error", "tool-call"):

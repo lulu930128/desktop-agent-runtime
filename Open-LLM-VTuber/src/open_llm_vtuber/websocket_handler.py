@@ -80,6 +80,7 @@ class PrimaryConversationOutput:
         self.identity = dict(identity or {})
         self.subscribers = subscribers
         self.request_id = uuid4().hex
+        self.ending = False
         self.pending = set()
         self.completed = asyncio.Event()
         self.synth_complete = False
@@ -117,6 +118,8 @@ class PrimaryConversationOutput:
 
     async def __call__(self, raw):
         original = json.loads(raw)
+        if original.get("type") == "control" and original.get("text") == "conversation-chain-end":
+            self.ending = True
         await self.send(json.dumps({**original, "conversation_scope": self.identity, "speech_request_id": self.request_id}, ensure_ascii=False)
                         if self.identity else raw)
         payload = self.presentation_payload(original)
@@ -1406,6 +1409,12 @@ class WebSocketHandler:
         output = None
         if self.client_roles.get(client_uid) == "qt-primary":
             task = self.current_conversation_tasks.get(client_uid)
+            previous = self.primary_outputs.get(client_uid)
+            if task and not task.done() and getattr(previous, "ending", False):
+                # Qt can answer before the final Pet frame has been delivered.
+                # Only drain the closing task, never queue over an active turn.
+                await asyncio.gather(task, return_exceptions=True)
+                task = self.current_conversation_tasks.get(client_uid)
             if task and not task.done():
                 await websocket.send_text(json.dumps({"type": "error", "message": "Conversation turn is already active."}))
                 return
