@@ -456,7 +456,7 @@ class ServiceContext:
             self._bind_persona()
 
         except Exception as e:
-            logger.error(f"Failed to initialize agent: {e}")
+            logger.error(f"Failed to initialize agent ({type(e).__name__})")
             raise
 
     def init_translate(self, translator_config: TranslatorConfig) -> None:
@@ -711,13 +711,13 @@ class ServiceContext:
                 )
 
         except Exception as e:
-            logger.error(f"Error switching configuration: {e}")
+            logger.error(f"Error switching configuration ({type(e).__name__})")
             logger.debug(self)
             await websocket.send_text(
                 json.dumps(
                     {
                         "type": "error",
-                        "message": f"Error switching configuration: {str(e)}",
+                        "message": f"Error switching configuration ({type(e).__name__})",
                     }
                 )
             )

@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, TextIO
 
+from .diagnostics import diagnostic_line
 from .utils import taskkill_tree, build_logs_dir, strip_ansi_and_ctrl, windows_hidden_subprocess_kwargs
 
 
@@ -41,7 +42,7 @@ def _pump_stream(stream, out_f: TextIO, combined_f: TextIO, prefix: str):
         for raw in iter(stream.readline, ""):
             if raw == "":
                 break
-            line = strip_ansi_and_ctrl(raw)
+            line = diagnostic_line(strip_ansi_and_ctrl(raw))
             if not line:
                 continue
             try:

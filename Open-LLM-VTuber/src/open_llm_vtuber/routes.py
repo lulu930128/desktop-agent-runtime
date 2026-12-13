@@ -43,7 +43,7 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
         except WebSocketDisconnect:
             await ws_handler.handle_disconnect(client_uid)
         except Exception as e:
-            logger.error(f"Error in WebSocket connection: {e}")
+            logger.error(f"Error in WebSocket connection ({type(e).__name__})")
             await ws_handler.handle_disconnect(client_uid)
             raise
 
@@ -53,7 +53,7 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
         try:
             return JSONResponse(ws_handler.get_launcher_status(client_uid))
         except Exception as e:
-            logger.exception(f"Error getting launcher status: {e}")
+            logger.exception(f"Error getting launcher status ({type(e).__name__})")
             return JSONResponse(
                 {
                     "ok": False,
@@ -112,7 +112,7 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
                 status_code=409,
             )
         except Exception as e:
-            logger.exception(f"Error during launcher hot switch: {e}")
+            logger.exception(f"Error during launcher hot switch ({type(e).__name__})")
             return JSONResponse(
                 {
                     "ok": False,
@@ -161,7 +161,7 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
                 status_code=409,
             )
         except Exception as e:
-            logger.exception(f"Error selecting launcher history: {e}")
+            logger.exception(f"Error selecting launcher history ({type(e).__name__})")
             return JSONResponse(
                 {
                     "ok": False,
@@ -191,7 +191,7 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
                 status_code=409,
             )
         except Exception as e:
-            logger.exception(f"Error creating launcher history: {e}")
+            logger.exception(f"Error creating launcher history ({type(e).__name__})")
             return JSONResponse(
                 {
                     "ok": False,
@@ -232,7 +232,7 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
                 status_code=409,
             )
         except Exception as e:
-            logger.exception(f"Error refreshing launcher memory prompt: {e}")
+            logger.exception(f"Error refreshing launcher memory prompt ({type(e).__name__})")
             return JSONResponse(
                 {
                     "ok": False,
@@ -263,7 +263,7 @@ def init_proxy_route(server_url: str) -> APIRouter:
         try:
             await proxy_handler.handle_client_connection(websocket)
         except Exception as e:
-            logger.error(f"Error in proxy connection: {e}")
+            logger.error(f"Error in proxy connection ({type(e).__name__})")
             raise
 
     return router
@@ -367,7 +367,7 @@ def init_webtool_routes(default_context_cache: ServiceContext) -> APIRouter:
                 )
             except ValueError as e:
                 raise ValueError(
-                    f"Audio format error: {str(e)}. Please ensure the file is 16-bit PCM WAV format."
+                    f"Audio format error ({type(e).__name__}). Please ensure the file is 16-bit PCM WAV format."
                 )
 
             # Validate audio data
@@ -377,18 +377,18 @@ def init_webtool_routes(default_context_cache: ServiceContext) -> APIRouter:
             text = await default_context_cache.asr_engine.async_transcribe_np(
                 audio_array
             )
-            logger.info(f"Transcription result: {text}")
+            logger.info("Transcription completed, chars={}", len(text))
             return {"text": text}
 
         except ValueError as e:
-            logger.error(f"Audio format error: {e}")
+            logger.error(f"Audio format error ({type(e).__name__})")
             return Response(
-                content=json.dumps({"error": str(e)}),
+                content=json.dumps({"error": "audio_format_error"}),
                 status_code=400,
                 media_type="application/json",
             )
         except Exception as e:
-            logger.error(f"Error during transcription: {e}")
+            logger.error(f"Error during transcription ({type(e).__name__})")
             return Response(
                 content=json.dumps(
                     {"error": "Internal server error during transcription"}
@@ -410,7 +410,7 @@ def init_webtool_routes(default_context_cache: ServiceContext) -> APIRouter:
                 if not text:
                     continue
 
-                logger.info(f"Received text for TTS: {text}")
+                logger.info("Received TTS request, chars={}", len(text))
 
                 # Split text into sentences
                 sentences = [s.strip() for s in text.split(".") if s.strip()]
@@ -441,13 +441,13 @@ def init_webtool_routes(default_context_cache: ServiceContext) -> APIRouter:
                     await websocket.send_json({"status": "complete"})
 
                 except Exception as e:
-                    logger.error(f"Error generating TTS: {e}")
-                    await websocket.send_json({"status": "error", "message": str(e)})
+                    logger.error(f"Error generating TTS ({type(e).__name__})")
+                    await websocket.send_json({"status": "error", "message": "tts_generation_failed"})
 
         except WebSocketDisconnect:
             logger.info("TTS WebSocket client disconnected")
         except Exception as e:
-            logger.error(f"Error in TTS WebSocket connection: {e}")
+            logger.error(f"Error in TTS WebSocket connection ({type(e).__name__})")
             await websocket.close()
 
     return router

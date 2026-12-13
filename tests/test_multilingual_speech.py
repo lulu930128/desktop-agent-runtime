@@ -477,7 +477,7 @@ class RollbackTests(unittest.TestCase):
             self.assertEqual(Path(result["cwd"]), cfg.open_llm_dir)
             print(json.dumps({"fixture":"formal_start_llm_child_import", **result}))
             return SimpleNamespace(combined_path="synthetic-no-runtime-started")
-        with patch("kuro_launcher.services._probe_llm_import"), patch("kuro_launcher.services.spawn_process", side_effect=probe):
+        with patch("kuro_launcher.services.spawn_process", side_effect=probe):
             start_llm(cfg, lambda _: None, logs_root=ROOT / ".tmp", run_id="fixture")
 
 

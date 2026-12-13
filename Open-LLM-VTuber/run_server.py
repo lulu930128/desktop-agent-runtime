@@ -32,13 +32,17 @@ def get_version() -> str:
 
 
 def init_logger(console_log_level: str = "INFO") -> None:
+    from kuro_launcher.diagnostics import protect_log_record
+
     logger.remove()
+    logger.configure(patcher=protect_log_record)
     # Console output
     logger.add(
         sys.stderr,
         level=console_log_level,
         format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> | {message}",
-        colorize=True,
+        colorize=False,
+        diagnose=False,
     )
 
     # File output
@@ -47,9 +51,9 @@ def init_logger(console_log_level: str = "INFO") -> None:
         rotation="10 MB",
         retention="30 days",
         level="DEBUG",
-        format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} | {message} | {extra}",
-        backtrace=True,
-        diagnose=True,
+        format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} | {message}",
+        backtrace=False,
+        diagnose=False,
     )
 
 
@@ -137,7 +141,7 @@ def run(console_log_level: str):
     try:
         upgrade_manager.sync_user_config()
     except Exception as e:
-        logger.error(f"Error syncing user config: {e}")
+        logger.error("Error syncing user config ({})", type(e).__name__)
 
     atexit.register(WebSocketServer.clean_cache)
 
@@ -158,7 +162,7 @@ def run(console_log_level: str):
         asyncio.run(server.initialize())
         logger.info("Server context initialized successfully.")
     except Exception as e:
-        logger.error(f"Failed to initialize server context: {e}")
+        logger.error("Failed to initialize server context ({})", type(e).__name__)
         sys.exit(1)  # Exit if initialization fails
 
     # Run the Uvicorn server
@@ -172,6 +176,8 @@ def run(console_log_level: str):
 
 
 if __name__ == "__main__":
+    # The standalone entrypoint uses the same guard as the Launcher child.
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     args = parse_args()
     console_log_level = "DEBUG" if args.verbose else "INFO"
     if args.verbose:

@@ -198,7 +198,7 @@ def tts_filter(
                             ignore_angle_brackets=config.ignore_angle_brackets,
                         )
 
-                    logger.debug(f"[{display.name}] display: {display.text}")
+                    logger.debug("Display, chars={}", len(display.text))
                     logger.debug(f"[{display.name}] tts: {tts}")
 
                     yield SentenceOutput(

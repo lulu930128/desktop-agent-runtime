@@ -7,8 +7,15 @@ import time
 import json
 import logging
 import re
-import traceback
 from typing import Dict, Any, List, Tuple
+
+class BridgeFailure(RuntimeError):
+    """Only our own reason codes and HTTP status may cross the bridge."""
+
+
+def _failure_reason(error):
+    return str(error) if isinstance(error, BridgeFailure) else type(error).__name__
+
 
 app = FastAPI()
 
@@ -147,7 +154,7 @@ def _has_weird_spoken_chars(text: str) -> bool:
 
 async def translate_openai_to_ja(text: str) -> str:
     if not OPENAI_API_KEY:
-        raise RuntimeError("OPENAI_API_KEY missing in environment.")
+        raise BridgeFailure("OPENAI_API_KEY missing in environment.")
 
     headers = {
         "Authorization": f"Bearer {OPENAI_API_KEY}",
@@ -179,22 +186,22 @@ async def translate_openai_to_ja(text: str) -> str:
         r = await client.post(OPENAI_RESPONSES_URL, headers=headers, json=body)
 
     if r.status_code != 200:
-        raise RuntimeError(f"OpenAI HTTP {r.status_code}: {r.text[:800]}")
+        raise BridgeFailure(f"OpenAI HTTP {r.status_code}")
 
     data = r.json()
     out = _extract_output_text(data).replace("\ufeff", "").strip()
     if not out:
-        raise RuntimeError(f"OpenAI empty output_text. Raw: {json.dumps(data)[:1000]}")
+        raise BridgeFailure("OpenAI empty output_text.")
     return out
 
 
 async def _chat_ollama(system_prompt: str, user_text: str, *, max_tokens: int, temperature: float) -> str:
     if not ENABLE_OLLAMA_FALLBACK:
-        raise RuntimeError("Ollama fallback disabled.")
+        raise BridgeFailure("Ollama fallback disabled.")
     if not OLLAMA_BASE_URL:
-        raise RuntimeError("OLLAMA_BASE_URL missing.")
+        raise BridgeFailure("OLLAMA_BASE_URL missing.")
     if not OLLAMA_MODEL:
-        raise RuntimeError("OLLAMA_MODEL missing.")
+        raise BridgeFailure("OLLAMA_MODEL missing.")
 
     body = {
         "model": OLLAMA_MODEL,
@@ -212,12 +219,12 @@ async def _chat_ollama(system_prompt: str, user_text: str, *, max_tokens: int, t
         r = await client.post(url, json=body)
 
     if r.status_code != 200:
-        raise RuntimeError(f"Ollama HTTP {r.status_code}: {r.text[:800]}")
+        raise BridgeFailure(f"Ollama HTTP {r.status_code}")
 
     data = r.json()
     out = _strip_code_fences(_extract_chat_text(data).replace("\ufeff", ""))
     if not out:
-        raise RuntimeError(f"Ollama empty chat output. Raw: {json.dumps(data)[:1000]}")
+        raise BridgeFailure("Ollama empty chat output.")
     return out
 
 
@@ -240,11 +247,11 @@ async def translate_ollama_to_ja(text: str) -> str:
     )
     out = await _chat_ollama(instructions, text, max_tokens=2048, temperature=0.1)
     if out.strip() == text.strip() and not is_mostly_japanese(out):
-        raise RuntimeError("Ollama returned untranslated non-Japanese text.")
+        raise BridgeFailure("Ollama returned untranslated non-Japanese text.")
     if not contains_kana(out):
-        raise RuntimeError("Ollama output does not look like spoken Japanese.")
+        raise BridgeFailure("Ollama output does not look like spoken Japanese.")
     if _has_weird_spoken_chars(out):
-        raise RuntimeError("Ollama output contains unexpected characters.")
+        raise BridgeFailure("Ollama output contains unexpected characters.")
     return out
 
 
@@ -259,14 +266,14 @@ async def translate_deeplx_to_ja(text: str) -> str:
         )
 
     if r.status_code == 503:
-        raise RuntimeError("DeepLX upstream 503 (rate-limited / IP blocked).")
+        raise BridgeFailure("DeepLX upstream 503 (rate-limited / IP blocked).")
     if r.status_code >= 400:
-        raise RuntimeError(f"DeepLX HTTP {r.status_code}: {r.text[:300]}")
+        raise BridgeFailure(f"DeepLX HTTP {r.status_code}")
 
     resp = r.json()
     out = (resp.get("data") or resp.get("text") or "").replace("\ufeff", "").strip()
     if not out:
-        raise RuntimeError(f"DeepLX empty output. Raw: {json.dumps(resp)[:800]}")
+        raise BridgeFailure("DeepLX empty output.")
     return out
 
 
@@ -310,9 +317,8 @@ async def _translate_impl(payload: Dict[str, Any]) -> Dict[str, Any]:
         return {"out": out, "provider": f"openai:{OPENAI_MODEL}", "skipped": False, "errors": {}}
 
     except Exception as e:
-        errors["openai"] = str(e)
+        errors["openai"] = _failure_reason(e)
         logger.error("OpenAI translate failed: %s", errors["openai"])
-        logger.debug(traceback.format_exc())
 
     # 4) Fallback: Ollama
     if ENABLE_OLLAMA_FALLBACK:
@@ -321,9 +327,8 @@ async def _translate_impl(payload: Dict[str, Any]) -> Dict[str, Any]:
             last.update({"text": text, "ts": now, "data": out})
             return {"out": out, "provider": f"ollama:{OLLAMA_MODEL}", "skipped": False, "errors": errors}
         except Exception as e:
-            errors["ollama"] = str(e)
+            errors["ollama"] = _failure_reason(e)
             logger.error("Ollama translate failed: %s", errors["ollama"])
-            logger.debug(traceback.format_exc())
 
     # 5) Optional fallback: DeepLX
     if ENABLE_DEEPLX_FALLBACK:
@@ -332,9 +337,8 @@ async def _translate_impl(payload: Dict[str, Any]) -> Dict[str, Any]:
             last.update({"text": text, "ts": now, "data": out})
             return {"out": out, "provider": "deeplx", "skipped": False, "errors": errors}
         except Exception as e:
-            errors["deeplx"] = str(e)
+            errors["deeplx"] = _failure_reason(e)
             logger.error("DeepLX translate failed: %s", errors["deeplx"])
-            logger.debug(traceback.format_exc())
 
     # 6) Ultimate fallback: return original
     last.update({"text": text, "ts": now, "data": text})
@@ -649,7 +653,7 @@ def _prepare_spoken_output(
     ja, hits = _cleanup_spoken_ja(out, pronunciation_entries or [])
     issue = _spoken_japanese_quality_issue(ja)
     if issue:
-        raise RuntimeError(f"low-quality spoken Japanese ({issue}): {ja[:200]!r}")
+        raise BridgeFailure(f"low-quality spoken Japanese ({issue})")
     return ja, hits
 
 
@@ -681,7 +685,7 @@ async def render_openai_spoken_short(
     Uses ONE OpenAI call to generate short spoken Japanese + emotion classification.
     """
     if not OPENAI_API_KEY:
-        raise RuntimeError("OPENAI_API_KEY missing in environment.")
+        raise BridgeFailure("OPENAI_API_KEY missing in environment.")
 
     headers = {
         "Authorization": f"Bearer {OPENAI_API_KEY}",
@@ -754,13 +758,13 @@ async def render_openai_spoken_short(
             r = await client.post(OPENAI_RESPONSES_URL, headers=headers, json=body)
 
         if r.status_code != 200:
-            raise RuntimeError(f"OpenAI HTTP {r.status_code}: {r.text[:800]}")
+            raise BridgeFailure(f"OpenAI HTTP {r.status_code}")
 
         data = r.json()
         out_raw = _extract_output_text(data).replace("\ufeff", "").strip()
         if not out_raw:
-            raise RuntimeError(
-                f"OpenAI empty output_text for render_spoken. Raw: {json.dumps(data)[:1000]}"
+            raise BridgeFailure(
+                "OpenAI empty output_text for render_spoken."
             )
         return out_raw, _safe_json_parse(out_raw)
 
@@ -774,7 +778,7 @@ async def render_openai_spoken_short(
         if is_mostly_japanese(out_raw):
             ja = out_raw
         else:
-            raise RuntimeError(f"render_spoken returned no ja. Raw={out_raw[:200]!r}")
+            raise BridgeFailure("render_spoken returned no ja.")
 
     if emo not in EMOTION_KEYS:
         emo = "neutral"
@@ -814,12 +818,12 @@ async def render_openai_spoken_short(
                 quality_issue = ""
                 repaired = True
             else:
-                logger.warning("Speech repair still failed: reason=%s ja=%r", repair_issue, repair_ja[:200])
+                logger.warning("Speech repair still failed: reason=%s", repair_issue)
         except Exception as exc:
-            logger.warning("Speech repair failed: %s", exc)
+            logger.warning("Speech repair failed: %s", _failure_reason(exc))
 
     if quality_issue:
-        raise RuntimeError(f"render_spoken produced low-quality Japanese ({quality_issue}): {ja[:200]!r}")
+        raise BridgeFailure(f"render_spoken produced low-quality Japanese ({quality_issue})")
 
     # Hard truncate to prevent long TTS queues
     if len(ja) > SPOKEN_MAX_CHARS * 2:
@@ -894,7 +898,7 @@ async def render_spoken(req: Request):
             out, hits = _prepare_spoken_output(text, pronunciation_entries)
             return json_utf8({"code": 200, "data": out, "emotion": "neutral", "provider": "skip-ja", "pronunciation_hits": hits})
         except Exception as e:
-            errors["skip_ja"] = str(e)
+            errors["skip_ja"] = _failure_reason(e)
 
     # Primary: OpenAI render spoken short
     try:
@@ -912,9 +916,8 @@ async def render_spoken(req: Request):
             "speech_repaired": bool(obj.get("repaired")),
         })
     except Exception as e:
-        errors["openai"] = str(e)
+        errors["openai"] = _failure_reason(e)
         logger.error("OpenAI render_spoken failed: %s", errors["openai"])
-        logger.debug(traceback.format_exc())
 
     # Fallback: Ollama translate only
     if ENABLE_OLLAMA_FALLBACK:
@@ -922,33 +925,31 @@ async def render_spoken(req: Request):
             out = await translate_ollama_to_ja(text)
             out, hits = _prepare_spoken_output(out, pronunciation_entries)
             if not _is_short_translate_only_fallback(text, out):
-                raise RuntimeError("translate_only fallback is too long for spoken output.")
+                raise BridgeFailure("translate_only fallback is too long for spoken output.")
             return json_utf8({"code": 200, "data": out, "emotion": "neutral", "provider": f"ollama:{OLLAMA_MODEL}:translate_only", "pronunciation_hits": hits, "errors": errors})
         except Exception as e:
-            errors["ollama_translate"] = str(e)
+            errors["ollama_translate"] = _failure_reason(e)
             logger.error("Ollama translate_only failed: %s", errors["ollama_translate"])
-            logger.debug(traceback.format_exc())
 
     # Fallback: OpenAI translate only (no emotion)
     try:
         out = await translate_openai_to_ja(text)
         out, hits = _prepare_spoken_output(out, pronunciation_entries)
         if not _is_short_translate_only_fallback(text, out):
-            raise RuntimeError("translate_only fallback is too long for spoken output.")
+            raise BridgeFailure("translate_only fallback is too long for spoken output.")
         return json_utf8({"code": 200, "data": out, "emotion": "neutral", "provider": f"openai:{OPENAI_MODEL}:translate_only", "pronunciation_hits": hits, "errors": errors})
     except Exception as e:
-        errors["translate_only"] = str(e)
+        errors["translate_only"] = _failure_reason(e)
         logger.error("Fallback translate_only failed: %s", errors["translate_only"])
-        logger.debug(traceback.format_exc())
 
     if ENABLE_DEEPLX_FALLBACK:
         try:
             out = await translate_deeplx_to_ja(text)
             out, hits = _prepare_spoken_output(out, pronunciation_entries)
             if not _is_short_translate_only_fallback(text, out):
-                raise RuntimeError("translate_only fallback is too long for spoken output.")
+                raise BridgeFailure("translate_only fallback is too long for spoken output.")
             return json_utf8({"code": 200, "data": out, "emotion": "neutral", "provider": "deeplx", "pronunciation_hits": hits, "errors": errors})
         except Exception as e:
-            errors["deeplx"] = str(e)
+            errors["deeplx"] = _failure_reason(e)
 
     return json_utf8({"code": 200, "data": "", "emotion": "neutral", "provider": "blocked-low-quality", "pronunciation_hits": [], "errors": errors})

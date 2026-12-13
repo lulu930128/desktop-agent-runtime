@@ -185,7 +185,7 @@ class HumeAIAgent(AgentInterface):
 
             async for message in self._ws:
                 self._reset_idle_timer()
-                logger.debug(f"Received message: {message}")
+                logger.debug("Provider message received")
                 try:
                     response_data = json.loads(message)
                     msg_type = response_data.get("type")

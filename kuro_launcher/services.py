@@ -3,8 +3,6 @@ import json
 import shutil
 from pathlib import Path
 from typing import Optional, Dict, Tuple, Any
-import subprocess
-import textwrap
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -16,34 +14,7 @@ from .utils import (
     port_is_open,
     read_yaml_file,
     sanitize_ascii,
-    windows_hidden_subprocess_kwargs,
 )
-
-
-def _probe_llm_import(python_llm: str, open_llm_dir: Path, env: dict, logger_cb):
-    code = textwrap.dedent(r"""
-    import os, sys
-    print("PY_EXE=", sys.executable)
-    print("CWD=", os.getcwd())
-    try:
-        import src.open_llm_vtuber.tts.gpt_sovits_tts as m
-        print("GPT_SOVITS_TTS_FILE=", getattr(m, "__file__", "<no __file__>"))
-    except Exception as e:
-        print("IMPORT_ERR=", repr(e))
-    """).strip()
-
-    r = subprocess.run(
-        [python_llm, "-c", code],
-        cwd=str(open_llm_dir),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=10,
-        **windows_hidden_subprocess_kwargs(),
-    )
-    out = (r.stdout or "") + (r.stderr or "")
-    logger_cb(f"[{log_ts()}] [LLM-PY-PROBE]\n{out}")
-
 
 
 def start_bridge(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str | None = None) -> Optional[ManagedProc]:
@@ -364,7 +335,6 @@ def start_llm(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str, core_e
     env["KURO_MEMORY_ROOT"] = str((Path(cfg.open_llm_dir) / "memories").resolve())
     env["KURO_LAUNCHER_SETTINGS_FILE"] = str(cfg.config_path.resolve())
 
-    _probe_llm_import(python_llm, Path(cfg.open_llm_dir), env, logger_cb)
 
     # 讓 launcher 起的 python 優先 import repo 版本（避免吃到 site-packages 舊版）
     repo_src = str(Path(cfg.open_llm_dir) / "src")

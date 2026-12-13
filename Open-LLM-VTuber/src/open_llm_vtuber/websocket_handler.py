@@ -1064,9 +1064,9 @@ class WebSocketHandler:
                     logger.error("Invalid JSON received")
                     continue
                 except Exception as e:
-                    logger.error(f"Error processing message: {e}")
+                    logger.error(f"Error processing message ({type(e).__name__})")
                     await websocket.send_text(
-                        json.dumps({"type": "error", "message": str(e)})
+                        json.dumps({"type": "error", "message": "message_processing_failed"})
                     )
                     continue
 
@@ -1074,7 +1074,7 @@ class WebSocketHandler:
             logger.info(f"Client {client_uid} disconnected")
             raise
         except Exception as e:
-            logger.error(f"Fatal error in WebSocket communication: {e}")
+            logger.error(f"Fatal error in WebSocket communication ({type(e).__name__})")
             raise
 
     async def _route_message(
@@ -1532,4 +1532,4 @@ class WebSocketHandler:
         try:
             await websocket.send_json({"type": "heartbeat-ack"})
         except Exception as e:
-            logger.error(f"Error sending heartbeat acknowledgment: {e}")
+            logger.error(f"Error sending heartbeat acknowledgment ({type(e).__name__})")
