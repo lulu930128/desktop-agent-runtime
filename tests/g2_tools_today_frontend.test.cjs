@@ -6,7 +6,7 @@ const source = fs.readFileSync('devtools/original-git-web-host-20261010/frontend
 const compiled = ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;
 const loaded = {exports:{}};
 new Function('exports','module',compiled)(loaded.exports,loaded);
-const {sourceCopy,reasonLabel,saveToolSetting,validToolSettings} = loaded.exports;
+const {sourceCopy,reasonLabel,saveToolSetting,validToolSettings,toolAccessNotice} = loaded.exports;
 const policy = JSON.parse(fs.readFileSync('Open-LLM-VTuber/tool_policy.json','utf8'));
 const initial = {ok:true,contract:'kuro.tool-policy-settings.v1',digest:'a'.repeat(64),runtime_adoption:'UNVERIFIED',confirmation_available:false,
   catalog:{toolNames:Object.keys(policy.tools),groups:Object.fromEntries(Object.keys(policy.tools).map(name=>[name.split('::')[0],'測試服務']))},
@@ -102,4 +102,16 @@ test('Core OMI cache settings require a scoped read-only consumer and report usa
   assert.match(sourceCopy(row),/上漲 710 家.*下跌 27 家.*持平 0 家.*上限/);
   assert.doesNotMatch(sourceCopy(row),/待辦/);
   assert.match(reasonLabel("omi_not_decision_usable"),/不可作為交易決策/);
+});
+
+test('tool status describes the current role independently of the shared policy', () => {
+  const notice = (state, extra = {}) => toolAccessNotice({
+    ...initial, access: { actor: 'third', name: 'Iris', state }, ...extra,
+  });
+  assert.match(notice('disabled'), /Iris.*未啟用 MCP.*共用政策/);
+  assert.match(notice('unselected'), /未選用 MCP/);
+  assert.match(notice('unavailable'), /無法讀取/);
+  assert.doesNotMatch(notice('unavailable'), /未啟用|配對後/);
+  assert.match(notice('ready', {runtime_adoption:'MATCHED',confirmation_available:true}), /Iris.*已配對/);
+  assert.doesNotMatch(notice('ready', {inventory_error:'private body'}), /private body/);
 });

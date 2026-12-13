@@ -103,6 +103,42 @@ class DesktopOptionsTests(unittest.TestCase):
         self.assertEqual(post.call_count, 1)
 
 
+class InventoryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_settings_mode_does_not_turn_disabled_access_into_live_tools(self):
+        from open_llm_vtuber.routes import init_client_ws_route
+
+        context = Mock(tool_manager=None, tool_executor=None)
+        role = context.character_config
+        role.conf_uid, role.character_name = "peer", "Peer"
+        basic = role.agent_config.agent_settings.basic_memory_agent
+        basic.use_mcpp, basic.mcp_enabled_servers = False, ["service"]
+        handler = Mock(client_contexts={"id": context})
+        handler._resolve_launcher_target.return_value = ("id", ["id"], None)
+        with patch("open_llm_vtuber.routes.WebSocketHandler", return_value=handler):
+            api = init_client_ws_route(Mock())
+        inventory, = [r.endpoint for r in api.routes if r.path == "/launcher/tool-inventory"]
+        request = {"target_client_uid": "id"}
+        response = await inventory(request)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(json.loads(response.body)["error"], "mcp_unavailable")
+        request["settings_view"] = True
+        inactive = await inventory(request)
+        self.assertEqual(inactive["access"]["state"], "disabled")
+        self.assertFalse(inactive["tools"])
+        self.assertFalse(inactive["services"])
+
+        def changed():
+            handler.client_contexts["id"] = Mock()
+
+        basic.use_mcpp = True
+        context.tool_manager = Mock(refresh_changed=AsyncMock(side_effect=changed))
+        context.tool_executor = Mock()
+        response = await inventory(request)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(json.loads(response.body)["error"], "tool_context_changed")
+        context.tool_executor.inventory.assert_not_called()
+
+
 class DesktopTests(unittest.IsolatedAsyncioTestCase):
     async def test_late_ack_wrong_actor_and_single_renderer_failure(self):
         a, b = AsyncMock(), AsyncMock()

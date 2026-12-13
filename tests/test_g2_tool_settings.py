@@ -31,6 +31,38 @@ class ToolSettingsTests(unittest.TestCase):
     def payload(self, enabled=False, name=None):
         return {'name': name or self.name, 'enabled': enabled, 'expectedDigest': self.store.read()['digest']}
 
+    def test_view_without_a_live_client_never_falls_back_to_the_primary_inventory(self):
+        from kuro_launcher.qt_controller import QtLauncherController
+        controller = QtLauncherController.__new__(QtLauncherController)
+        controller._post_llm_launcher = Mock(return_value={"ok":True, "client_uid":"other", "tools":[]})
+        self.assertEqual(controller._tool_inventory(""), {"error":"no_active_session"})
+        controller._post_llm_launcher.assert_not_called()
+        self.assertEqual(controller._tool_inventory("target"), {"error":"tool_context_changed"})
+        controller._post_llm_launcher.assert_called_once_with(
+            "/launcher/tool-inventory", {"target_client_uid":"target", "settings_view":True})
+
+    def test_inactive_character_needs_no_restart_and_cannot_use_global_policy_alone(self):
+        from open_llm_vtuber.routes import _tool_access
+        context = Mock(tool_manager=None, tool_executor=None)
+        role = context.character_config
+        role.conf_uid, role.character_name = "third", "New character"
+        basic = role.agent_config.agent_settings.basic_memory_agent
+        for enabled, servers, state in (
+            (False, ["kuro-web"], "disabled"), (True, [], "unselected"),
+            (True, ["kuro-web"], "unavailable"),
+        ):
+            basic.use_mcpp, basic.mcp_enabled_servers = enabled, servers
+            access = _tool_access(context)
+            self.assertEqual(access, {"actor":"third", "name":"New character", "state":state})
+            result = self.store.read({"access":access, "tools":[], "services":{}})
+            self.assertTrue(any(row["enabled"] for row in result["tools"]))
+            self.assertFalse(any(row["allowed"] for row in result["tools"]))
+            self.assertFalse(result["confirmation_available"])
+            if state != "unavailable":
+                self.assertFalse(result["restart_required"])
+        context.tool_manager, context.tool_executor = Mock(), Mock()
+        self.assertEqual(_tool_access(context)["state"], "ready")
+
     def test_all_registered_disable_restore_preserves_modes_constraints_and_reload_contract(self):
         original = json.loads(self.original)
         self.assertGreaterEqual(len(CATALOG), 24)

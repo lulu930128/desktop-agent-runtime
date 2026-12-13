@@ -14,6 +14,23 @@ from .websocket_handler import WebSocketHandler
 from .proxy_handler import ProxyHandler
 
 
+def _tool_access(context):
+    """Report only loaded identity and configuration. A policy row is not a grant."""
+    role = context.character_config
+    basic = role.agent_config.agent_settings.basic_memory_agent
+    if basic is None:
+        state = "unavailable"
+    elif not basic.use_mcpp:
+        state = "disabled"
+    elif not basic.mcp_enabled_servers:
+        state = "unselected"
+    elif not context.tool_manager or not context.tool_executor:
+        state = "unavailable"
+    else:
+        state = "ready"
+    return {"actor": role.conf_uid, "name": role.character_name, "state": state}
+
+
 def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
     """
     Create and return API routes for handling the `/client-ws` WebSocket connections.
@@ -216,10 +233,21 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
         if error or not uid:
             return JSONResponse({"ok": False, "error": error or "no_active_session"}, status_code=409)
         context = ws_handler.client_contexts.get(uid)
+        view = payload.get("settings_view") is True
+        access = _tool_access(context) if view and context else None
+        if access and access["state"] != "ready":
+            return {"ok": True, "client_uid": uid, "access": access, "tools": [], "services": {}}
         if not context or not context.tool_manager or not context.tool_executor:
             return JSONResponse({"ok": False, "error": "mcp_unavailable"}, status_code=409)
-        await context.tool_manager.refresh_changed()
-        return {"ok": True, "client_uid": uid, **context.tool_executor.inventory()}
+        manager, executor = context.tool_manager, context.tool_executor
+        await manager.refresh_changed()
+        if (ws_handler.client_contexts.get(uid) is not context or context.tool_manager is not manager
+                or context.tool_executor is not executor or (access and access != _tool_access(context))):
+            return JSONResponse({"ok": False, "error": "tool_context_changed"}, status_code=409)
+        result = {"ok": True, "client_uid": uid, **executor.inventory()}
+        if access:
+            result["access"] = access
+        return result
 
     @router.post("/launcher/refresh-memory")
     async def launcher_refresh_memory(payload: dict):

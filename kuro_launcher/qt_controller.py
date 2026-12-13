@@ -1319,8 +1319,16 @@ class QtLauncherController:
         return result
 
     def _tool_inventory(self, client_uid=None):
+        # None is the legacy request for a default session. A disconnected
+        # view has an empty client and must never borrow the primary's tools.
+        if client_uid == "":
+            return {"error": "no_active_session"}
         try:
-            return self._post_llm_launcher("/launcher/tool-inventory", {"target_client_uid": client_uid})
+            result = self._post_llm_launcher("/launcher/tool-inventory",
+                                             {"target_client_uid": client_uid, "settings_view": True})
+            if client_uid and result.get("client_uid") != client_uid:
+                return {"error": "tool_context_changed"}
+            return result
         except (ValueError, OSError, RuntimeError) as exc:
             return {"error": str(exc)}
 

@@ -467,9 +467,13 @@ class QtOwnerAdapter:
         if method == "updateAssistantSettings":
             return {"ok": True, **c.update_assistant_settings(p["settings"], p["expectedRevision"])}
         if method == "getTools":
-            return {"ok": True, **c.read_tool_policy_summary(context["identity"].get("client")),
-                    "events": context["chat"].get("timeline", [])}
-        if method == "updateToolPolicy": return {"ok": True, **c.update_tool_policy(p, context["identity"].get("client"))}
+            scope = context["identity"]
+            policy = c.read_tool_policy_summary(scope.get("client") or "")
+            if policy.get("access", {}).get("actor", scope["actor"]) != scope["actor"]:
+                return error("tool_context_changed")
+            return {"ok": True, **policy, "events": context["chat"].get("timeline", [])}
+        if method == "updateToolPolicy":
+            return {"ok": True, **c.update_tool_policy(p, context["identity"].get("client") or "")}
         if method == "getProfile":
             active = context["effective"]
             actor = active["actor"]

@@ -713,9 +713,21 @@ export function deliveryLabel(event: any): string {
   return '';
 }
 
+export function toolAccessNotice(snapshot: any): string {
+  if (snapshot.preview) return '隔離預覽 · 正式服務清單與隔離呼叫紀錄';
+  const access = snapshot.access;
+  const name = access?.name ? access.name + ' ' : '目前角色';
+  if (access?.state === 'disabled') return name + '未啟用 MCP。變更共用政策不會啟用此角色的工具。';
+  if (access?.state === 'unselected') return name + '未選用 MCP 服務。下方僅列共用政策。';
+  if (access?.state === 'unavailable' || snapshot.inventory_error)
+    return name + '目前無法讀取工具清單。下方僅列共用政策。';
+  return name + (snapshot.runtime_adoption === 'MATCHED' ? '使用目前的工具政策。' : '的執行中政策版本待核對。')
+    + (snapshot.confirmation_available ? '已配對 Qt 原生核准。' : '需核准的操作會在配對後才送出。');
+}
+
 export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>): () => void {
   let panel: HTMLElement | null = null, snapshot: any = null, busy = false, generation = 0;
-  let message = '尚未讀取工具設定。';
+  let message = '尚未讀取工具設定。', needsRead = true;
   const folds = new Map<string,boolean>();
   const diagnostics = new Map<string,boolean>();
   const sync = () => {
@@ -730,6 +742,7 @@ export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>)
   };
   const fill = () => {
     if (!panel || !snapshot) return;
+    panel.dataset.actor = snapshot.access?.actor || '';
     panel.querySelectorAll<HTMLDetailsElement>('[data-tool-service]').forEach(d => folds.set(d.dataset.toolService!,d.open));
     panel.querySelectorAll<HTMLDetailsElement>('[data-tool-diagnostic]').forEach(d => diagnostics.set(d.dataset.toolDiagnostic!,d.open));
     const focused = (document.activeElement as HTMLElement | null)?.dataset.toolToggle;
@@ -749,8 +762,13 @@ export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>)
       const rows = snapshot.tools.filter((r: any) => r.service === service);
       const group = element('details','','owner-tool-group'); group.dataset.toolService = service; group.open = folds.get(service) ?? false;
       const summary = element('summary'); const heading = element('span', snapshot.catalog.groups[service] || service, 'owner-tool-heading');
-      summary.append(heading, element('span', snapshot.services?.[service]?.connected ? `發現 ${snapshot.services[service].count} · 可呼叫 ${rows.filter((r: any) => r.allowed).length}` : (snapshot.services?.[service]?.reason || '尚無連線紀錄'), 'owner-tool-count'));
+      const source = snapshot.services?.[service];
+      const count = source?.connected ? `發現 ${source.count} · 可呼叫 ${rows.filter((r: any) => r.allowed).length}`
+        : source?.reason === 'not_configured' ? '未設定服務' : source?.reason || '僅列共用政策';
+      summary.append(heading, element('span', count, 'owner-tool-count'));
       group.append(summary); group.addEventListener('toggle', () => folds.set(service,group.open));
+      if (service === 'memory-core') group.append(element('p',
+        '這是一般記憶工具。個人經歷的讀取與形成依角色、專案及各自授權另行設定。', 'owner-tool-policy'));
       const scope = snapshot.services?.[service]?.scope;
       if (scope) group.append(element('p',
         [scope.mode, scope.write_enabled === true ? '來源已授權寫入' : scope.write_enabled === false ? '來源未授權寫入' : '寫入權限未知',
@@ -758,19 +776,19 @@ export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>)
       for (const row of rows) {
         const item = element('div','','owner-tool-row');
         const copy = element('div','','owner-tool-copy'); copy.append(element('h3',row.label),element('p',row.description,'owner-tool-purpose'));
-        const policy = !row.enabled ? '已停用' : row.mode === 'confirm'
+        const policy = !row.enabled ? '共用政策已停用' : !source?.connected ? '共用政策已啟用' : row.mode === 'confirm'
           ? (snapshot.confirmation_available === true
             ? '需由 Qt 逐次核准'
             : '核准連線尚未配對。請使用原啟動器，或由同一啟動器啟動後端後重新連線。') : row.mode === 'read_only'
           ? '受限唯讀' : row.mode === 'owner' ? '依來源授權' : '政策封鎖';
-        copy.append(element('p', [policy, ({read:'讀取',write:'寫入',destructive:'破壞性操作',owner_defined:'來源未標示操作類型'} as Record<string,string>)[row.operation], row.allowed ? '可呼叫' : row.reason_code].filter(Boolean).join(' · '),'owner-tool-policy'));
+        copy.append(element('p', [policy, ({read:'讀取',write:'寫入',destructive:'破壞性操作',owner_defined:'來源未標示操作類型'} as Record<string,string>)[row.operation], row.allowed ? '可呼叫' : source?.connected ? row.reason_code : ''].filter(Boolean).join(' · '),'owner-tool-policy'));
         const diagnostic = element('details','','owner-diagnostic'); diagnostic.dataset.toolDiagnostic = row.name;
         diagnostic.open = diagnostics.get(row.name) ?? false;
         diagnostic.append(element('summary','診斷資料'),
           element('code',`${row.name} · mode=${row.mode} · ${row.reason_code}`)); copy.append(diagnostic);
-        const label = element('label', '啟用', 'owner-tool-toggle');
+        const label = element('label', '共用政策', 'owner-tool-toggle');
         const input = element('input'); input.type = 'checkbox'; input.dataset.toolToggle = row.name;
-        input.setAttribute('aria-label',`啟用${row.label}`); input.checked = row.enabled;
+        input.setAttribute('aria-label',`在共用政策啟用${row.label}`); input.checked = row.enabled;
         input.addEventListener('change', async () => {
           if (busy || !snapshot) return;
           const enabled = input.checked, before = snapshot, expected = generation;
@@ -779,13 +797,16 @@ export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>)
             const result = await saveToolSetting(transport,before,row.name,enabled);
             if (expected !== generation) return;
             if (validToolSettings(result)) {
-              snapshot = result; fill(); message = '儲存成功並已讀回；執行環境尚未驗證採用。請自行重啟後驗證，這裡不會重啟服務。';
+              snapshot = result; fill(); message = '共用政策儲存成功並已讀回。' + toolAccessNotice(result);
             } else {
               snapshot = null;
               message = result?.cancelled ? '已取消，未儲存；請重新讀取。' : '無法確認儲存結果；請重新讀取。不會自動重送。';
             }
-          } catch { snapshot = null; message = '儲存失敗或結果不明；請重新讀取，不會自動重送。'; }
-          finally { busy = false; sync(); }
+          } catch {
+            if (expected === generation) {
+              snapshot = null; message = '儲存失敗或結果不明。請重新讀取，不會自動重送。';
+            }
+          } finally { if (expected === generation) { busy = false; sync(); } }
         });
         label.prepend(input); item.append(copy,label); group.append(item);
       }
@@ -795,39 +816,50 @@ export function installToolSettings(transport: Pick<OwnerTransport,'call'|'on'>)
   };
   const load = async () => {
     if (busy) return;
-    busy = true; const expected = generation; message = '正在讀取工具政策…'; sync();
+    busy = true; needsRead = false;
+    const expected = generation; message = '正在讀取工具政策…'; sync();
     try {
       const value = await transport.call('getTools');
       if (expected !== generation) return;
       snapshot = validToolSettings(value) ? value : null;
       if (snapshot) {
         fill();
-        message = snapshot.preview ? '隔離預覽 · 正式服務清單與隔離呼叫紀錄'
-          : (snapshot.runtime_adoption === 'MATCHED' ? '執行中的工具政策版本一致。' : (snapshot.inventory_error || '執行中的政策版本尚待確認。'))
-            + (snapshot.confirmation_available ? '目前對話已配對 Qt 原生核准。'
-              : '目前尚未確認 Qt 核准連線。需核准的操作會在配對後才送出。');
+        message = toolAccessNotice(snapshot);
       }
       else message = '工具政策不可用或不符合契約；控制已停用。';
-    } catch { snapshot = null; message = '讀取失敗；控制已停用。'; }
-    finally { busy = false; sync(); }
+    } catch {
+      if (expected === generation) { snapshot = null; message = '讀取失敗。控制已停用。'; }
+    } finally { if (expected === generation) { busy = false; sync(); } }
   };
-  transport.on('onIdentityChange', () => { generation++; snapshot = null; message = '工作階段變更；請重新讀取。'; sync(); });
-  return () => {
+  const project = () => {
     if (document.querySelector('.settings-nav-item.is-active strong')?.textContent !== '工具與權限') return;
     const content = document.querySelector<HTMLElement>('.settings-content'); if (!content) return;
     const original = [...content.querySelectorAll<HTMLElement>('.settings-group')].find(g => !g.dataset.ownerToolSettings
       && g.querySelector('h2')?.textContent === '工具與權限');
     if (!panel) {
       panel = element('section','','settings-group owner-tool-settings'); panel.dataset.ownerToolSettings = 'true';
-      panel.append(element('h2','工具與權限'),element('p','展開服務查看來源宣告的操作類型、可呼叫狀態與原因。','settings-note'));
+      panel.append(element('h2','工具與權限'), element('p',
+        '開關會修改桌面共用政策。可呼叫數量依目前角色的服務設定和來源授權而定。', 'settings-note'));
       const status = element('p','','settings-note'); status.dataset.toolStatus = 'true'; status.setAttribute('role','status'); status.setAttribute('aria-live','polite');
       const reload = element('button','重新讀取','quiet-button'); reload.type = 'button'; reload.dataset.toolReload = 'true'; reload.addEventListener('click',() => { void load(); });
       const groups = element('div'); groups.dataset.toolGroups = 'true'; panel.append(status,reload,groups);
-      content.prepend(panel); void load();
+      content.prepend(panel);
     }
     if (original) original.replaceWith(panel);
     else if (!panel.isConnected) content.prepend(panel);
+    if (needsRead) void load();
   };
+  transport.on('onIdentityChange', () => {
+    generation++; snapshot = null; busy = false; needsRead = true;
+    message = '正在切換工具清單…';
+    // Remove the preceding agent's history before the new request can resolve.
+    if (panel) {
+      delete panel.dataset.actor;
+      panel.querySelector('[data-tool-groups]')!.replaceChildren();
+    }
+    sync(); queueMicrotask(project);
+  });
+  return project;
 }
 
 const sourceNames: Record<string,string> = {japanese_study:'日文學習',english_study:'英文學習',mail:'Gmail 郵件',omi:'OMI 市場觀測',study:'舊版學習來源'};

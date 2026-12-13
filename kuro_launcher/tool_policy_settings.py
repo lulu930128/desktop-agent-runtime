@@ -122,13 +122,16 @@ class ToolPolicySettings:
                 'allowed': source.get('allowed', False), 'reason': decision.reason,
                 'reason_code': source.get('reason_code', services.get(service, {}).get('reason') or 'not_discovered'),
             })
+        access = inventory.get('access') or {}
+        inactive = access.get('state') in {'disabled', 'unselected'}
         return {'contract': CONTRACT, 'default_mode': policy.default_mode, 'tools': records,
+                'access': access,
                 'services': services, 'inventory_error': inventory.get('error', ''),
                 'catalog': {'toolNames': [r['name'] for r in records], 'groups': {**GROUPS, **{r['service']: r['serviceLabel'] for r in records}}},
                 'confirmation_available': bool(inventory.get('confirmation_available')),
                 'settings_confirmation_required': True,
                 'runtime_adoption': ('MATCHED' if inventory.get('policy_digest') == policy.digest else 'UNVERIFIED'),
-                'restart_required': inventory.get('policy_digest') != policy.digest, 'digest': policy.digest}
+                'restart_required': not inactive and inventory.get('policy_digest') != policy.digest, 'digest': policy.digest}
 
     def update(self, payload, *, confirmed=False, inventory=None):
         validate_change(payload)
