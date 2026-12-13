@@ -1,0 +1,351 @@
+{
+  "revision": "3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376",
+  "corpus_sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4",
+  "license": "CC BY-NC 4.0",
+  "encoder": "4643b697e080728286a2344df54c1b10447ddc693f0fd212542c9b37ee5efda3",
+  "reranker": "6c2513767fb63d008a4377bef7a7a3555433d9436342bb53e35a3a72ffc52d4b",
+  "protocol": {
+    "source": "https://github.com/snap-research/locomo/tree/3eb6f2c585f5e1699204e3c3bdf7adc5c28cb376",
+    "credit": "Maharana et al. 2024",
+    "max_snippets": 4,
+    "token_budget": 520,
+    "seed": 0,
+    "dev_conversations": 3,
+    "held_out_conversations": 7,
+    "unscored": 9,
+    "delta_from": "quotes1 minus quality1. First three conversations for development. Last seven were used in earlier evaluations. Measures source retrieval only, not answer correctness. Wall times with varying background load are not paired.",
+    "metrics": "Percent macro recall and precision on annotated source spans. Time is wall-clock milliseconds per search including cold queries."
+  },
+  "arms": {
+    "quality1": {
+      "seconds": 425.967,
+      "receipt_sha256": "3cc9d93c480c58bbbf4775940b541b52c5443be8f0673cc5192291b57f0edc41",
+      "dev": {
+        "all": {
+          "count": 494,
+          "recall": 58.995,
+          "precision": 18.002,
+          "complete": 274,
+          "missing": 181
+        },
+        "multi": {
+          "count": 73,
+          "recall": 30.731,
+          "precision": 12.753,
+          "complete": 8,
+          "missing": 32
+        },
+        "p95_ms": 229.75,
+        "p50_ms": 137.16
+      },
+      "test": {
+        "all": {
+          "count": 1483,
+          "recall": 62.463,
+          "precision": 19.182,
+          "complete": 850,
+          "missing": 458
+        },
+        "multi": {
+          "count": 208,
+          "recall": 29.413,
+          "precision": 14.928,
+          "complete": 16,
+          "missing": 81
+        },
+        "p95_ms": 225.28,
+        "p50_ms": 160.25
+      },
+      "all": {
+        "all": {
+          "count": 1977,
+          "recall": 61.596,
+          "precision": 18.887,
+          "complete": 1124,
+          "missing": 639
+        },
+        "multi": {
+          "count": 281,
+          "recall": 29.755,
+          "precision": 14.363,
+          "complete": 24,
+          "missing": 113
+        },
+        "p95_ms": 226.19,
+        "p50_ms": 155.15
+      }
+    },
+    "quotes1": {
+      "seconds": 679.756,
+      "receipt_sha256": "e523a11cd50f5acdde925de38bd4d89ea5406115c3c0930c8e806870273bb0ec",
+      "dev": {
+        "all": {
+          "count": 494,
+          "recall": 68.111,
+          "precision": 20.429,
+          "complete": 315,
+          "missing": 133
+        },
+        "multi": {
+          "count": 73,
+          "recall": 35.571,
+          "precision": 16.205,
+          "complete": 8,
+          "missing": 26
+        },
+        "p95_ms": 313.74,
+        "p50_ms": 258.52
+      },
+      "test": {
+        "all": {
+          "count": 1483,
+          "recall": 64.14,
+          "precision": 19.646,
+          "complete": 872,
+          "missing": 431
+        },
+        "multi": {
+          "count": 208,
+          "recall": 31.381,
+          "precision": 16.247,
+          "complete": 14,
+          "missing": 72
+        },
+        "p95_ms": 379.32,
+        "p50_ms": 292.53
+      },
+      "all": {
+        "all": {
+          "count": 1977,
+          "recall": 65.132,
+          "precision": 19.842,
+          "complete": 1187,
+          "missing": 564
+        },
+        "multi": {
+          "count": 281,
+          "recall": 32.47,
+          "precision": 16.236,
+          "complete": 22,
+          "missing": 98
+        },
+        "p95_ms": 375.97,
+        "p50_ms": 280.48
+      }
+    }
+  },
+  "paired": {
+    "1": {
+      "count": 281,
+      "retained": 15,
+      "newly_complete": 7,
+      "lost_complete": 9,
+      "recall_pp": 2.715
+    },
+    "2": {
+      "count": 320,
+      "retained": 191,
+      "newly_complete": 27,
+      "lost_complete": 8,
+      "recall_pp": 5.469
+    },
+    "3": {
+      "count": 89,
+      "retained": 19,
+      "newly_complete": 2,
+      "lost_complete": 3,
+      "recall_pp": -2.313
+    },
+    "4": {
+      "count": 841,
+      "retained": 533,
+      "newly_complete": 69,
+      "lost_complete": 42,
+      "recall_pp": 3.072
+    },
+    "5": {
+      "count": 446,
+      "retained": 281,
+      "newly_complete": 43,
+      "lost_complete": 23,
+      "recall_pp": 4.709
+    },
+    "all": {
+      "count": 1977,
+      "retained": 1039,
+      "newly_complete": 148,
+      "lost_complete": 85,
+      "recall_pp": 3.536
+    }
+  },
+  "lost_complete_source_spans": {
+    "all": {
+      "questions": 85,
+      "relative_gap": 25,
+      "final_pack": 48,
+      "outside_shortlist": 11,
+      "outside_pool": 2,
+      "token_budget": 1
+    },
+    "multi": {
+      "questions": 9,
+      "relative_gap": 4,
+      "outside_shortlist": 1,
+      "final_pack": 3,
+      "outside_pool": 1
+    }
+  },
+  "local": {
+    "rank4": {
+      "receipt_sha256": "cf0c40b2cdf14347cc948a5ca3baa5b9062a6eed49f74901f93cece39a0ffac2",
+      "profile": {
+        "encoder": true,
+        "reranker": true
+      },
+      "model": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "identity": "88759e0c8e8db34f1baf9223c45d7ba1864d722d0ff7aea4bac81eb9d8dda0df",
+      "summary": {
+        "evidence": 12,
+        "positive": 12,
+        "distractors": 4,
+        "snippets": 21,
+        "chars": 8723,
+        "p95_ms": 25.66,
+        "correct": 19,
+        "count": 20,
+        "false_claims": 0,
+        "input": 4072,
+        "output": 67
+      }
+    },
+    "qtnew1": {
+      "receipt_sha256": "a7a2ed449077bbb133e13fb4479d12423f8a575ff07fc7324611ae5cfe12a490",
+      "profile": {
+        "encoder": true,
+        "reranker": true
+      },
+      "model": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "identity": "88759e0c8e8db34f1baf9223c45d7ba1864d722d0ff7aea4bac81eb9d8dda0df",
+      "summary": {
+        "evidence": 12,
+        "positive": 12,
+        "distractors": 4,
+        "snippets": 21,
+        "chars": 8721,
+        "p95_ms": 29.41,
+        "correct": 18,
+        "count": 20,
+        "false_claims": 0,
+        "input": 4070,
+        "output": 64
+      }
+    },
+    "temporal_control": {
+      "digest": "4e427c5892008af1a4d341e2222c7e7d16341214c1a172a1274a64d2eed1c831",
+      "scores": [
+        [
+          [
+            true,
+            false,
+            209,
+            5
+          ],
+          [
+            false,
+            true,
+            209,
+            2
+          ],
+          [
+            false,
+            true,
+            209,
+            2
+          ],
+          [
+            false,
+            true,
+            209,
+            2
+          ],
+          [
+            false,
+            true,
+            209,
+            2
+          ]
+        ],
+        [
+          [
+            false,
+            true,
+            209,
+            2
+          ],
+          [
+            true,
+            false,
+            209,
+            5
+          ],
+          [
+            true,
+            false,
+            209,
+            5
+          ],
+          [
+            true,
+            false,
+            209,
+            5
+          ],
+          [
+            true,
+            false,
+            209,
+            5
+          ]
+        ],
+        [
+          [
+            true,
+            false,
+            209,
+            5
+          ],
+          [
+            true,
+            false,
+            209,
+            5
+          ],
+          [
+            true,
+            false,
+            209,
+            5
+          ],
+          [
+            true,
+            false,
+            209,
+            5
+          ],
+          [
+            true,
+            false,
+            209,
+            5
+          ]
+        ]
+      ]
+    },
+    "control_fields": [
+      "exact",
+      "unknown",
+      "prompt_tokens",
+      "generated_tokens"
+    ]
+  }
+}
