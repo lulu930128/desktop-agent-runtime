@@ -27,6 +27,10 @@ def definitions():
 
 
 class DiscoveryCostTests(unittest.IsolatedAsyncioTestCase):
+    def test_schema_only_provider_has_no_implicit_directory(self):
+        for adapter in (SimpleNamespace(), SimpleNamespace(tools=None), SimpleNamespace(tools=["fake::a"])):
+            self.assertEqual(ToolSelection(adapter, "OpenAI").directory("fake::a"), "")
+
     async def test_near_miss_does_not_load_a_tool_or_mix_same_named_owners(self):
         tools = definitions()
         o, c = ToolAdapter(SimpleNamespace()).format_tools_for_api(tools)

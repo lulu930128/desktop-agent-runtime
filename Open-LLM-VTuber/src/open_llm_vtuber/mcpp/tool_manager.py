@@ -47,11 +47,16 @@ class ToolSelection:
 
     def directory(self, request):
         """Name configured owners and exact wire matches without granting or loading a tool."""
+        # A provider adapter may expose formatted schemas without a local
+        # canonical catalog. Such a turn gets no directory hints or names.
+        catalog = getattr(self.manager, "tools", None)
+        if not isinstance(catalog, dict):
+            return ""
         tokens = set(re.findall(r"[a-zA-Z0-9_.-]+(?:::[a-zA-Z0-9_.-]+)?", request or ""))
         services, exact, related = set(), [], []
         phrases = [set(re.findall("[a-z0-9]+", phrase.casefold()))
                    for phrase in re.findall(r"[a-zA-Z0-9]+(?:[ _-]+[a-zA-Z0-9]+)+", request or "")]
-        for name in self.manager.tools:
+        for name in catalog:
             owner, wire = split_identity(name)
             if not owner or owner in self.manager._dirty or not self.scope.allows(name, {}):
                 continue
