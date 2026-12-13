@@ -1,6 +1,8 @@
 # Core persistence 與 migration 邊界
 
-## 現行契約（2026-12-09）
+## Core 現行契約（2026-12-13）
+
+本文件區分 Core 的行程資料庫和 Conversation Runtime 的[角色工作紀錄](#角色工作紀錄)。兩者的版本、備份和恢復程序各自獨立。
 
 Core 保留單一 SQLite DB、固定 table namespace 與原 migration owner。正式預設路徑為 `${ROOT}/local_state/core/work.sqlite3`。全庫版本為 `PRAGMA user_version=5`，由 `kuro_core/storage.py` 的 `SCHEMA_VERSION` 定義。正式 Calendar 換版已經正常入口完成 v4 → v5。沒有批次移轉正式行程，也沒有演練正式 DB 還原。
 
@@ -49,7 +51,9 @@ Schedule 在同一讀取交易取得世代、資料與來源狀態。清單及 a
 - v1 DDL 在 transaction 內逐 statement 建立，避免 `executescript` 隱式 commit。
 - v2／v3 升級前使用 SQLite backup API，分別產生 `.pre-v2-<id>.bak`／`.pre-v3-<id>.bak`；DDL failure rollback 該階段。
 - v4 同樣由 initializer 先建立 `.pre-v4-<id>.bak`。回復 v3 前先保留完整 v4 狀態與後續操作回執，核對遠端已生效或未知的寫入。還原 DB 不會復原 Google 事件，也不會保留備份後的本機變更。
-- v4 → v5 先以 SQLite backup API 在同目錄建立 `work.sqlite3.pre-v5-<id>.bak`。接著 `BEGIN IMMEDIATE`，重查版本仍為 4 才建立上述結構，在同一交易設定版本 5 並提交。啟動時核對必要表欄位、視圖可查及世代列。這些檢查沒有逐一驗證每個索引或觸發器的 SQL。
+- v4 → v5 先以 SQLite backup API 在同目錄建立 `work.sqlite3.pre-v5-<id>.bak`。接著 `BEGIN IMMEDIATE`，重查版本仍為 4 才建立上述結構，在同一交易設定版本 5 並提交。
+- 2026-12-12 的原始碼另核對 `schedule_original_binding`、九個世代觸發器與 `schedule_visible`。初始化與建庫共用 SQL 定義，僅容許空白分隔差異。世代列須為非負整數。缺件或手動改寫時中止啟動並指出物件名稱，不自動補建或降版。這次未檢查正式庫。
+- 通知掃描對已結束且不追蹤完成狀態的場次停止建立或重新啟用配送。既有未結案配送仍進入狀態判斷，保留派送結果不明、取消及稽核語意。
 - 各階段分別提交。若 v5 DDL 失敗，先前已提交的 v4 仍可保留。若提交後 readiness 失敗，先查實際版本與缺失結構。修復後走原 initializer，不手動改 `user_version`。
 - 必要 tables／columns 有 readiness 檢查，不能以版本號代替 schema 完整性。
 - SQLite backup 包含整庫，不是單一 table 備份；檔案包含私人工作資料，與 DB／WAL／SHM／lease 都不進 Git。
@@ -75,3 +79,16 @@ Schedule 在同一讀取交易取得世代、資料與來源狀態。清單及 a
 每次變更都先回答：受影響 table owner、全庫版本、升降級策略、所有 consumer gate、migration failure 重入、private backup 與 runtime adoption。研究一律使用獨立 DB；Git worktree 不會自動隔離 env、absolute config、Electron userData 或中央服務。
 
 已知耦合仍存在於共享 bootstrap，不能宣稱實體 persistence 解耦完成。未來是否拆 Observation DB，須根據正式 Observation cutover、資料敏感度與 recovery 成本決定。
+
+## 角色工作紀錄
+
+`agent_workspace.store.Journal` 持有 `local_state/agent-work/workspace.sqlite3`。Launcher 以 `KURO_AGENT_WORK_FILE` 將路徑交給受管 Conversation Runtime。這份 SQLite 的 `user_version` 為 1，使用 WAL、synchronous FULL、外鍵和 BEGIN IMMEDIATE。開啟時驗 schema、拒絕不同用途或未知版本的現存資料庫。工作、步驟和事件保存作者、嘗試及來源，commands 保存命令回執，evidence 防止追蹤期重複納入相同來源。成長版本和暫停狀態按角色分開。使用者行程、Mail、OMI、中央記憶與正式授權仍各自由原服務保存。
+
+啟動會執行 recover。中斷的公開讀取可以再查，播放無終態時標示未確認並略過自動重播。無法確認模型結果的工作會顯示阻塞，保留原嘗試。具外部效果的工具須以原操作和 owner 回執對帳。還原較舊的本機 DB 無法取消已送出的操作。
+
+### 記憶與工作封存
+
+- Qt 記憶管理的備份操作在工作庫存在時會建立 v3 封存。新桌面尚未建立工作庫時沿用 v2。命令列 `python -m open_llm_vtuber.memory_maintenance backup ROOT ARCHIVE --workspace DB` 可明列工作 DB，省略選項會保留 v2 的記憶範圍。ROOT 對應 Open-LLM-VTuber 資料目錄。確認回傳 `workspace`、`archive_version`、檔數和 SHA-256。
+- 同一封存內的 History、角色與共享記憶、形成待辦和收據按來源清單核對，過程中若檔案有改變就中止。工作庫用 SQLite backup API 取得已提交快照，驗完整性後去除 WAL 依賴。兩個 owner 之間沒有分散式交易。正式切換前仍需核對備份時點後的活動與回執。此檔不含 Core 行程 DB、中央 Memory Core、OAuth 或模型資產。
+- 用 Qt 還原或 `python -m open_llm_vtuber.memory_maintenance restore NEW_DIRECTORY ARCHIVE` 解到尚不存在的路徑。逐項驗清單、雜湊和 schema，工作檔保留為 `agent-work/workspace.snapshot.sqlite3`。用唯讀連線檢查工作、成長、來源及操作回執。勿為了檢查直接啟動 Journal，這會執行恢復和後續排程。
+- 真正回退時先停受管 writer、保存現在的完整狀態、對帳後再由有權限的 owner 採用相容版本。工作庫、WAL、SHM 和新舊檔要分開一致處理。重開後檢查未完成步驟、下一次到期時間、重複來源及外部未知操作。測試見 [test_work_archive](../../tests/test_work_archive.py)，正式資料只讀演練見 [Progress](../agent-runs/kuro-agent-foundation-autonomy-20261213/Progress.md)。

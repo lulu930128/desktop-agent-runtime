@@ -24,14 +24,14 @@ publish a version. For rollback restore the matching character YAML, model dicti
 and runtime code together and restart through the Launcher. Keep History and Memory.
 
 
-## 行為治理與演進（2026-12-13）
+## 行為治理與演進（2026-12-14）
 
-產品方向見 [ProductVision](../../docs/product/ProductVision.md)，目標責任見 [OperatingModel](../../docs/product/OperatingModel.md)。上述 loader、manifest、UID、locale 與 digest 描述現行契約，不代表已支援並行多 Agent 或角色自行編輯 persona。
+產品方向見 [ProductVision](../../docs/product/ProductVision.md)，目標責任見 [OperatingModel](../../docs/product/OperatingModel.md)。Conversation Host 依角色 UID 分別組合上述 loader、manifest、locale 與 digest，桌面焦點只決定新輸入的對象。角色名單與加入純本機角色的方式見[桌面操作](../../docs/guides/DesktopAgents.md)。
 
 - Persona 負責角色的身分、觀點、互動與表達；system／runtime policy 負責有效授權及真實資料邊界；tool guidance 描述可用能力；response／speech contract 維持 consumer 需要的事件與格式。不要把工程、domain 判斷或權限塞入角色人格。
 - 研究 Prompt 時先確認真正載入的 composer、profile、package、project pack、utility prompts 與 tool policy；使用實際模型及 Provider 能力，不因舊模型 workaround 一概限制新模型，也不假定新模型必然支援所有模態或參數。
 - 一般對話與研究保留自然性，讓 Agent 在既有授權內選擇工具、資料與工作步驟；不要強制每輪搜尋、每輪提醒或無價值發言。實際政策、格式契約與權限不因文件或 persona 自我描述而改變。
-- 未來各 Agent 可獨立演進自身 persona，保存不可由角色覆蓋的初始設定、可追蹤現行版本與回復方式；不修改工程、政策、其他角色或共享正式事實。實際機制與自我修改授權仍待實作與驗證。
+- 角色的初始設定保留在原人格套件。使用者在研究工作中授權成長後，每位參與者可根據該項研究更新自己的興趣、觀點及表達偏好。「研究室」可查看證據、比較及還原相容版本。還原會新增一版。成長紀錄不會改寫人格套件、工程、政策、同伴或使用者的正式事實。
 - Prompt 行為變更用代表性任務前後比較，分開核對 persona、工具、記憶、模型／Provider、文字及語音；文件改寫不等於已載入 prompt。歷史證據留於 [人格實作紀錄](../../docs/agent-runs/kuro-persona-architecture-20261210/Progress.md)。
 
 ## Chat 私有語音契約

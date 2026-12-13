@@ -55,7 +55,7 @@ Set-Location "C:\project\desktop-agent-runtime"
 
 `startup_profile.auto_start` 決定是否自動啟動 profile，不決定 Qt 是否顯示。Electron 只顯示 Pet，不再建立 WorkPanel／Reader／Briefing。
 
-本輪正式 cold boot／tray／notification 尚未驗收，操作前閱讀 [G8 人工 checklist](../agent-runs/qt-ui-convergence-20261007/G8ManualAcceptance.md)。
+既有 `kuro.cmd status --json` 可先唯讀檢查狀態；啟停、重啟與 Pet 管理見 [README](../../README.md)。10 月 [G8 人工 checklist](../agent-runs/qt-ui-convergence-20261007/G8ManualAcceptance.md) 是歷史驗收參考，不是普通使用的固定前置步驟；最新未驗範圍見 [Backlog](../product/ModularImprovementBacklog.md)。
 
 ## 第一次準備環境
 
@@ -67,7 +67,9 @@ Set-Location "C:\project\desktop-agent-runtime"
 
 ## 啟動確認
 
-先確認 Qt 主 UI，再觀察各服務 readiness。面板可見不代表 LLM、語音推論或播放成功；對話、文字、音訊與 lip sync 需分別確認。
+先看 Qt 角色列。選 Kuro 開始對話，回覆期間也可選 Yuki。兩個桌寵的位置、可見性和語音狀態分開控制。若只需要文字，可用不載入模型素材的角色。群聊、共同研究和新增本機模型見[多角色桌面](DesktopAgents.md)。
+
+`.\kuro.cmd status --json` 可查啟動識別、版本與角色。分別確認角色的設定、就緒狀態、回覆、播放器及嘴型。若狀態顯示待採用，單純開啟既有視窗不會重載變更。
 
 既有 Pet shell 運行時可唯讀檢查（port 以 settings 為準）：
 

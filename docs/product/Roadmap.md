@@ -1,77 +1,31 @@
 # Roadmap
 
-## 北極星目標
+> 2026-12-13｜長期能力地圖，不是固定線性里程碑或一次完成的功能清單。依 [ProductVision](ProductVision.md) 持續演進；現況缺口與實作證據見 [Backlog](ModularImprovementBacklog.md)。
 
-Kuro 成為單一使用者可長期信任的 local-first AI 工作經理：即使替換 LLM、關閉 Live2D／TTS 或單一 integration 離線，仍能維持正確的工作狀態、來源時間、優先順序、提醒設定與 action audit；它能說明現在最值得注意的事情、理由與下一步，同時保留使用者對記憶、打擾與自動化的控制權。
+## 現有能力的持續改善
 
-Kuro 的研究主軸不是訓練另一個通用模型，而是驗證：可信的長期狀態、calibrated proactivity、受政策約束的行動與 embodied attention，能否讓可替換的模型在真實個人工作中比單次聊天更穩定有用。
+| 模組 | 長期方向 |
+| --- | --- |
+| K01 工具與能力整合 | 自主探索、選擇及組合已授權 MCP／API；完成工作、來源與收據可靠，避免不必要的限流及人工確認。 |
+| K02 長期記憶 | 個人經歷、角色專屬記憶與跨對話延續；中央共享事實保留原角色、時間及來源。 |
+| K03 記憶品質與效率 | 時間、事件、關係、版本及來源檢索；形成品質、長期延續與實測成本。 |
+| K04 人格與互動 | 可獨立配置、自然表達、跨模型延續；逐步研究自主更新自身 persona。 |
+| K05 行程與生活管理 | 共用行程、未排程待辦、多端同步、來源權責與提醒。 |
+| K06 市場研究 | 由 OMI 提供證據與市場資訊；適時主動告知，保留交易及 domain owner。 |
+| K07 主動工作管理 | 跨日目標、進度、工作分工、事件、自然主動性及通知價值。 |
+| K08 外部生活與工作整合 | Mail、學習、新聞、論文、專案及後續已授權來源。 |
+| K09 語音／Live2D | 聲音、情緒、動作、角色資產與桌面體驗的自然性、可配置及穩定性。 |
+| K10 工具／模型效能 | Provider 適配、模型可替換、工具組合、上下文、成本及延遲；純本地角色研究。 |
+| K11 Runtime 與治理 | 可靠的服務、恢復、資料、文件、可驗證 release 與研究環境。 |
 
-## 近期優先順序
+## 擴展研究主軸
 
-1. 建立 Kuro Research Core v0 的 versioned observation、freshness、persistence 與 decision trace，先以 shadow path 運作。
-2. 將既有 mail／study source health 轉成 Core observation，修正 `connected` 與 `current` 混用問題，建立 legacy-vs-Core comparison。
-3. 建立 backend-owned Task Store 與 Attention Queue，讓 Today priority、dedup、cooldown、quiet hours 與排序理由離開 Electron 展示層。
-4. 建立 model-agnostic context compiler、replay lab 與 feedback metrics，能比較 rule-only、不同模型及 hybrid ranking。
-5. 完成統一 Action／Policy／Confirmation／Audit contract 後，才逐項考慮 scoped automation。
+- Multi-Agent 已有同屏獨立執行、共同研究及署名交接。後續量測長期合作如何避免重工、如何辨識觀點分歧，以及本機與雲端角色共用資源的成本。
+- Autonomous Research：定期或事件觸發的論文及自由探索、自主研究工作區、長期計畫與成果；有價值才向使用者分享。
+- Persona Evolution：原始角色設定可回復、現行角色設定可由角色自身有界更新、版本與成長評估。
+- Local LLM：由使用者主導的純本地推理角色；模型／人格／工具獨立，無隱性雲端 fallback。
+- Context Engineering、Embodied AI、Agent Security 與 longitudinal evaluation：研究 Prompt、記憶、模型、TTS、Live2D、工具安全及長期實用性。
 
-## 里程碑
+## 選題方式
 
-### 本機時間表的局部採用（2026-09-12）
-
-使用者選定本機固定／特殊行程、待辦期限與學習安排作為下一條 Core 流程。
-已完成 schema v3、時間投影、工作面板 CRUD 與 Core 通知排程；本機設定已啟用，正式 Launcher／Electron 已採用。
-M4–M6 的自動化與正式操作證據見[交付紀錄](../agent-runs/kuro-local-schedule-core/Progress.md)。Observation path 仍為 shadow，不代表整體 R2／R5 完成。
-Google Calendar 帳號與同步接入延後，參見[本次 contract](../agent-runs/kuro-local-schedule-core/Contract.md)。
-
-### R0：Research Core shadow foundation
-
-- 成果：Observation contract、正交的 availability／freshness／connection、SQLite schema、idempotency、bounded context projection、decision trace。
-- 驗證：timezone、stale、partial／missing、schema、duplicate、concurrency 與 trace targeted tests。
-
-### R1：真實 read-only source shadow
-
-- 成果：至少一個真實來源透過 adapter 產生 observation；legacy 與 Core 結果可比較，差異可解釋。
-- 驗證：不落盤的 live aggregate probe、synthetic fixtures、private payload audit。
-
-### R2：Task／Attention owner
-
-- 成果：正式 task、attention、dedup、cooldown、quiet hours、priority reason 與 Today materialized view 由 Kuro Core 管理。
-- 驗證：migration、idempotency、concurrency、restart recovery 與 shadow comparison。
-
-### R3：AI Manager 與 Replay Lab
-
-- 成果：相同 observation set 可重播給 rule-only、不同 LLM 與 hybrid ranking；保留模型、policy、config digest、選擇與 feedback。
-- 驗證：deterministic fixtures、repeat-run reliability、Top 3-5 helpfulness 與錯誤確定化指標。
-
-### R4：Safe Action Control Plane
-
-- 成果：Action Request、Policy Decision、Confirmation Queue、Execution Status、Audit 與 unknown-result reconciliation。
-- 驗證：payload binding、allow／deny／confirm、quota、cancel、timeout、duplicate 與 exactly-once tests。
-
-### R5：Runtime／Work Panel adoption
-
-- 成果：Core 成為唯一 task／attention／policy／action truth；Launcher 只管理 lifecycle，Electron 與 AI runtime 透過 contract 消費。
-- 驗證：Q3 exact-runtime identity、restart／crash／reboot recovery，以及 Q4 使用者可見流程與 screenshot。
-
-### R6：Proactive／Embodied longitudinal evaluation
-
-- 成果：依重要度與使用者設定選擇 Work Panel、notification、Pet short overview 或 voice，並持續量測效果。
-- 驗證：helpful intervention、dismissal、duplicate、missed critical event、time-to-action、interruption burden 與模型替換比較。
-
-## 延後事項
-
-- 自有基礎模型訓練或 fine-tuning。
-- 全面新增 mail、calendar、news、message 或其他 integration；先讓現有來源通過 Core contract。
-- 自動寄信、交易、發布、刪除或其他高風險 `scoped_auto`。
-- 再次大型 UI／Live2D 視覺改版。
-- 將所有 chat、tool result 或每日 Briefing 自動升級成長期記憶。
-- 公開 SaaS、多租戶、跨裝置同步或雲端作為唯一真相來源。
-
-## 風險與依賴
-
-- 現有 Qt、Electron、conversation runtime 與 local state 責任重疊；遷移必須 shadow-first，避免兩個 authoritative writer。
-- 各 domain source 的 freshness 與 TTL 不同，不能用一個全域數值推定 current。
-- 長期研究 trace 可能累積私人資訊；schema、retention、export 與清除必須最小化並可審計。
-- LLM output 具有不穩定性；評估需使用可回放輸入、重複試驗與 rule-only baseline，而不能只保存一次漂亮結果。
-- SQLite 適合單機 v0，但仍要驗證 lock、migration、backup、restore、crash recovery 與未來 service boundary。
-- Memory Core、OMI 與其他外部專案各自有 ownership；Kuro Core 不得因整合方便而複製其 domain truth。
+先從實際使用中的缺陷和研究問題出發。已整合 [12/12 基礎修復](../agent-runs/kuro-foundation-20261212/Progress.md)，完成雙人桌面、長對話持久化改良和跨日研究驗收。依[本輪量測](../agent-runs/kuro-agent-foundation-autonomy-20261213/Acceptance.md)，後續以多跳證據完整性、長期主動工作價值、第三角色實際使用及自然語音體驗為優先。每個工作包可以獨立驗證，儲存、排程及模型依負載調整。

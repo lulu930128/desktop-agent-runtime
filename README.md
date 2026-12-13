@@ -1,8 +1,10 @@
 # Kuro
 
-**Windows 上的 local-first 個人 AI 工作經理。**
+**Windows 上的 local-first 個人 AI Agent 與持續演進的研究平台。**
 
-Kuro 整合 Qt 主 UI、Live2D 桌寵、角色語音、受控工具與本機記憶，協助整理分散的工作資訊與下一步。角色與語音是互動介面；外部專案仍擁有自己的資料與專業判斷。
+Kuro 整合 Qt 主 UI、Live2D 桌寵、角色語音、MCP／API 與本機記憶，協助使用者長期整理生活、研究、工作、個人經歷與未來規劃；也是一邊使用、一邊研究和改善 AI 的載體。外部專案仍持有自己的資料與專業判斷。
+
+Kuro 和 Yuki 可以同時留在桌面。選一人聊天時，另一人可以繼續研究。打開「研究室」讓兩人分工查論文、互相提問或接續已發表的工作。各自保留對話、署名和成長紀錄。授權共享的個人經歷保留最初的接收角色。操作與第三個本機文字角色範例見[多角色桌面](docs/guides/DesktopAgents.md)。
 
 目前產品版本：**1.1.0**（以 [`VERSION`](VERSION) 為準）。為單一使用者的本機環境設計，目前不是一鍵安裝的通用產品。
 
@@ -36,11 +38,16 @@ Kuro 整合 Qt 主 UI、Live2D 桌寵、角色語音、受控工具與本機記�
 
 | 需求 | 入口 |
 | --- | --- |
-| 對話、歷史與附件 | Qt Chat／History |
+| 對話、歷史、專案資料夾與附件 | Qt Chat／History |
 | 掃描當日來源狀態 | Qt Today／Schedule，保留來源限制 |
-| 常駐短互動 | Live2D 桌寵、表情、動作與角色語音 |
+| 常駐短互動 | 兩個可獨立移動、縮放及顯隱的 Live2D 桌寵，分角色回覆，語音輪流播放 |
+| 共同研究與交接 | 研究室的群聊、公開文獻、個人稿、彙整、出處與定期追蹤 |
 | 使用外部工具與市場結果 | 受控工具；市場資料與判斷由 OMI 提供 |
 | 管理角色與工作情境 | 設定、project packs 與記憶介面 |
+
+在「對話紀錄」按「＋ 新增專案」建立資料夾。專案旁的「＋」會在該專案開新對話，上方「＋ 新對話」建立未分類對話。用「移動」整理現有對話，「編輯」可改名或移除專案。移除後對話仍在未分類清單。
+
+分組依角色分開，僅在本機 `local_state/history-projects.sqlite3` 保存名稱與歸類，不切換工作情境、提示詞、記憶或工具權限。若新對話建立後歸類未確認，先重開紀錄查看，再用「移動」補上歸類，避免重複建立。
 
 長回答保留文字，spoken rendering 產生較短的角色語音。來源 stale、partial、missing 或失敗時，畫面與語音都必須保留限制。
 
@@ -72,16 +79,19 @@ Launcher 管啟動與診斷，Conversation Runtime 管對話、工具與記憶�
 
 ## 目前限制
 
-- Qt 收斂的 G7 **35/35 legacy 檔案已實體刪除並獨立驗證**，正式產品仍未 ACCEPTED。本輪 Node 架構 20/20、MCP 18/18、語法與 Renderer typecheck 通過；完整 Python／Node 回歸及 Renderer build 因 Codex 的暫存目錄寫入權限限制無法在本輪驗證，需要在正常可寫環境重跑。先前 Electron 隱藏視窗 smoke 仍存在 renderer/GPU 啟動 FAIL，Qt／Live2D／Voice／OS 通知尚待使用者實機驗收。詳見 [G7 最終複查](docs/agent-runs/qt-ui-convergence-20261007/G7PostDeleteAcceptance-20261010.md)、[G8Checkpoint](docs/agent-runs/qt-ui-convergence-20261007/G8Checkpoint.md) 與[實機驗收](docs/agent-runs/qt-ui-convergence-20261007/G8ManualAcceptance.md)。
+- 10/10 [G7 最終複查](docs/agent-runs/qt-ui-convergence-20261007/G7PostDeleteAcceptance-20261010.md) 已確認 35/35 legacy 檔案刪除；當時 G8 的隔離限制與 release verdict 屬歷史，不作為最新 runtime 狀態。
+- 本機正式桌面、隔離的真實服務及測試替身分列於[雙角色驗收](docs/agent-runs/kuro-agent-foundation-autonomy-20261213/Acceptance.md)。沿用 [Calendar](docs/agent-runs/kuro-google-calendar-20261209/Acceptance.md)、[人格套件](docs/agent-runs/kuro-persona-architecture-20261210/Progress.md)、[K09](docs/agent-runs/kuro-k09-20261212/Progress.md)、[基礎修復](docs/agent-runs/kuro-foundation-20261212/Progress.md) 與 [Speech V3](docs/agent-runs/kuro-speech-pipeline-v3-20261213/Progress.md) 的既有證據。後續研究見[產品願景](docs/product/ProductVision.md)和[改善清單](docs/product/ModularImprovementBacklog.md)。
 
-- Core Today 已接管來源投影；Mail／Study 是否可用取決於 enabled、handoff 與 freshness，目前預設 disabled，不能捏造待辦。
-- Qt 特定操作有 native confirmation；一般工具 `confirm` 模式目前會拒絕執行，不是完整確認佇列。
-- 寫入、刪除、發送、發布、長期記憶修改與高成本操作遵守工具政策，不能因 persona 或 prompt 繞過。
+- Core Today 已接管來源投影；Mail／Study 是否可用取決於當前 enabled、handoff 與 freshness，不能以歷史預設或空資料捏造待辦。
+- Qt、Calendar、Workspace 等有既有確認流程與讀回；通用工具確認及 scoped automation 的支援依實際 executor／policy，不將局部驗收當完整確認佇列。
+- 一般已授權工作按實際 Owner／policy 執行；長期記憶形成依實際 grant 及來源契約。未授權的外部副作用、不可逆操作與權限變更不以 persona 或 prompt 繞過。
 - 中央語音仍有人工聽感與桌面互動待驗收，見[語音文件](docs/central-voice-runtime.md)。
 - 尚無已驗證的完整新機安裝、跨元件一鍵備份或 Kuro 整體 CI；source checks 不等於產品驗收。
 - 第三方素材與 bundled dependencies 尚未完成整包分發授權稽核，不能把根目錄授權套用到所有資產。
 
 ## 文件
+
+- [個人經歷設定、角色交接與恢復](docs/architecture/PersonalExperience.md)。
 
 - [文件入口](docs/index.md)：使用、維護與文件缺口。
 - [開始使用](docs/guides/getting-started.md) · [功能導覽](docs/guides/feature-tour.md) · [故障排查](docs/guides/troubleshooting.md)。
