@@ -130,6 +130,41 @@ class PollerPreferencesTests(unittest.TestCase):
         load_producer("mail_tools_server")
         self.poller = load_producer("mail_poller")
 
+    def test_only_rejected_refresh_waits_for_local_grant_replacement_across_restart(self):
+        import time
+        path = Path(self.tmp.name) / "status.json"
+        token = Path(self.tmp.name) / "auth.fixture"
+        token.write_text("fixture")
+        then = time.time() - 30
+        os.utime(token, (then, then))
+        status_writer.write_status(path, private_root=path.parent, attempt_at=status_writer.attempt_time(),
+                                   error_type="auth_required", error_code="oauth_invalid_grant")
+        before = path.read_bytes()
+        with patch.dict(os.environ, {"KURO_MAIL_STATUS_FILE": str(path)}), \
+             patch.object(self.poller.mail_tools_server, "_load_mail_preferences", return_value=dict(
+                 autoRefresh=True, intervalSeconds=300)), \
+             patch.object(self.poller.mail_tools_server, "_token_file", return_value=token), \
+             patch.object(self.poller, "_run_once", return_value={}) as run:
+            self.assertIsNotNone(self.poller.rejected_grant_at())
+            for _ in range(2):
+                with patch.object(self.poller.time, "sleep", side_effect=[None, KeyboardInterrupt]):
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.poller.run_loop(SimpleNamespace(owner_receipt=True))
+            run.assert_not_called()
+            self.assertEqual(path.read_bytes(), before)
+            def replace_token(_):
+                if run.called:
+                    raise KeyboardInterrupt
+                newer = time.time() + 1
+                os.utime(token, (newer, newer))
+            with patch.object(self.poller.time, "sleep", side_effect=replace_token):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.poller.run_loop(SimpleNamespace(owner_receipt=True))
+            run.assert_called_once()
+            status_writer.write_status(path, private_root=path.parent, attempt_at=status_writer.attempt_time(),
+                                       error_type="provider_error", error_code="mail_service_unavailable")
+            self.assertIsNone(self.poller.rejected_grant_at())
+
     def test_live_preferences_disable_reenable_and_interval_from_same_owner(self):
         prefs = [{"autoRefresh": True, "intervalSeconds": 300},
                  {"autoRefresh": True, "intervalSeconds": 600},
