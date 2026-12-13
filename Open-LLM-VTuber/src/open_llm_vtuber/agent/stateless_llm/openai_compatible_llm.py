@@ -373,6 +373,9 @@ class AsyncLLM(StatelessLLMInterface):
                 yield ProviderFailure("無法確認本機模型已安裝且在本機執行，未傳送對話。", "local_unverified")
                 return
             self.local_evidence = dict(state="ollama_catalog", digest=digest)
+            if getattr(self, "response_schema", None) and hasattr(self, "_ollama_work"):
+                yield await self._ollama_work(messages, system)
+                return
         if self._uses_responses:
             async for event in self._responses_completion(messages, system, tools):
                 yield event

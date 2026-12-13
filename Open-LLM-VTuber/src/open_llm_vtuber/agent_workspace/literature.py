@@ -202,9 +202,13 @@ class Papers:
         return dict(query=query, items=[], attempts=attempts, error=attempts[-1]["error"])
 
 
+# Keep the keyword grammar portable to provider JSON schema implementations.
+KEYWORDS = r"[A-Za-z][A-Za-z0-9-]*( [A-Za-z0-9-]+)*"
+
+
 def validate_keywords(query):
     from ..mcpp.privacy import safe_text
-    if (not isinstance(query, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]*(?: [A-Za-z0-9-]+)*", query)
+    if (not isinstance(query, str) or not re.fullmatch(KEYWORDS, query)
             or re.search(r"\d{7}|\b(?:token|secret|password|key|user|system)\b.*\b(?:is|equals)\b", query, re.I)
             or safe_text(query) != query):
         raise WorkError("invalid_public_keywords")

@@ -124,11 +124,15 @@ async def run_session(out, config, controller, owner=None):
             work_root = (out.parent/prior).resolve(strict=True)
             assert work_root.parent == out.parent.resolve()
             assert (work_root/"work"/"state.sqlite3").is_file()
-        if "--bibliography" in sys.argv:
+        if "--bibliography" in sys.argv or "--mixed-papers" in sys.argv:
             import sqlite3
             from contextlib import closing
             assert work_root != out and "--window" in sys.argv and "--work" not in sys.argv
-            published = json.loads((work_root/"cycle.json").read_bytes())["second"]
+            if "--mixed-papers" in sys.argv:
+                assert "--third" in sys.argv
+                published = json.loads((work_root/"report.json").read_bytes())["work"][0]["id"]
+            else:
+                published = json.loads((work_root/"cycle.json").read_bytes())["second"]
             assert re.fullmatch(r"[a-f0-9]{32}", published)
             source = (work_root/"work/state.sqlite3").as_uri() + "?mode=ro"
             (out/"work").mkdir(exist_ok=True)
@@ -234,12 +238,28 @@ async def run_session(out, config, controller, owner=None):
                 assert row["subject"] == dict(distinct=3, shared=2, private=[], timeline=False)
             assert not any(k.startswith("_") for message in messages for k in message)
         calls.append(row)
+        diagnostic = row["local"] and "--work" in sys.argv
+        output = []
         try:
             async for piece in complete(self, *args, **kwargs):
                 row.setdefault("first", now())
+                if diagnostic and isinstance(piece, str):
+                    output.append(piece)
                 yield piece
         finally:
             row["end"] = now()
+            if diagnostic:
+                row["schema"] = bool(getattr(self, "response_schema", None))
+                row["localEvidence"] = getattr(self, "local_evidence", None)
+                try:
+                    data = json.loads("".join(output))
+                    if isinstance(data, dict):
+                        row["queryFormat"] = {k:dict(ascii=str(data[k]).isascii(),
+                            comma="," in str(data[k]), hyphen="-" in str(data[k]),
+                            words=len(str(data[k]).split()), scalar=isinstance(data[k], str))
+                            for k in ("query", "focus") if k in data}
+                except ValueError:
+                    row["invalidJson"] = True
     AsyncLLM.chat_completion = measured
     async def wait(fn, phase, seconds=180):
         until = time.monotonic() + seconds
@@ -490,9 +510,18 @@ async def run_session(out, config, controller, owner=None):
                 await probe.send("resume", job=key)
                 job = await probe.finish(key)
                 report["resumed"] = key
-                assert before["steps"][:6] == job["steps"][:6]
+                previous = {s["seq"]:s for s in before["steps"] if s["state"] == "done"}
+                assert previous and all(job["steps"][k] == value for k, value in previous.items())
+                report["preservedSteps"] = len(previous)
                 assert all(s["result"]["status"]=="completed" for s in job["steps"] if s["phase"]=="speak")
-                assert len(calls) == 1 + sum(s["result"]["repairs"] for s in job["steps"] if s["phase"]=="speak")
+                if "--third" in sys.argv:
+                    phases = {s["phase"]:s for s in job["steps"] if s["actor"] == "mira_local"}
+                    assert phases["plan"]["result"]["localEvidence"] == phases["write"]["result"]["localEvidence"]
+                    assert phases["write"]["result"]["citations"]
+                    assert len(calls) == sum(s["seq"] not in previous and s["phase"] in ("plan","write","synthesis")
+                                             for s in job["steps"])
+                else:
+                    assert len(calls) == 1 + sum(s["result"]["repairs"] for s in job["steps"] if s["phase"]=="speak")
                 report["ok"] = True
                 return
             await probe.experiment(clients, submit)
@@ -558,6 +587,14 @@ async def run_session(out, config, controller, owner=None):
                     await window.until(f"{button}?.disabled && {button}?.innerText.includes('{message}')",
                                        "label-" + missing)
                 await window.capture("roster-issues")
+            if "--mixed-papers" in sys.argv:
+                from live_work import Probe
+                probe = Probe(primary, wait, out, report)
+                publication = (await probe.send("detail", job=published))["job"]
+                await window.mixed_papers(publication)
+                assert not calls and not window.evidence["errors"]
+                report["ok"] = True
+                return
             if "--bibliography" in sys.argv:
                 await window.bibliography(published)
             if "--group-window" in sys.argv:

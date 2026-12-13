@@ -87,13 +87,11 @@ class OpenAICompatibleConfig(StatelessLLMBaseConfig):
     }
 
 
-# Ollama config is completely the same as OpenAICompatibleConfig
-
-
 class OllamaConfig(OpenAICompatibleConfig):
     """Configuration for Ollama API."""
 
     llm_api_key: str = Field("default_api_key", alias="llm_api_key")
+    work_num_ctx: int | None = Field(None, gt=0, strict=True)
     keep_alive: float = Field(-1, alias="keep_alive")
     unload_at_exit: bool = Field(True, alias="unload_at_exit")
     interrupt_method: Literal["system", "user"] = Field(
@@ -105,6 +103,10 @@ class OllamaConfig(OpenAICompatibleConfig):
         "llm_api_key": Description(
             en="API key for authentication (defaults to 'default_api_key' for Ollama)",
             zh="API 认证密钥 (Ollama 默认为 'default_api_key')",
+        ),
+        "work_num_ctx": Description(
+            en="Context size for local-only structured work. Omit for the server default.",
+            zh="僅限本機的結構化工作所用上下文長度，省略時使用服務預設值。",
         ),
         "keep_alive": Description(
             en="Keep the model loaded for this many seconds after the last request. "

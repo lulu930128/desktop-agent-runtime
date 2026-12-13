@@ -119,6 +119,8 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
     async def test_catalog_checked_each_time_and_replaced_alias_gets_no_prompt(self):
         tag = dict(name="fixture:latest", digest="2" * 64, size=200)
         catalog = {"models": [tag]}
+        native_result = dict(message={"role":"assistant","content":"ok"}, done=True, done_reason="stop",
+                             prompt_eval_count=132, eval_count=7)
         traffic = []
 
         async def serve(reader, writer):
@@ -130,6 +132,9 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             if method == b"GET":
                 payload = json.dumps(catalog).encode()
                 media = b"application/json"
+            elif target == b"/api/chat":
+                media = b"application/json"
+                payload = json.dumps(native_result).encode()
             else:
                 media = b"text/event-stream"
                 payload = (b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
@@ -174,5 +179,32 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                     catalog["models"] = [dict(tag, digest="1"*64)]
                     self.assertEqual(await request(),["ok"])
                     self.assertEqual(model.local_evidence["digest"],"1"*16)
+                    self.assertNotIn("response_format", json.loads(traffic[-1][3]))
+                    model.response_schema = dict(type="object", properties={"value":dict(type="string")})
+                    model.work_num_ctx = 16384
+                    self.assertEqual(await request(), ["ok"])
+                    sent = json.loads(traffic[-1][3])
+                    self.assertEqual(traffic[-1][1], b"/api/chat")
+                    self.assertNotIn(b"Authorization:", traffic[-1][2])
+                    self.assertEqual(sent["format"], model.response_schema)
+                    self.assertFalse(sent["truncate"])
+                    self.assertFalse(sent["shift"])
+                    self.assertEqual(sent["options"]["num_ctx"], 16384)
+                    self.assertEqual(model.last_usage, dict(input_tokens=132, output_tokens=7, cached_tokens=None))
+                    native_result["done_reason"] = "length"
+                    failure, = await request()
+                    self.assertEqual(failure.code, "local_context")
+                    self.assertNotIn("ok", str(failure))
+                    native_result.clear()
+                    native_result["error"] = "the prompt is longer than the context length PRIVATE"
+                    failure, = await request()
+                    self.assertEqual(failure.code, "local_context")
+                    self.assertNotIn("PRIVATE", str(failure))
+                    self.assertEqual([t for m,t,_,_ in traffic[-6:] if m == b"POST"], [b"/api/chat"]*3)
+                    catalog["models"] = []
+                    failure, = await request()
+                    self.assertEqual(failure.code, "local_unverified")
+                    self.assertEqual(traffic[-1][0], b"GET")
+                    self.assertIsNone(model.last_usage)
                 finally:
                     await model.client.close()

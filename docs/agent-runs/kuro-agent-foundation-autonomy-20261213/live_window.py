@@ -446,6 +446,35 @@ class WindowProbe:
         await self.capture("group-reading")
         await self.js("q('.rd-close').click()")
 
+    async def mixed_papers(self, task):
+        self.frame.resize(1160,774)
+        await self.js("q('[data-research]').click()")
+        row = f"q('[data-work={json.dumps(task['id'])}]')"
+        await self.until(row, "published-team")
+        await self.js(f"{row}.click()")
+        await self.until("document.querySelectorAll('.rd-writing').length===4", "all-three-and-summary")
+        local = {s["phase"]:s["result"] for s in task["steps"] if s["actor"] == "mira_local"}
+        urls = {p["label"]:p["url"] for p in local["read"]["items"]}
+        selector = ("Array.from(document.querySelectorAll('.rd-writing'))"
+                    ".find(n=>n.querySelector('h3').textContent==='Mira')")
+        await self.until(f"{selector}?.textContent.includes('qwen2.5:7b')", "local-identity")
+        clicked = []
+        for label in local["write"]["citations"]:
+            button = (f"Array.from({selector}.querySelectorAll('.rd-ref'))"
+                      f".find(n=>n.textContent==={json.dumps('['+label+']')})")
+            await self.until(button, "label-"+label)
+            await self.js(f"{button}.click()")
+            await self.until("q('.rd-main details[open] .rd-paper:has(.rd-back) input')?.value==="
+                             + json.dumps(urls[label]), "source-"+label)
+            await self.js("q('.rd-back').click()")
+            await self.until(f"document.activeElement==={button}", "return-"+label)
+            clicked.append(label)
+        assert clicked
+        self.evidence["localReferences"] = clicked
+        await self.capture("mixed-publication")
+        await self.js("q('.rd-close').click()")
+        await self.until("!q('.research-desk[open]')", "leave-research")
+
     async def bibliography(self, key):
         self.frame.resize(1160,774)
         await self.js("q('[data-research]').click()")

@@ -415,6 +415,61 @@ class WorkTests(WorkFixture):
         self.assertEqual(self.db.step(successor, 2)["state"], "skipped")
         self.assertEqual(len(self.db.overview()["jobs"]), 3)
 
+    def test_local_plan_schema_guides_output_and_never_replaces_validation(self):
+        local = author.response_schema("plan", False, local=True)["properties"]
+        self.assertNotIn("pattern", author.response_schema("plan", False)["properties"]["focus"])
+        self.assertRegex("conversational memory", local["query"]["pattern"])
+        self.assertRegex("retrieval-augmented generation", local["query"]["pattern"])
+        self.assertRegex("", local["focus"]["pattern"])
+        self.assertNotRegex("", local["query"]["pattern"])
+        self.assertNotRegex("temporal 來源", local["focus"]["pattern"])
+        self.assertNotRegex("dates, owners", local["focus"]["pattern"])
+        for focus in ("secret is X", "temporal 來源", "personal 12345678"):
+            with self.assertRaisesRegex(WorkError, "invalid_public_keywords"):
+                author.record(dict(query="time", focus=focus, angle="方法", question="問題"), "plan", [], "", False)
+
+    def test_local_findings_cite_the_selected_records_only(self):
+        papers = [{"label":"S3.1"},{"label":"S3.2"}]
+        schema = author.response_schema("write", True, local=True, papers=papers)
+        self.assertEqual(schema["properties"]["findings"]["items"]["properties"]["source"]["enum"],
+                         ["S3.1","S3.2"])
+        self.assertEqual(schema["required"], ["findings", "takeaway", "speech", "growth"])
+        regular = author.response_schema("write", True, papers=papers)
+        self.assertIn("text", regular["properties"])
+        self.assertIn("text", author.response_schema("write", False, local=True)["properties"])
+        data = dict(findings=[dict(source="S3.2", point="能驗證更正。"),
+                              dict(source="S3.1", point="這一篇缺少跨日分析。")], takeaway="有限制。")
+        out = author.record(data, "write", papers, "ja-JP", False, structured=True)
+        self.assertEqual(out["text"], "能驗證更正。 [S3.2]\n\n這一篇缺少跨日分析。 [S3.1]")
+        self.assertEqual(out["citations"], ["S3.2", "S3.1"])
+        self.assertNotIn("text", data)
+        for invalid in (None, [], ["S3.1"], [dict(point="參考。")], [dict(source="S1.1", point="別人的資料")],
+                        [dict(source="S3.1", point="夾帶 [S3.2]")], [dict(source="S3.2", point="")],
+                        [dict(source="S3.1", point="https://example.com/")]):
+            with self.assertRaises(WorkError):
+                author.record(dict(text="猜測 [S3.1]", findings=invalid), "write", papers,
+                              "ja-JP", False, structured=True)
+
+    def test_local_lead_reviews_each_author_with_their_own_evidence(self):
+        papers = [{"label":s} for s in ("S3.1","S2.2","S1.1")]
+        authors = {"note1":("Mira",["S1.1"]), "note2":("Kuro",["S2.2"]), "note3":("Yuki",["S3.1"])}
+        schema = author.response_schema("synthesis", False, local=True, papers=papers, reviews=authors)
+        self.assertEqual(schema["properties"]["note2"]["items"]["properties"]["source"]["enum"], ["S2.2"])
+        row = dict(note1=[dict(source="S1.1", point="記憶衝突。")],
+                   note2=[dict(source="S2.2", point="時間定位。")],
+                   note3=[dict(source="S3.1", point="此題不能外推。")],
+                   comparison="各自涵蓋不同部分。", limitation="都未直接比較。", proposal="以相同題目重測。")
+        def publish(**changes):
+            return author.record({**row, **changes}, "synthesis", papers, "ja-JP", False,
+                                 structured=True, reviews=authors)
+        text = publish()["text"]
+        for expected in ("Mira", "Kuro", "Yuki", "時間定位。 [S2.2]", row["proposal"], row["limitation"]):
+            self.assertIn(expected, text)
+        for change in (dict(note2=row["note3"]), dict(note2=[]), dict(limitation=""),
+                       dict(proposal="私自加上引用 [S3.1]")):
+            with self.assertRaises(WorkError):
+                publish(**change)
+
     def test_public_keywords_references_and_attributed_results(self):
         literature.validate_keywords("retrieval-augmented generation")
         for query in ("name@example.org", "https://example.org", "x 12345678", "secret is X", "abc\nDEF"):

@@ -20,3 +20,5 @@ character_config:
         base_url: http://127.0.0.1:11434/v1
         model: qwen2.5:7b
         temperature: 0.15
+        # This machine uses a longer context for joint papers than for regular chat.
+        work_num_ctx: 16384

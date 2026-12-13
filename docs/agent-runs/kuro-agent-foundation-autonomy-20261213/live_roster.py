@@ -32,6 +32,11 @@ def from_files(controller, directory):
             fields["asr_config"] = dict(asr_model="unsupported-fixture")
         write_yaml_file(characters / record.yaml_path.name, dict(character_config=fields))
     shutil.copyfile(ROOT / "docs/guides/examples/mira.yaml", characters / "mira.yaml")
+    if "--short-context" in sys.argv:
+        assert "--work" in sys.argv and "--resume-work" not in sys.argv
+        mira = read_yaml_file(characters / "mira.yaml")
+        mira["character_config"]["agent_config"]["llm_configs"]["ollama_llm"]["work_num_ctx"] = 1024
+        write_yaml_file(characters / "mira.yaml", mira)
     agents.append(dict(id="mira_local", aliases=["Mira"], local_only=True, headless=True))
     extra = set()
     if "--preview" in sys.argv:

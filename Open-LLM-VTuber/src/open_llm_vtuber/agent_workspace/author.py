@@ -12,7 +12,7 @@ from ..agent.stateless_llm.openai_compatible_llm import ProviderFailure
 from ..agent.stateless_llm_factory import LLMFactory
 from ..mcpp.privacy import safe_text
 from . import group
-from .literature import ENDPOINTS, validate_keywords
+from .literature import ENDPOINTS, KEYWORDS, validate_keywords
 from .store import WorkError, expect, pack
 
 STYLES = {
@@ -35,15 +35,32 @@ def safe_field(data, key):
     return value.strip()
 
 
-def response_schema(phase, grow):
+def response_schema(phase, grow, *, local=False, papers=(), reviews=None):
     def shape(keys):
         return dict(type="object", additionalProperties=False,
                     properties={k:dict(type="string") for k in keys}, required=list(keys))
     if phase == "plan":
         plan = shape(["query", "focus", "preferred", "question", "angle"])
         plan["properties"]["preferred"]["enum"] = ["arxiv", "crossref"]
+        if local:
+            plan["properties"]["query"]["pattern"] = "^" + KEYWORDS + "$"
+            plan["properties"]["focus"]["pattern"] = "^(" + KEYWORDS + ")?$"
         return plan
-    output = shape(["text", "takeaway", "speech"])
+    def findings(labels):
+        # The model chooses the actual reference. Never infer it from prose.
+        finding = shape(["source", "point"])
+        finding["properties"]["source"]["enum"] = list(labels)
+        return {"type":"array", "minItems":1, "items":finding}
+
+    if local and reviews:
+        output = shape([*reviews, "comparison", "limitation", "proposal", "takeaway", "speech"])
+        for key, (_, labels) in reviews.items():
+            output["properties"][key] = findings(labels)
+    elif local and papers:
+        output = shape(["findings", "takeaway", "speech"])
+        output["properties"]["findings"] = findings(p["label"] for p in papers)
+    else:
+        output = shape(["text", "takeaway", "speech"])
     if phase == "write" and grow:
         traits = shape(["interest","view","style","reason"])
         traits["properties"]["style"]["enum"] = list(STYLES)
@@ -62,7 +79,30 @@ def parse_response(text):
     return value
 
 
-def record(data, phase, papers, locale, grow, *, handoff=None):
+def render_findings(findings, labels):
+    expect(isinstance(findings, list) and findings, "paper_citations_missing")
+    lines = []
+    for item in findings:
+        expect(isinstance(item, dict), "paper_citations_invalid")
+        source, point = safe_field(item, "source"), safe_field(item, "point")
+        expect(source in labels and not re.search(r"\[S\d+\.\d+\]", point), "paper_citations_invalid")
+        lines.append(f"{point} [{source}]")
+    return "\n\n".join(lines)
+
+
+def render_review(data, reviews):
+    lines = []
+    for field, (name, labels) in reviews.items():
+        review = render_findings(data.get(field), labels)
+        lines.append(f"評議 {name} 的個人稿\n{review}")
+    for field, title in (("comparison","綜合判斷"), ("limitation","研究限制"), ("proposal","後續驗證")):
+        text = safe_field(data, field)
+        expect(not re.search(r"\[S\d+\.\d+\]", text), "paper_citations_invalid")
+        lines.append(f"{title}\n{text}")
+    return "\n\n".join(lines)
+
+
+def record(data, phase, papers, locale, grow, *, handoff=None, structured=False, reviews=None):
     if phase == "plan":
         query = " ".join(safe_field(data, "query").split())
         validate_keywords(query)
@@ -73,7 +113,11 @@ def record(data, phase, papers, locale, grow, *, handoff=None):
         expect(isinstance(preferred, str) and preferred in ENDPOINTS, "invalid_work_source")
         return dict(query=query, focus=focus, preferred=preferred, question=safe_field(data, "question"),
                     angle=safe_field(data, "angle"))
-    body = safe_field(data, "text")
+    if structured:
+        body = (render_review(data, reviews) if reviews else
+                render_findings(data.get("findings"), {p["label"] for p in papers}))
+    else:
+        body = safe_field(data, "text")
     citations = list(dict.fromkeys(re.findall(r"\[(S\d+\.\d+)\]", body)))
     expect(not papers or citations, "paper_citations_missing")
     expect(set(citations) <= {row["label"] for row in papers}, "paper_citations_invalid")
@@ -141,7 +185,7 @@ def summary(job, steps, *, handoff=False):
     return dict(job=job["id"], topic=job["topic"], findings=output, references=references)
 
 
-def instructions(persona, phase, research, grow, locale):
+def instructions(persona, phase, research, grow, locale, *, structured=False):
     purpose = [
         "Your role is the author described below. Never write as anyone else.",
         persona.static_text, persona.expression("zh-TW"),
@@ -173,14 +217,28 @@ def instructions(persona, phase, research, grow, locale):
         purpose.append("Contribute your own argument. The first contributor considers the main idea, the others independently test "
                        "assumptions, counterexamples or alternatives. Stay useful and specific. Do not predict what a peer will say.")
     if research:
-        purpose.append("Use ONLY the supplied paper records. Cite every factual result with the provided bracket label e.g. [S1.2]. "
-                       "Choose direct evidence over keyword similarity. If no paper directly answers the question, explicitly "
-                       "identify the gap and cite the closest record only to explain that gap. Use a separate [S1.1] [S2.1] "
-                       "for each reference, even when several support one point. Cite at least one supplied record. "
+        purpose.append("Use ONLY the supplied paper records. Choose direct evidence over keyword similarity. "
+                       "If no paper directly answers the question, identify the gap and cite the closest record only to explain it. "
                        "An abstract is not the full paper. A title alone supports no conclusion. No URLs, generated references or uncited figures.")
+        if structured and phase == "synthesis":
+            purpose.append('For EACH note in findings, return an array named by its reviewField. '
+                           'Each item gives the cited "source" label from that author and a "point" assessing the '
+                           'author’s use of it, including any mismatch with the topic. No labels in free text. '
+                           'In "comparison" name the contributors and compare their positions. Give the key '
+                           'evidence gap in "limitation" and your proposed next experiment in "proposal". '
+                           'Use Traditional Chinese. Your assessment must address the original topic.')
+        elif structured:
+            purpose.append('Give "findings" as an array. For each point choose the relevant record label in "source" '
+                           'and write a concrete observation or limitation in "point" in Traditional Chinese. '
+                           'Do not repeat the label inside the point. Distinguish evidence from proposals.')
+        else:
+            purpose.append("Cite every factual result with the provided bracket label e.g. [S1.2]. Use a separate [S1.1] [S2.1] "
+                           "for each reference, even when several support one point. Cite at least one supplied record.")
     else:
         purpose.append("No external sources have been queried. Do not invent citations, links, tools, or search results.")
-    purpose.append('Include "text" as a substantive contribution. Separately give "takeaway" as a single, '
+    if not structured:
+        purpose.append('Include "text" as a substantive contribution.')
+    purpose.append('Separately give "takeaway" as a single, '
                    'short, self-contained Traditional Chinese sentence faithfully conveying the main point for a spoken preview. '
                    'Keep its caveats, avoid figures and citations in that preview. Return "speech" as an exact natural '
                    f'spoken translation of ONLY that preview in {locale}. No citations, markup or control strings in speech.')
@@ -213,8 +271,11 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         from kuro_launcher.agent_profiles import validate_local_provider
         validate_local_provider(provider, options)
     locale = speech_locale()
+    local_ollama = profile.local_only and provider == "ollama_llm"
+    research = job["mode"] == "research"
+    structured = local_ollama and research and phase in ("write", "synthesis")
     system = (group.prompt(persona, locale) if dialogue is not None
-              else instructions(persona, phase, job["mode"] == "research", job["evolve"], locale))
+              else instructions(persona, phase, research, job["evolve"], locale, structured=structured))
     system += "\nUse the exact contributor display names, even when a UID suggests a different spelling. Never show internal IDs."
     if handoff:
         system += ("\nThe handoff is an attributed prior discussion. Explicitly build on a named contributor's finding, "
@@ -225,12 +286,21 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
     if dialogue is not None:
         data.update(dialogue)
     papers = []
+    reviews = {}
     if phase == "synthesis":
         data.update(summary(job, steps))
         cited = {label for s in steps if s["phase"] == "write" for label in s["result"].get("citations", [])}
         papers = [p for p in paper_rows(steps) if p["label"] in cited]
         data["references"] = [r for r in data["references"] if r["label"] in cited]
-        for row in data["findings"]:
+        if structured:
+            by_author = {s["actor"]:s["result"].get("citations") for s in steps if s["phase"] == "write"}
+        for index, row in enumerate(data["findings"], 1):
+            if structured:
+                key = row["reviewField"] = f"note{index}"
+                labels = by_author.get(row["author"])
+                available = {p["label"] for p in paper_rows(steps, row["author"])}
+                expect(labels and set(labels) <= available, "paper_citations_missing")
+                reviews[key] = (names[row["author"]], labels)
             row["author"] = names.get(row["author"], row["author"])
     elif phase == "write" and job["mode"] == "research":
         data["plan"] = next(s["result"] for s in steps if s["phase"] == "plan" and s["actor"] == actor)
@@ -250,6 +320,9 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         llm.client.max_retries = 0  # Transport ambiguity must reach the checkpoint.
     if getattr(llm, "_uses_responses", False):
         llm.response_schema = response_schema(phase, job["evolve"])
+    elif local_ollama:
+        llm.work_num_ctx = options.get("work_num_ctx")
+        llm.response_schema = response_schema(phase, job["evolve"], local=True, papers=papers, reviews=reviews)
     chunks = []
     try:
         async for chunk in llm.chat_completion(messages=[dict(role="user", content=pack(data))], system=system):
@@ -257,7 +330,8 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
                 raise WorkError("model_" + chunk.code)
             expect(isinstance(chunk, str), "unsupported_work_model_output")
             chunks.append(chunk)
-        row = record(parse_response("".join(chunks)), phase, papers, locale, job["evolve"], handoff=handoff)
+        row = record(parse_response("".join(chunks)), phase, papers, locale, job["evolve"],
+                     handoff=handoff, structured=structured, reviews=reviews)
         row.update(model=str(getattr(llm, "model", "") or provider), provider=provider,
                    usage=getattr(llm, "last_usage", None), persona=persona.content_digest,
                    personaVersion=persona.revision, selfVersion=step["selfVersion"])

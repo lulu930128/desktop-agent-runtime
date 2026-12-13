@@ -63,22 +63,49 @@ class Probe:
                 citations=result.get("citations"), usage=result.get("usage"), chars=len(result.get("text","")),
                 speech=result.get("status"), growth=bool(result.get("growth"))))
         self.results.append(dict(id=key, state=job["state"], steps=rows, events=len(job["events"])))
-        assert job["state"] != "blocked", [r["error"] for r in rows]
+        if "--short-context" not in sys.argv:
+            assert job["state"] != "blocked", [r["error"] for r in rows]
         return job
 
     async def experiment(self, clients, submit):
         actors = list(clients)
+        if "--local-lead" in sys.argv:
+            assert "--third" in sys.argv
+            actors.remove("mira_local")
+            actors.insert(0, "mira_local")
         topic = "以檢索增強生成降低語言模型幻覺，如何評估檢索結果對回答可靠性的影響？"
         if "--compare" in sys.argv:
             topic = "多角色長期記憶如何驗證來源歸屬、跨日推理與更正"
         key = await self.start(actors, topic, evolve=True, speak="--voice" in sys.argv)
         # Normal chat on a different context while both authors are researching.
-        await submit(actors[1], "sendText", text="桌面並行實驗。用一句話說出自己的名字與風鈴，請不要記憶。", attachments=[])
+        await submit("yumi_01", "sendText", text="桌面並行實驗。用一句話說出自己的名字與風鈴，請不要記憶。", attachments=[])
         result = await self.finish(key)
+        if "--short-context" in sys.argv:
+            assert result["state"] == "blocked"
+            failed, = (s for s in result["steps"] if s["state"] == "failed")
+            assert (failed["actor"], failed["phase"], failed["error"]) == (
+                "mira_local", "write", "model_local_context")
+            assert "text" not in failed["result"]
+            return key
         if "--voice" in sys.argv:
             assert all(s["result"]["status"] == "completed" for s in result["steps"] if s["phase"] == "speak")
-        assert len([s for s in result["steps"] if s["phase"] == "write" and s["result"]["citations"]]) == 2
-        assert result["steps"][6]["phase"] == "synthesis"
+        for actor in actors:
+            phases = {s["phase"]:s["result"] for s in result["steps"] if s["actor"] == actor}
+            evidence = {p["label"] for p in phases["read"]["items"]}
+            assert phases["write"]["citations"] and set(phases["write"]["citations"]) <= evidence
+            if actor == "mira_local":
+                for phase in ("plan", "write"):
+                    assert phases[phase]["provider"] == "ollama_llm"
+                    assert phases[phase]["localEvidence"] and phases[phase]["model"] == "qwen2.5:7b"
+                assert phases["write"]["localEvidence"] == phases["plan"]["localEvidence"]
+        synthesis, = (s for s in result["steps"] if s["phase"] == "synthesis")
+        assert synthesis["result"]["citations"] and synthesis["actor"] == actors[0]
+        if "--local-lead" in sys.argv:
+            assert synthesis["result"]["localEvidence"]["state"] == "ollama_catalog"
+            assert synthesis["result"]["provider"] == "ollama_llm"
+            body = synthesis["result"]["text"]
+            assert all("評議 " + name in body for name in ("Kuro","Yuki","Mira"))
+            assert all(part in body for part in ("綜合判斷","研究限制","後續驗證"))
         for actor in actors:
             history = await self.send("profile", actor=actor)
             version = history["current"]["version"]

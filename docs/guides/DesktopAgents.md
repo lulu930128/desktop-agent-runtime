@@ -54,6 +54,8 @@
 
 - `id` 必須唯一且精確對應角色 YAML 的 `character_config.conf_uid`。Kuro 使用 `kuro_01`，Yuki 使用 `yumi_01`。別名不能重複。別名用於辨識具名偏好，例如「クロ可以叫我小葉，雪雪用正常名字就好」。共享經歷的寫入與讀取仍須具備對應角色與專案的 [Memory Core 授權](../architecture/PersonalExperience.md)。
 - `local_only` 約束角色模型的推理路由。範例的 Ollama 只經 loopback，請求前核對本機模型清單。模型缺失、被代換成遠端模型或清單不可核對時，對話不送出。其他相容的本機服務僅能證明第一跳為 loopback，後端實際部署仍要另驗。工作使用的公開檢索、外部工具、共享資料及其他雲端成員需分開考慮。不要把參與雲端群聊視為全程離線。
+- 本機 Ollama 角色在研究室需支援[結構化輸出](https://docs.ollama.com/capabilities/structured-outputs)。一般個人聊天仍走相容介面。研究室核實本機模型後以原生介面提出工作請求，要求保留完整輸入和輸出。角色 YAML 的 `ollama_llm.work_num_ctx` 可依模型和可用記憶體調整，省略時用服務預設。Mira 範例使用 16,384，這台主機的預設 4,096 曾放不下同伴的材料。工作中遇到上下文不足時，核對本機模型、修正設定並讓 Launcher 採用。再回到原工作選擇繼續，已完成的個人稿和書目會保留。
+- 本機角色主持文獻評議時可回查每位參與者的來源，以及主持人的判斷、限制和建議。點選個人稿的引文會定位到對應文獻，按「回到引用處」可接著讀。即使編號正確，仍須查原摘要是否能支持結論。
 - MCP 服務需在角色 YAML 中同時設定 `use_mcpp: true` 和 `mcp_enabled_servers`，實際執行仍由 Host、工具政策和各服務判斷。Launcher 的 `core.schedule_mcp_agents` 保留 Kuro 原本的 Schedule 接入。新增角色不會繼承全域的 MCP 服務清單。
 - `headless: true` 允許無模型畫布、無語音。需要 Live2D 時移除此欄，設定 `live2d_model_name` 和本機 `model_dict.json` 對應的模型資產。控制項依模型的 DisplayInfo 和 `performance.json` 提供。只有畫面可以設 `silent: true`。使用既有中央聲線時，按角色 YAML 檔名對應 [Central Voice](../central-voice-runtime.md)。
 - 桌面首次啟動時，預設角色設定錯誤會顯示在角色列，其餘可用角色仍可開始對話。要求指定歷史、明確切換設定或已在執行的服務不會自動改由另一個角色處理。

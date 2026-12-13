@@ -20,6 +20,8 @@ const problems: Record<string,string> = {
   work_data_invalid:"部分工作紀錄無法核對。原始紀錄已保留，請從備份比對或還原。",
   read_interrupted:"查詢曾中斷，沒有收到完整資料。", playback_unconfirmed:"無法確認是否已播完，沒有自動重播。",
   model_local_unverified:"本機模型清單無法核對。請確認已安裝指定的本機模型，再繼續工作。",
+  model_local_context:"研究資料超過本機模型可處理的長度。請核對模型支援範圍與角色的 work_num_ctx 設定，再繼續原工作。",
+  model_local_response:"本機模型未回傳完整的結構化結果。請核對 Ollama 服務與模型狀態。",
   model_result_unknown:"模型的結果尚未收到。重新請求可能再次計入用量。",
   paper_no_matches:"查詢沒有找到相符的論文。", paper_read_failed:"論文來源讀取失敗。",
   paper_http_429:"來源暫時限制查詢。", paper_source_cooling:"等候來源重新開放。",
