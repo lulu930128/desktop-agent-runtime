@@ -11,6 +11,8 @@ from .openai_compatible_llm import AsyncLLM, ProviderFailure
 
 
 class OllamaLLM(AsyncLLM):
+    ollama_provider = True
+
     def __init__(
         self,
         model: str,

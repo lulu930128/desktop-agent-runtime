@@ -8,6 +8,7 @@ import asyncio
 import time
 from contextlib import aclosing
 from contextvars import ContextVar
+from . import model_usage_meter as meter
 from .reasoning import ReasoningTurn, capability, observe, price
 from urllib.parse import urlsplit
 
@@ -25,6 +26,49 @@ from loguru import logger
 
 from .stateless_llm_interface import StatelessLLMInterface
 from ...mcpp.types import ToolCallObject
+
+
+# Scope transport observation to SDK create(), which completes before yielding the stream.
+# No headers or content are retained. SDK versions without a retry counter remain unknown.
+_meter_call = ContextVar("meter_sdk_call", default=None)
+
+
+async def _meter_request(request):
+    active = _meter_call.get()
+    if active is None:
+        return
+    count = request.headers.get("x-stainless-retry-count", "")
+    if not count.isdigit():
+        return
+    retry = int(count)
+    row = active["row"]
+    now = time.monotonic()
+    if retry and active.get("retry") is not None and retry > active["retry"]:
+        meter.spool(dict(id=row["meter_id"], at=row["meter_at"], platform="desktop-agent",
+                         provider=row["meter_provider"], model=row["model"], kind="text",
+                         retry=active["retry"], status="failed" if active["response_error"] else "interrupted",
+                         elapsed_ms=round(1000*(now-active["start"]),2)))
+        new = meter.start("desktop-agent",row["meter_provider"],row["model"],retry=retry)
+        row.update(meter_id=new["id"], meter_at=new["at"],
+                   meter_skip_ms=round(1000*(now-active["begin"]),2))
+    row["meter_retry"] = retry
+    active.update(retry=retry, start=now, response_error=False)
+
+
+async def _meter_response(response):
+    active = _meter_call.get()
+    if active is not None:
+        active["response_error"] = response.is_error
+
+
+async def _metered_create(call, params, row):
+    now = time.monotonic()
+    token = _meter_call.set(dict(row=row, begin=now, start=now, response_error=False)
+                            if "meter_id" in row else None)
+    try:
+        return await call(**params)
+    finally:
+        _meter_call.reset(token)
 
 
 def _safe_failure_field(value: Any, field: str) -> str:
@@ -123,6 +167,10 @@ class AsyncLLM(StatelessLLMInterface):
             project=project_id,
             api_key=llm_api_key,
         )
+        transport = getattr(self.client, "_client", None)
+        if isinstance(transport, httpx.AsyncClient):
+            transport.event_hooks["request"].append(_meter_request)
+            transport.event_hooks["response"].append(_meter_response)
         self.support_tools = True
         self.reasoning_capability = capability("openai_compatible_llm", model, str(self.client.base_url))
         self._uses_responses = self.reasoning_capability.route == "responses"
@@ -265,7 +313,7 @@ class AsyncLLM(StatelessLLMInterface):
                 row["arguments"] = item.arguments
 
         try:
-            stream = await self.client.responses.create(**params)
+            stream = await _metered_create(self.client.responses.create, params, row)
             row["sent"] = row["mapped"]
             async for event in stream:
                 kind = getattr(event, "type", "")
@@ -358,6 +406,11 @@ class AsyncLLM(StatelessLLMInterface):
         if turn.requested is not None and hasattr(self, "discover_reasoning"):
             cap = await self.discover_reasoning()
         row = turn.begin(cap, messages, tools)
+        host = urlsplit(str(getattr(self, "base_url", "") or "")).hostname
+        provider = ("ollama" if getattr(self, "ollama_provider", False) and host in ("localhost", "127.0.0.1", "::1")
+                    else "openai" if host == "api.openai.com" else "unknown")
+        event = meter.start("desktop-agent", provider, cap.model)
+        row.update(meter_id=event["id"], meter_at=event["at"], meter_provider=provider)
         terminal = None
         try:
             if row["status"] == "rejected":
@@ -388,6 +441,12 @@ class AsyncLLM(StatelessLLMInterface):
                 self._legacy_pending.set(tuple(turn.pending))
             row["elapsed_ms"] = round((time.monotonic()-start)*1000, 2)
             price(row)
+            event.update({k: row.get(k) for k in (*meter.METRICS, "status")})
+            event.update(id=row["meter_id"], at=row["meter_at"], retry=row.get("meter_retry"))
+            for key in ("elapsed_ms", "first_text_ms"):
+                if event[key] is not None and row.get("meter_skip_ms"):
+                    event[key] = round(max(0, event[key] - row["meter_skip_ms"]), 2)
+            meter.spool(event)
             if row["input_tokens"] is not None and row["output_tokens"] is not None:
                 self.last_usage = {k: row[k] for k in ("input_tokens", "output_tokens", "cached_tokens")}
                 if row["reasoning_tokens"] is not None:
@@ -440,7 +499,7 @@ class AsyncLLM(StatelessLLMInterface):
                 params["stream_options"] = {"include_usage": True}
             if row["capability"] != "supported":
                 params["temperature"] = self.temperature
-            stream = await self.client.chat.completions.create(**params)
+            stream = await _metered_create(self.client.chat.completions.create, params, row)
             row["sent"] = row["mapped"]
             finish = None
             async for chunk in stream:
