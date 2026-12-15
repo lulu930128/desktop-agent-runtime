@@ -175,6 +175,8 @@ class Journal:
                         self.db.execute("UPDATE jobs SET nextJob=?,unread=0 WHERE id=?", (op, parent["id"]))
                 self._create(op, body, series=series)
                 result = dict(ok=True, job=op)
+                if "reasoning_effort" in body:
+                    result["reasoning_effort"] = body["reasoning_effort"]
             elif action == "pauseAgent":
                 if body["paused"]:
                     self.db.execute("INSERT OR IGNORE INTO pauses VALUES(?)", (actor,))
@@ -257,7 +259,10 @@ class Journal:
 
     def job(self, key):
         row = self._row(key)
+        # The signed create command already has a durable idempotent receipt.
+        command = self.receipt(key)["receipt"] or {}
         return {**row, "actors": records.actors(row["actors"]),
+                "reasoning_effort": command.get("reasoning_effort", {}),
                 "parent": parent_publication(self.db, row["parent"])}
 
     @staticmethod
@@ -452,6 +457,12 @@ class Journal:
         self.db.execute("""UPDATE steps SET state=?,finished=?,error=?,result=coalesce(?,result)
                         WHERE job=? AND seq=?""", (state, stamp(), error, pack(result) if result is not None else None, key, seq))
         self.log(key, state, step["actor"], seq, step["attempt"], error)
+
+    def record_cancelled_usage(self, step, telemetry):
+        with self.write():
+            self.db.execute("""UPDATE steps SET result=?,finished=? WHERE job=? AND seq=?
+                            AND attempt=? AND state='cancelled'""",
+                            (pack(telemetry), stamp(), step["job"], step["seq"], step["attempt"]))
 
     def finish(self, step, result, base, *, error=None, unknown=False):
         key, seq, actor = step["job"], step["seq"], step["actor"]

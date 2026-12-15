@@ -14,6 +14,7 @@ function validIdentity(v: unknown): v is Identity {
 
 export class OwnerTransport {
   identity: Identity | null = null;
+  effort = "";
   private sequence = 0;
   private session = crypto.randomUUID();
   private pending = new Map<string, {expected: Identity | null; method: string; done(value: RecordValue): void; timer: ReturnType<typeof setTimeout>}>();
@@ -35,6 +36,7 @@ export class OwnerTransport {
     this.identity = identity;
     if (changed) {
       this.lastData = null;
+      this.effort = "";
       this.notify("onIdentityChange", identity);
     }
   }
@@ -50,7 +52,7 @@ export class OwnerTransport {
       const timer = setTimeout(() => {
         this.pending.delete(id);
         done(failure("bridge_timeout_no_retry", !method.startsWith("get") && method !== "hello"));
-      }, method === "applyProfile" ? 100000 : method === "schedule" && payload.action === "calendar" ? 95000 : this.timeout);
+      }, method === "previewVoiceControls" ? 210000 : method === "applyProfile" ? 100000 : method === "schedule" && payload.action === "calendar" ? 95000 : this.timeout);
       this.pending.set(id, {expected, method, done, timer});
       this.port.submit(JSON.stringify({contract, id, expected, method, payload}));
     });
@@ -199,6 +201,16 @@ export type HistoryBridge = WorkPanelBridge & {
 export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
   const call = (method: string, payload: RecordValue = {}) => t.call(method, payload);
   const getHistories = createHistoryListReader(t);
+  async function submit(method:string, payload:RecordValue) {
+    const level = t.effort;
+    const scope = t.identity;
+    const result = await call(method, level ? {...payload, reasoning_effort:level} : payload);
+    if (level && (result.ok || result.unknownResult) && same(scope,t.identity) && level === t.effort) {
+      t.effort = "";
+      t.notify("onEffortReset", null);
+    }
+    return result;
+  }
   let notifications: any = null;
   t.on("onIdentityChange", () => {
     notifications = null;
@@ -230,12 +242,12 @@ export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
     getMemories: () => call("getMemories"), memoryAction: (action, payload = {}) => call("memoryAction", {action, payload}),
     getTools: () => call("getTools"), sendText: (text, attachments) => {
       const rejected = attachmentError(attachments);
-      return rejected ? Promise.resolve(failure(rejected)) : call("sendText", {text, attachments});
+      return rejected ? Promise.resolve(failure(rejected)) : submit("sendText", {text, attachments});
     },
     refreshMail: () => call("refreshMail"), getMailMessage: messageId => call("getMailMessage", {messageId}),
     control: (action, payload = {}) => {
       const prepared = presentationControl(action, payload);
-      return prepared === null ? Promise.resolve(failure("presentation_payload_invalid")) : call("control", {action, payload: prepared});
+      return prepared === null ? Promise.resolve(failure("presentation_payload_invalid")) : (action === "mic-submit" ? submit : call)("control", {action, payload: prepared});
     },
     closeWindow: () => { void call("closeWindow"); }, minimizeWindow: () => { void call("minimizeWindow"); },
     toggleMaximizeWindow: () => { void call("toggleMaximizeWindow"); },

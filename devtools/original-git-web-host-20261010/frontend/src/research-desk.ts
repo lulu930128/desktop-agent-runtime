@@ -1,3 +1,4 @@
+import {actorEfforts,usageText} from "./reasoning";
 import { el, button, choice, tick, date } from "./desk-controls";
 import { GroupDialogue } from "./group-dialogue";
 import { WorkCommands } from "./work-commands";
@@ -342,16 +343,18 @@ export class ResearchDesk {
       people.append(member.node);
       return {id:a.id, name:a.name, input:member.input};
     });
+    const efforts=actorEfforts(this.roster());
     const leader=choice("主責角色",{},"");
     const order=el("label","主責角色 ","rd-field"); order.append(leader);
     const arrange=()=>{
       const selected=leader.value || this.roster().find(a=>a.active)?.id;
       leader.replaceChildren(...choices.filter(a=>a.input.checked).map(a=>new Option(a.name,a.id)));
       if (choices.some(a=>a.id===selected && a.input.checked)) leader.value=selected!;
+      efforts.show(choices.filter(a=>a.input.checked).map(a=>a.id));
       order.hidden=leader.options.length<2;
     };
     choices.forEach(a=>{ a.input.onchange=arrange; }); arrange();
-    form.append(people,order);
+    form.append(people,order,efforts.node);
     const timing=el("div","","rd-inline");
     const schedule=choice("開始時間",{now:"立即開始",later:"指定時間"},"now");
     const dateInput=el("input"); dateInput.type="datetime-local"; dateInput.setAttribute("aria-label","開始日期與時間");
@@ -385,7 +388,7 @@ export class ResearchDesk {
       const startAt=dateInput.required?Math.floor(new Date(dateInput.value).getTime()/1000):0;
       if (dateInput.required && !(startAt>Date.now()/1000)) { this.note.textContent="請選未來的時間。"; return; }
       action.disabled=true;
-      const res=await this.change("create",{actors:[leader.value,...ids],topic:topic.value.trim(),mode:kind.value,
+      const res=await this.change("create",{actors:[leader.value,...ids],reasoning_effort:efforts.values([leader.value,...ids]),topic:topic.value.trim(),mode:kind.value,
         source:kind.value==="research"?source.value:"auto", speak:speak.input.checked, evolve:grow.input.checked,
         repeatDays:Number(cadence.value),startAt,...(parent ? {parent:parent.id}:{})});
       if (!res) action.disabled=false;
@@ -479,6 +482,9 @@ export class ResearchDesk {
       const line=el("div");
       line.append(el("strong",this.name(actor)));
       const steps=job.steps.filter((s:Data)=>s.actor===actor);
+      for (const step of steps) if (step.result?.reasoning) {
+        line.append(el("small",usageText(step.result.reasoning)));
+      }
       for (const s of steps) {
         const progress=s.phase==="speak" && s.state==="running" ? (s.playing?"播放中":"準備中") : state[s.result?.status] || state[s.state];
         const stage=el("span", phases[s.phase]+" · "+progress);

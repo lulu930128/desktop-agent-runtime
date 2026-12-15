@@ -19,6 +19,7 @@ from .chat_history_manager import _get_safe_history_path
 HistoryEventType = Literal[
     "tool_call",
     "omi_evidence",
+    "model_usage",
     "memory_update",
     "memory_skipped",
     "memory_deferred",

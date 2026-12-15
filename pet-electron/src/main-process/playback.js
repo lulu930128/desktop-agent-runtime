@@ -39,7 +39,22 @@ function createPlayback(initial, persist, send, sample, voices = new Map(), hasS
       return { ok: true, playback: status(actual) };
     }
     const payload = { action, revision: target.revision, agentId: data.agentId };
-    if (action === "preview-voice") {
+    if (action === "preview-controls") {
+      // A legacy Pet must reject this command instead of playing its cached sample.
+      if (!data.voice || voices.get(data.confUid) !== data.voice ||
+          (data.agentId && data.confUid !== data.agentId) ||
+          typeof data.audio !== "string" || data.audio.length > 1900000)
+        return { ok: false, error: "preview-unavailable" };
+      const wav = Buffer.from(data.audio, "base64");
+      if (wav.length <= 44 || wav.toString("base64") !== data.audio ||
+          wav.toString("ascii", 0, 4) !== "RIFF" || wav.readUInt32LE(4) !== wav.length - 8 ||
+          wav.toString("ascii", 8, 16) !== "WAVEfmt " || wav.readUInt16LE(20) !== 1 ||
+          wav.readUInt16LE(22) !== 1 || wav.readUInt16LE(34) !== 16)
+        return { ok: false, error: "preview-unavailable" };
+      payload.action = "preview-voice";
+      payload.confUid = data.confUid;
+      payload.audio = data.audio;
+    } else if (action === "preview-voice") {
       const voice = data.voice;
       if (!voice || previewVoice(data.confUid) !== voice ||
           (data.agentId && data.confUid !== data.agentId)) return { ok: false, error: "preview-unavailable" };
@@ -51,7 +66,7 @@ function createPlayback(initial, persist, send, sample, voices = new Map(), hasS
     const actual = await send(payload);
     if (actual?.error || !status(actual).applied)
       return { ok: false, error: actual?.error || "playback-unconfirmed" };
-    if (action === "preview-voice" && !["starting","playing"].includes(actual.preview))
+    if (payload.action === "preview-voice" && !["starting","playing"].includes(actual.preview))
       return { ok: false, error: "preview-unavailable" };
     return { ok: true, playback: status(actual) };
   }

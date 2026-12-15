@@ -1264,9 +1264,10 @@ async function handleControlAction(action, payload = {}) {
   switch (action) {
     case "set-playback":
     case "preview-voice":
+    case "preview-controls":
     case "stop-preview":
       if (payload.expectedInstanceId !== APP_INSTANCE_ID) return { ok: false, error: "PET_IDENTITY_MISMATCH" };
-      if (action === "preview-voice" && localPresentation?.confUid !== payload.confUid)
+      if ((action === "preview-voice" || action === "preview-controls") && localPresentation?.confUid !== payload.confUid)
         return { ok: false, error: "preview-unavailable" };
       return playback.command(action, { ...payload, agentId: binding.id });
     case "mic-toggle":

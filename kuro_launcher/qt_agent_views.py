@@ -103,6 +103,7 @@ class AgentViews:
                 paused=actor in self.paused, unread=actor in self.unread, working=self.working.get(actor, 0),
                 visible=pet.get("visible"), presentation=pet.get("presentationInstance"),
                 petState=(pet.get("capability") or {}).get("state", "unavailable"),
+                reasoning=getattr(view.chat, "reasoning", {}) if view else {},
                 headless=spec.headless, model=view.chat.effective_model if view else "",
                 project=view.chat.active_project_id if view else "", local=spec.local_only,
             ))

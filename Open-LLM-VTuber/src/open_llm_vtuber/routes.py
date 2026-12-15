@@ -455,17 +455,20 @@ def init_webtool_routes(default_context_cache: ServiceContext) -> APIRouter:
 
                 try:
                     # Generate and send audio for each sentence
+                    engine = default_context_cache.tts_engine
+                    if hasattr(type(engine), "for_voice_turn"):
+                        engine = engine.for_voice_turn()
                     for sentence in sentences:
                         sentence = sentence + "."  # Add back the period
                         file_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{str(uuid4())[:8]}"
                         audio_path = (
-                            await default_context_cache.tts_engine.async_generate_audio(
+                            await engine.async_generate_audio(
                                 text=sentence, file_name_no_ext=file_name
                             )
                         )
-                        logger.info(
-                            f"Generated audio for sentence: {sentence} at: {audio_path}"
-                        )
+                        if not audio_path:
+                            raise RuntimeError("voice_unavailable")
+                        logger.info("Generated sentence audio, chars={}", len(sentence))
 
                         await websocket.send_json(
                             {

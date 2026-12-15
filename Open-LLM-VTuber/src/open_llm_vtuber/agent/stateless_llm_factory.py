@@ -11,6 +11,12 @@ from .stateless_llm.claude_llm import AsyncLLM as ClaudeLLM
 
 class LLMFactory:
     @staticmethod
+    def reasoning_capability(provider, **options):
+        from .stateless_llm.reasoning import capability
+        return capability(provider, options.get("model"), options.get("base_url"),
+                          thinking=options.get("thinking"))
+
+    @staticmethod
     def create_llm(llm_provider, *, local_only=False, **kwargs) -> StatelessLLMInterface:
         if local_only:
             from kuro_launcher.agent_profiles import validate_local_provider

@@ -7,6 +7,7 @@ from loguru import logger
 import numpy as np
 
 from ..persona import Persona
+from ..agent.stateless_llm.reasoning import role_turn
 from ..persona.turn import PersonaTurnContext, requested_display_locale
 from .conversation_utils import (
     create_batch_input,
@@ -463,12 +464,51 @@ async def process_single_conversation(
         context.last_chat_speech = None
         settings_available = False
 
+    turn_tts = context.tts_engine
+    if hasattr(type(turn_tts), "for_voice_turn"):
+        try:
+            turn_tts = turn_tts.for_voice_turn()
+        except (ImportError, OSError, ValueError, KeyError):
+            logger.warning("Voice settings unavailable; keeping display only for this turn.")
+            turn_tts = None
+            settings_available = False
+
     # Ensure translate_engine is always available for legacy/plain-text path.
     # Route-A (structured) will mainly use tts_ja directly and rarely needs this.
     pronunciation_entries = _load_tts_pronunciation_entries(context)
     if pronunciation_entries:
         logger.info(f"Loaded {len(pronunciation_entries)} TTS pronunciation entries.")
     agent = context.agent_engine
+    reasoning = role_turn(context.character_config.conf_uid, getattr(getattr(agent, "_llm", None), "model", ""),
+                          (metadata or {}).get("reasoning_effort"))
+    receipt_written = False
+    pending_tools = set()
+    history = context.history_uid
+    actor = context.character_config.conf_uid
+
+    async def publish_usage(state):
+        nonlocal receipt_written
+        if receipt_written or not reasoning.requests:
+            return
+        receipt_written = True
+        detail = dict(turn_id=turn_id, project_id=project_id,
+                      **reasoning.receipt(state, [status for name, status in speech_tool_status.values() if name != "model"]
+                                          + ["unknown"] * len(pending_tools)))
+        if history and not (metadata or {}).get("skip_history"):
+            last = reasoning.requests[-1]
+            summary = (f'{last["model"]} · {len(reasoning.requests)} 次請求 · '
+                       f'送出 {last["sent"] if last["sent"] is not None else "未知"} · '
+                       f'回報 {last["effective"] or "未知"} · {detail["elapsed_ms"]} ms')
+            stored = store_history_event(conf_uid=actor, history_uid=history, event_type="model_usage",
+                                         title="模型用量", status=state, summary=summary,
+                                         detail=detail, compact_detail=False)
+            if not stored:
+                logger.warning("Model usage history unavailable")
+        try:
+            await websocket_send(json.dumps(dict(type="model-usage", **detail)))
+        except Exception:
+            logger.warning("Model usage delivery unavailable")
+
     system = getattr(agent, "_system", "")
     persona = getattr(context, "persona", None)
     if not isinstance(persona, Persona):
@@ -516,7 +556,7 @@ async def process_single_conversation(
             images=images,
             files=files,
             from_name=context.character_config.human_name,
-            metadata={**(metadata or {}), "chat_speech": chat_speech, "memory_turn_id": turn_id, "memory_project_id": project_id},
+            metadata={**(metadata or {}), "chat_speech": chat_speech, "_reasoning_turn": reasoning, "memory_turn_id": turn_id, "memory_project_id": project_id},
         )
 
         batch_input.persona_turn = PersonaTurnContext(
@@ -571,6 +611,11 @@ async def process_single_conversation(
                 ):
                     output_item = project(output_item)
                     _record_speech_status(speech_tool_status, output_item)
+                    tool_id = output_item.get("tool_id") or output_item.get("tool_name")
+                    if output_item.get("status") in ("running", "pending"):
+                        pending_tools.add(tool_id)
+                    else:
+                        pending_tools.discard(tool_id)
                     _store_tool_status_event(
                         context=context,
                         output_item=output_item,
@@ -589,7 +634,7 @@ async def process_single_conversation(
                         output=output_item,
                         character_config=context.character_config,
                         live2d_model=context.live2d_model,
-                        tts_engine=context.tts_engine,
+                        tts_engine=turn_tts,
                         websocket_send=websocket_send,  # Pass websocket_send for audio/tts messages
                         tts_manager=tts_manager,
                         translate_engine=translate_engine_to_use,
@@ -604,7 +649,7 @@ async def process_single_conversation(
                     logger.warning('Received unexpected item type from agent chat stream; payload details omitted.')
                     logger.debug('Unexpected item content; payload details omitted.')
 
-            response_complete = True
+            response_complete = (not reasoning.requests or reasoning.requests[-1]["status"] == "completed")
             tts_manager.speech_metrics["llm_complete_at"] = time.monotonic()
 
         except Exception as e:
@@ -618,6 +663,7 @@ async def process_single_conversation(
                 )
             )
             # full_response will contain partial response before error
+        await publish_usage("completed" if response_complete and full_response else "incomplete")
         # --- End processing agent response ---
 
         references = getattr(agent, "experience_references", None)
@@ -644,13 +690,13 @@ async def process_single_conversation(
 
         # Central Voice has a single synthesis engine. Only the spoken portion
         # waits for another actor, never token streaming or history persistence.
-        if isinstance(speech_lock, asyncio.Lock) and context.tts_engine is not None and response_complete:
+        if isinstance(speech_lock, asyncio.Lock) and turn_tts is not None and response_complete:
             await speech_lock.acquire()
             tts_manager.use_desktop_voice(speech_lock, getattr(websocket_send, "playback_lock", None))
         if chat_speech["route"] == "legacy_bridge" and response_complete and settings_available:
             # Explicit rollback only; dual-lane never invokes this second LLM.
             await flush_deferred_sentence_speech(
-                live2d_model=context.live2d_model, tts_engine=context.tts_engine,
+                live2d_model=context.live2d_model, tts_engine=turn_tts,
                 websocket_send=websocket_send, tts_manager=tts_manager,
                 translate_engine=translate_engine_to_use)
             tts_manager.speech_metrics.update(route="legacy_bridge", bridge_requests=translate_engine_to_use.request_count)
@@ -669,7 +715,7 @@ async def process_single_conversation(
             )
             recovery_state = "not_run"
             try:
-                if (response_complete and settings_available and context.tts_engine is not None
+                if (response_complete and settings_available and turn_tts is not None
                         and chat_speech["route"] == "dual_lane"
                         and (speech_lane or {}).get("state") not in {"execution_conflict", "silent"}):
                     evidence = getattr(speech_lane, "execution_evidence", None)
@@ -701,7 +747,7 @@ async def process_single_conversation(
                     )
             await queue_generated_speech(
                 lane=speech_lane if response_complete and settings_available else None,
-                settings=chat_speech, tts_manager=tts_manager, tts_engine=context.tts_engine,
+                settings=chat_speech, tts_manager=tts_manager, tts_engine=turn_tts,
                 live2d_model=context.live2d_model, websocket_send=websocket_send,
                 pronunciation_entries=pronunciation_entries,
                 completed_display=full_response if response_complete and settings_available else "")
@@ -777,6 +823,7 @@ async def process_single_conversation(
         return full_response  # Return accumulated full_response
 
     except asyncio.CancelledError:
+        await publish_usage("cancelled")
         logger.info(f"🤡👍 Conversation {session_emoji} cancelled because interrupted.")
         raise
     except Exception as e:
@@ -787,4 +834,5 @@ async def process_single_conversation(
         await publish_turn_complete(websocket_send)
         raise
     finally:
+        await publish_usage("failed")
         cleanup_conversation(tts_manager, session_emoji)

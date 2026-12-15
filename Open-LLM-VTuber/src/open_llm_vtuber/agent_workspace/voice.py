@@ -54,6 +54,12 @@ async def present(desktop, actor, step, item, target):
     host.primary_outputs[channel] = output
     receipt.update(request=output.request_id, voice=getattr(ctx.tts_engine, "voice_id", ""))
     try:
+        engine = ctx.tts_engine
+        if hasattr(type(engine), "for_voice_turn"):
+            try:
+                engine = engine.for_voice_turn()
+            except (ValueError, OSError):
+                return dict(receipt, error="voice_settings_unavailable")
         await output(pack(dict(type="control", text="conversation-chain-start")))
         manager.speech_metrics["request_id"] = output.request_id
         settings = dict(locale=speech_locale(), policy="summary", route="dual_lane")
@@ -63,7 +69,7 @@ async def present(desktop, actor, step, item, target):
         draft = spoken_draft(item.get("speech"), settings) if item.get("locale") == settings["locale"] else None
         lane = await recover_speech_lane(draft, display=display, settings=settings, agent=ctx.agent_engine,
                     metrics=manager.speech_metrics, send=output, style=ctx.persona.expression(settings["locale"]))
-        await queue_generated_speech(lane=lane, settings=settings, tts_manager=manager, tts_engine=ctx.tts_engine,
+        await queue_generated_speech(lane=lane, settings=settings, tts_manager=manager, tts_engine=engine,
                     live2d_model=ctx.live2d_model, websocket_send=output,
                     pronunciation_entries=_load_tts_pronunciation_entries(ctx), completed_display=display)
         await finalize_conversation_turn(manager, output, channel)

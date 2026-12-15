@@ -1,3 +1,5 @@
+import { installReasoning } from "./reasoning";
+import { installVoiceControls } from "./voice-controls";
 import type { OwnerTransport } from "./owner-bridge";
 
 type WindowEdge = "top" | "bottom" | "left" | "right" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
@@ -76,9 +78,11 @@ export function isImeSubmit(event: Pick<KeyboardEvent, "key" | "isComposing" | "
 
 export function installPresentationGuards(transport: OwnerTransport): void {
   installWindowGestures(transport);
+  const projectReasoning = installReasoning(transport);
   const projectAssistantSettings = installAssistantSettings(transport);
   const projectPlayback = installPlayback(transport);
   const projectChatSpeechSettings = installChatSpeechSettings(transport);
+  const projectVoiceControls = installVoiceControls(transport);
   const projectToolSettings = installToolSettings(transport);
   const projectSources = installSourceOverview();
   const projectAttachments = installAttachmentHelp();
@@ -106,8 +110,10 @@ export function installPresentationGuards(transport: OwnerTransport): void {
     // Diagnostics remains in Settings; remove the redundant banner and its action.
     // Only existing nodes are removed, so the observer's follow-up is a no-op.
     for (const node of document.querySelectorAll('[data-runtime-status]')) node.remove();
+    projectReasoning();
     projectAssistantSettings();
     projectChatSpeechSettings();
+    projectVoiceControls();
     projectPlayback();
     projectToolSettings();
     projectSources(data);

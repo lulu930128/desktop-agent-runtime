@@ -2970,7 +2970,10 @@ async def queue_generated_speech(
             units = [{"text": spoken, "source_ids": []}]
         wire_fields = None
         if isinstance(getattr(tts_engine, "voice_id", None), str) and tts_engine.voice_id:
-            wire_fields = dict(voice=tts_engine.voice_id, language=tts_engine.text_lang, speed_factor=tts_engine.speed_factor)
+            if hasattr(type(tts_engine), "voice_payload"):
+                wire_fields = tts_engine.voice_payload()
+            else:
+                wire_fields = dict(voice=tts_engine.voice_id, language=tts_engine.text_lang, speed_factor=tts_engine.speed_factor)
         for n, unit in enumerate(units, 1):
             value, why = SpeechPolicyEngine().validate_lane(unit["text"], settings["locale"])
             if value:

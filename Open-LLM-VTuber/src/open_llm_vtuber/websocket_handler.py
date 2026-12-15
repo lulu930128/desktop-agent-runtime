@@ -6,6 +6,7 @@ import json
 from enum import Enum
 import numpy as np
 from loguru import logger
+from .agent.stateless_llm.reasoning import public_capability
 
 from .service_context import ServiceContext
 from .config_manager import Config
@@ -801,6 +802,7 @@ class WebSocketHandler:
                     "conf_uid": context.character_config.conf_uid,
                     "client_uid": resolved_client_uid,
                     "current_history_uid": selected_history_uid,
+                    "reasoning": await public_capability(context),
                     **self._history_identity(context),
                 }
             )
@@ -956,6 +958,7 @@ class WebSocketHandler:
                     "conf_uid": session_service_context.character_config.conf_uid,
                     "client_uid": client_uid,
                     "client_role": self.client_roles.get(client_uid, "frontend"),
+                    "reasoning": await public_capability(session_service_context),
                     **self._history_identity(session_service_context),
                 }
             )

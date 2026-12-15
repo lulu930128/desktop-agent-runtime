@@ -1,9 +1,9 @@
 """Shared voice consumer; model preload and synthesis never own shared processes."""
-import io
 import json
 import threading
 import urllib.request
-import wave
+
+from . import voice_controls as controls
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -85,17 +85,47 @@ def readiness(base_url, voice, timeout=3):
     return result
 
 
-def synthesize(base_url, voice, text, language='ja', speed=1.2, timeout=120):
-    require_voice(base_url, voice)
+def capabilities(base_url, timeout=3):
+    state = health(base_url, timeout)
+    controls.check_support(state, {})
+    with _open(base_url + '/capabilities', timeout) as response:
+        result = json.loads(response.read(65536))
+    if (result.get('contract') != controls.CONTRACT or not isinstance(result.get('fields'), dict)
+            or not isinstance(result.get('voices'), dict)):
+        raise ValueError('invalid_voice_capabilities')
+    for voice, entry in result['voices'].items():
+        entry['defaults'] = controls.receipt(state, dict(voice=voice, language=entry['defaults']['language']),
+                                             entry['defaults'])
+        for value in entry['presets'].values():
+            controls.validate_controls(value)
+    return result
+
+
+def resolve(base_url, voice, settings, language='ja', speed=1.2, timeout=3):
+    state = require_voice(base_url, voice, timeout)
+    controls.check_support(state, {})
+    payload = controls.payload(voice, language, speed, settings)
+    request = urllib.request.Request(base_url + '/tts/resolve', data=json.dumps(payload).encode(),
+                                     headers={'Content-Type': 'application/json'}, method='POST')
+    with _open(request, timeout) as response:
+        return controls.receipt(state, payload, json.loads(response.read(65536)))
+
+
+def synthesize_with_receipt(base_url, voice, text, language='ja', speed=1.2, timeout=180, *, settings=None):
+    state = require_voice(base_url, voice)
+    controls.check_support(state, settings)
+    payload = controls.payload(voice, language, speed, settings, text)
     request = urllib.request.Request(base_url + '/tts',
-        data=json.dumps(dict(voice=voice, text=text, language=language, speed_factor=speed)).encode(),
+        data=json.dumps(payload).encode(),
         headers={'Content-Type': 'application/json'}, method='POST')
     with _open(request, timeout) as response:
         body = response.read(32 * 1024 * 1024 + 1)
         if response.headers.get_content_type() != 'audio/wav' or len(body) > 32 * 1024 * 1024:
             raise RuntimeError('Invalid voice audio response')
-    with wave.open(io.BytesIO(body), 'rb') as audio:
-        count = audio.getnframes()
-        if count <= 0 or len(audio.readframes(count)) != count * audio.getsampwidth() * audio.getnchannels():
-            raise RuntimeError('Empty or truncated voice audio')
-    return body
+        actual = controls.receipt(state, payload, response.headers.get('X-Voice-Settings'))
+    controls.validate_wav(body, actual)
+    return body, actual
+
+
+def synthesize(base_url, voice, text, language='ja', speed=1.2, timeout=120, *, settings=None):
+    return synthesize_with_receipt(base_url, voice, text, language, speed, timeout, settings=settings)[0]

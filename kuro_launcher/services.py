@@ -213,16 +213,22 @@ def probe_tts(
     """Make a tiny real GPT-SoVITS request so the launcher does not trust port-open only."""
     gsv = _character_tts_cfg(char_cfg)
     if getattr(cfg, "tts_mode", "legacy") == "central":
-        from .voice_client import synthesize
+        from .voice_client import synthesize_with_receipt
+        from .config import read_voice_controls
         try:
-            body = synthesize(cfg.voice_url, gsv.get("voice_id", ""), "こんにちは。",
-                              gsv.get("text_lang", "ja"), gsv.get("speed_factor", 1.2), request_timeout_s)
+            settings = gsv.get("voice_controls")
+            if gsv.get("voice_role"):
+                settings = read_voice_controls(cfg.config_path, gsv["voice_role"])["settings"]
+            body, receipt = synthesize_with_receipt(
+                cfg.voice_url, gsv.get("voice_id", ""), "こんにちは。", gsv.get("text_lang", "ja"),
+                gsv.get("speed_factor", 1.2), request_timeout_s, settings=settings)
             out = Path(logs_root) / "tts_smoke" / (run_id or "manual") / "smoke.wav"
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(body)
-            return True, f"中央語音推論成功：{out}"
+            speed = receipt["effective"]["speed_factor"] if receipt else "unknown"
+            return True, f"中央語音推論成功 speed_factor={speed}"
         except Exception as exc:
-            return False, f"中央語音不可用：{exc}"
+            return False, f"中央語音不可用 {type(exc).__name__}"
     if not gsv:
         return False, "找不到 character_config.tts_config.gpt_sovits_tts"
 

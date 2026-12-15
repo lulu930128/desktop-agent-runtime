@@ -120,6 +120,7 @@ class ResponsesAdapterRegression(unittest.IsolatedAsyncioTestCase):
                     evt("response.output_item.done", output_index=0,
                         item=evt("function_call", name="omi_search_omi_ask",
                                  call_id="call_123", arguments='{"question":"美股"}')),
+                    evt("response.completed"),
                 ])
                 fake_create = AsyncMock(return_value=stream)
                 llm.client = SimpleNamespace(responses=SimpleNamespace(create=fake_create))
@@ -161,8 +162,9 @@ class ResponsesAdapterRegression(unittest.IsolatedAsyncioTestCase):
             evt("response.output_item.done", output_index=1,
                 item=evt("function_call", name="omi_search_omi_ask",
                          call_id="call_123", arguments='{"question":"美股"}')),
+            evt("response.completed"),
         ])
-        second_stream = FakeStream([evt("response.output_text.delta", delta="完成")])
+        second_stream = FakeStream([evt("response.output_text.delta", delta="完成"), evt("response.completed")])
         create = AsyncMock(side_effect=[first_stream, second_stream])
         llm.client = SimpleNamespace(responses=SimpleNamespace(create=create))
         tools = [{"type": "function", "function": {

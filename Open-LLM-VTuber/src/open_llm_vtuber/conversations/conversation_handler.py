@@ -69,6 +69,12 @@ async def handle_conversation_trigger(
         user_input = received_data_buffers[client_uid]
         received_data_buffers[client_uid] = np.array([])
 
+    if "reasoning_effort" in data:
+        level = data["reasoning_effort"]
+        if not isinstance(level, str) or level not in ("minimal", "none", "low", "medium", "high", "xhigh", "max", "on", "off", "auto"):
+            await websocket.send_text(json.dumps(dict(type="error", message="invalid_reasoning_effort")))
+            return
+        metadata = {**(metadata or {}), "reasoning_effort": level}
     images = data.get("images")
     files = data.get("files")
     session_emoji = np.random.choice(EMOJI_LIST)

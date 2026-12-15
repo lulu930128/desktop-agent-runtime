@@ -12,7 +12,7 @@ COMMANDS = {
     "detail": ({"job"}, set()),
     "profile": ({"actor"}, {"before"}),
     "receipt": ({"operation"}, set()),
-    "create": ({"mode", "topic", "actors"}, {"parent", "source", "evolve", "speak", "repeatDays", "startAt"}),
+    "create": ({"mode", "topic", "actors"}, {"parent", "source", "evolve", "speak", "repeatDays", "startAt", "reasoning_effort"}),
     "cancel": ({"job"}, set()),
     "pause": ({"job"}, set()),
     "resume": ({"job"}, {"retryUnknown"}),
@@ -55,6 +55,11 @@ def check(body):
     if "query" in body:
         require(isinstance(body["query"], str) and "\x00" not in body["query"])
     if action == "create":
+        if "reasoning_effort" in fields:
+            overrides = body["reasoning_effort"]
+            require(isinstance(overrides, dict) and set(overrides) <= set(actors))
+            require(all(v in ("minimal", "none", "low", "medium", "high", "xhigh", "max", "on", "off", "auto")
+                        for v in overrides.values()))
         require(body["mode"] in ("research", "discuss", "group"))
         require(body.get("source", "auto") in ("auto", "arxiv", "openalex", "crossref"))
         require(isinstance(body["topic"], str) and "\x00" not in body["topic"])

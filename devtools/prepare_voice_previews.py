@@ -10,7 +10,8 @@ import wave
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from kuro_launcher.config import load_config
+from kuro_launcher.config import load_config, read_voice_controls
+from kuro_launcher.agent_profiles import voice_defaults
 from kuro_launcher.utils import http_get_json
 from kuro_launcher.voice_client import health, readiness, synthesize
 
@@ -24,12 +25,15 @@ def main():
         raise RuntimeError("Check the configured Kuro and Yuki voice mapping")
     target = ROOT / "local_state" / "voice-preview"
     target.mkdir(parents=True, exist_ok=True)
-    for voice in ("yuki", "kuro"):
+    for role in ("yumi", "kuro"):
+        voice = mapping[role]
         live = http_get_json(cfg.llm_url + "/launcher/status", timeout=3)
         if (live.get("conf_uid") != "kuro_01" or live.get("reason") != "idle"
                 or live.get("switches_in_flight") or health(cfg.voice_url)["status"] != "available"):
             raise RuntimeError("Prepare only with Kuro idle and the shared voice service available")
-        body = synthesize(cfg.voice_url, voice, TEXT, language="ja", speed=1.2, timeout=180)
+        language, speed = voice_defaults(cfg, role)
+        body = synthesize(cfg.voice_url, voice, TEXT, language=language, speed=speed, timeout=180,
+                          settings=read_voice_controls(cfg.config_path, role)["settings"])
         with wave.open(io.BytesIO(body), "rb") as audio:
             duration = audio.getnframes() / audio.getframerate()
         with tempfile.NamedTemporaryFile(dir=target, delete=False) as temp:

@@ -5,11 +5,11 @@ Desktop Agent 與 JLPT 使用 loopback Voice Runtime v1，預設 `http://127.0.0
 
 ## 啟動與使用
 
-中央服務的標準啟動入口位於本機 Voice Package 工作區。開機後先執行：
+正式常駐沿用中央工作區 `SERVICE-LIFECYCLE.md` 的登入捷徑及單一 `scripts/voice_supervisor.py`。先確認 owner、PID 和版本。由原 supervisor 管理子程序，桌寵不另啟第二個引擎。
 
 ```powershell
-& 'C:\project\voice package\GPT-SoVITS\scripts\start-service.ps1' -Background
 Invoke-RestMethod http://127.0.0.1:18890/health
+Invoke-RestMethod http://127.0.0.1:18890/capabilities
 ```
 
 再開啟桌寵啟動器或 JLPT。此服務不隨 consumer 關閉；自動啟動與 supervisor 由中央工作區的 `SERVICE-LIFECYCLE.md` 定義。
@@ -19,7 +19,7 @@ API `available` 表示可接收請求，模型按需載入；`last_inference` �
 ## 等待時間、恢復與狀態
 
 - 對話中央 TTS 的連線 timeout 為 1 秒，POST read timeout 為 180 秒，允許首次載入與角色切換完成。health 不保證下一個 POST 仍持有同一個模型，因此已載入模型也使用相同上限。
-- health busy 或 POST HTTP 429 僅略過當次語音，下一句會重新檢查服務，不啟動長時間 circuit；新版中央若明示同 voice 正在 model-only preload，首句會送出一次 POST，交由 owner 最多等待預載 150 秒，不在 consumer 直接略過。
+- 非同步對話只對確定未受理的 health busy 或 HTTP 429 沿用最多三次嘗試、間隔兩秒。同步診斷與試聽不自動重送。同聲線正在 model-only preload 時送出一次 POST，交由 owner 最多等待預載 150 秒。取消時丟棄遲到的音檔，原鎖等已受理的合成結束才釋放。
 - 合成逾時可能代表中央仍在處理；不自動重送原句。下一句先檢查 health，服務仍 busy 就略過。
 - 連線失敗、discovery timeout、HTTP 錯誤或無效音訊使用 5 秒冷卻，之後可由新句子恢復，不需重新建立 TTS client。
 - Launcher 顯示 `cold`（目標模型未載入）、`busy`（正在處理）、`available`（目標模型已載入）、`unavailable`（離線或已知失敗）。`available` 的 reason 區分「預載已完成，首次合成尚未驗證」與「最近一次合成成功」，不能由 model loaded 推定聽感或推論已過。readiness 是當下觀察，不保證下一次推論或 Electron 播放成功。
@@ -34,9 +34,22 @@ API `available` 表示可接收請求，模型按需載入；`last_inference` �
 - `kuro` 對應 `kuro`；persona `yumi` 對應聲音 `yuki`。未配置角色映射會明確阻擋。
 - JLPT：`JLPT_TTS_MODE=central`、`JLPT_VOICE_RUNTIME_URL=http://127.0.0.1:18890`。
 - listening_audio 保留呼叫 JLPT；不另實作模型管理。JLPT audio cache 包含中央 package digest。
-- 中央 service 只接 JSON 的 voice、text、language、speed_factor；不接受模型或檔案路徑。
+- [1.2.0-controls.1 正式採用](agent-runs/kuro-central-voice-controls-20261215/Acceptance.md) 仍用 protocol 1。以 health 的 `voice-controls-v1`、service_version、source_sha256 和 GET /capabilities 為準。舊中央只走未指定控制的原四欄，明確新設定遇舊服務會拒絕合成並保留文字。重啟時先確認兩角色、Pet 及共用 consumer 閒置。
 - 單一推論鎖涵蓋模型切換與完整音訊生成；重建模型時清除上個角色的 reference cache。
-- 2026-10-31 首句修復目前為 Source Ready／Runtime Pending。正式 supervisor 換版後，以 `/health.service_version`、程序載入時的 `source_sha256`、`preload.state` 與中央 log 驗證；僅 HTTP 202 不代表模型就緒。
+
+## 角色聲線與即時試聽
+
+在「普通對話」選 Kuro 或 Yuki，開啟「設定 → 語音與感知 → 角色聲線」。清空欄位會移除該欄覆寫。「查詢有效值」只送不含文字的 POST /tts/resolve。「試聽草稿」使用固定短句、當前草稿及原 Pet 音量，經完整 WAV 和播放狀態回讀。兩者都不寫入偏好。「儲存聲線」先解析並比對角色、版本，再寫入原設定檔，下一回合生效。舊的音量試聽仍使用本機樣本。
+
+| 選擇 | Launcher 的 voice_controls | 中央收到的覆寫 |
+| --- | --- | --- |
+| 未曾設定或「沿用舊語速」 | 無該角色項目 | 只送既有角色設定合併後的語速，這台機器兩者均為 1.2 |
+| 「回中央預設」 | 角色值為 `{}` | 無。Kuro 1.2，Yuki 1.0，兩者目前均 cut5 |
+| 選用組合或自訂欄位 | 如 `yumi: {preset: practice, speed_factor: 1.05}` | 只送明確欄位。中央依引擎、模型、登錄組合、明確值依序套用 |
+
+可選項目由聲線登錄資料提供。目前 preset 有 natural、practice、exam。參考只開放各自的 default ID。沒有任意音檔、prompt、輔助參考、音高、情緒強度、串流或 batch 控制。參數為 speed_factor、fragment_interval（每片段含末尾的靜音秒數）、top_k、top_p、temperature、repetition_penalty、seed、text_split_method。溫度只調取樣。固定種子不保證 GPU 位元組相同。V3 對話仍按原語言、語義、發音和數字保護決定能否朗讀，Live2D 表情與聲音參數分開。
+
+Launcher profile → GPTSoVITSConfig → TTSFactory 及回合快照共用 [wire 與回條檢查](../kuro_launcher/voice_controls.py)。明確設定用角色 YAML 檔名綁定聲線，並列入 adoption 的 nextRead。一般對話不逐句查 resolve。成功的中央回應需通過身分、參數來源、實際種子、尾段樣本與 mono PCM16 WAV 驗證。診斷以 `speech_synthesis` 的 request_id、segment、seq 聯查 speech_delivery、speech_playback_segment、speech_pet_receipt、qt_speech_result。未取得播放 ACK 時不能宣稱播放成功。
 
 ## 舊資料清理與人工驗收
 

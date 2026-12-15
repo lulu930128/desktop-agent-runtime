@@ -53,6 +53,7 @@ class QtRuntimeChatClient(QObject):
         self.active_project_id = ""
         self.history_protocol = ""
         self.effective_model = ""
+        self.reasoning = {}
         self.thinking_power = ""
         self._history_pending: dict | None = None
         self.history_request_id = ""
@@ -204,7 +205,7 @@ class QtRuntimeChatClient(QObject):
             self._connected = False
             self.state_changed.emit("offline", False)
 
-    def send_text(self, text: str, attachments: list[dict] | None = None) -> bool:
+    def send_text(self, text: str, attachments: list[dict] | None = None, *, reasoning_effort=None) -> bool:
         text = (text or "").strip()
         images, files = self._normalize_attachments(attachments or [])
         if not text and not images and not files:
@@ -212,6 +213,7 @@ class QtRuntimeChatClient(QObject):
             return False
         payload: dict[str, Any] = {
             "type": "text-input",
+            **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
             "text": text or "請分析我附上的檔案。",
             **self._conversation_identity(),
         }
@@ -237,7 +239,7 @@ class QtRuntimeChatClient(QObject):
             return {}
         return dict(zip(("client_uid", "conf_uid", "context_id", "history_uid"), self.history_identity()))
 
-    def send_capture(self, capture: dict, attachments: list[dict]) -> bool:
+    def send_capture(self, capture: dict, attachments: list[dict], *, reasoning_effort=None) -> bool:
         """Only Qt can submit a bounded, explicitly requested microphone capture."""
         try:
             if capture.get("format") != "pcm16le" or capture.get("sampleRate") != 16000:
@@ -276,6 +278,8 @@ class QtRuntimeChatClient(QObject):
                 from .tool_review import active_verifier
                 if active_verifier():
                     identity["review_verifier"] = active_verifier()
+                if reasoning_effort:
+                    identity["reasoning_effort"] = reasoning_effort
                 emit({"type": "mic-audio-end", "images": images, **identity})
                 return True
             except Exception:
@@ -461,6 +465,7 @@ class QtRuntimeChatClient(QObject):
 
         if message_type == "set-model-and-conf":
             with self._changing_scope():
+                self.reasoning = payload.get("reasoning") or {}
                 self.effective_model = str(payload.get("effective_model") or "")
                 self.thinking_power = str(payload.get("thinking_power") or "")
                 self._history_pending = None

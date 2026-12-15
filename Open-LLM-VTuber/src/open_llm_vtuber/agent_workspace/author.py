@@ -9,6 +9,7 @@ import os
 import re
 
 from ..agent.stateless_llm.openai_compatible_llm import ProviderFailure
+from ..agent.stateless_llm.reasoning import completion, role_turn
 from ..agent.stateless_llm_factory import LLMFactory
 from ..mcpp.privacy import safe_text
 from . import group
@@ -324,8 +325,9 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         llm.work_num_ctx = options.get("work_num_ctx")
         llm.response_schema = response_schema(phase, job["evolve"], local=True, papers=papers, reviews=reviews)
     chunks = []
+    turn = role_turn(actor, options.get("model"), job.get("reasoning_effort", {}).get(actor))
     try:
-        async for chunk in llm.chat_completion(messages=[dict(role="user", content=pack(data))], system=system):
+        async for chunk in completion(llm, turn, messages=[dict(role="user", content=pack(data))], system=system):
             if isinstance(chunk, ProviderFailure):
                 raise WorkError("model_" + chunk.code)
             expect(isinstance(chunk, str), "unsupported_work_model_output")
@@ -333,7 +335,7 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         row = record(parse_response("".join(chunks)), phase, papers, locale, job["evolve"],
                      handoff=handoff, structured=structured, reviews=reviews)
         row.update(model=str(getattr(llm, "model", "") or provider), provider=provider,
-                   usage=getattr(llm, "last_usage", None), persona=persona.content_digest,
+                   usage=getattr(llm, "last_usage", None), reasoning=turn.receipt("completed"), persona=persona.content_digest,
                    personaVersion=persona.revision, selfVersion=step["selfVersion"])
         if profile.local_only:
             row["localEvidence"] = llm.local_evidence
@@ -343,7 +345,10 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         return row
     except WorkError as exc:
         exc.telemetry = dict(provider=provider, usage=getattr(llm, "last_usage", None),
-                             chars=sum(map(len, chunks)), persona=persona.content_digest)
+                             reasoning=turn.receipt("failed"), chars=sum(map(len, chunks)), persona=persona.content_digest)
+        raise
+    except asyncio.CancelledError as exc:
+        exc.telemetry = dict(provider=provider, reasoning=turn.receipt("cancelled"))
         raise
     finally:
         await close_model(llm)

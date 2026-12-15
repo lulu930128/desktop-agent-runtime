@@ -4,6 +4,7 @@ import { installHistoryReader } from "./history-reader";
 
 export interface Actor {
   id: string; name: string; active: boolean; ready: boolean; paused: boolean; state: string;
+  reasoning?: import("./reasoning").Capability;
   model: string; headless: boolean; local: boolean; presentation?: string; visible?: boolean;
   unread: boolean; project: string; working?: number; issue?: string;
 }

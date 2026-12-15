@@ -17,7 +17,8 @@ METHODS = frozenset(("agentWork", "getAgents", "focusAgent", "presentAgent", "sc
     "refreshMail", "getMailMessage", "control", "closeWindow", "minimizeWindow",
     "toggleMaximizeWindow", "getWindowState", "startWindowMove", "startWindowResize",
     "getAssistantSettings", "updateAssistantSettings", "updateToolPolicy",
-    "getChatSpeechSettings", "updateChatSpeechSettings", "getPlayback", "changePlayback"))
+    "updateReasoning", "getChatSpeechSettings", "updateChatSpeechSettings", "getPlayback", "changePlayback",
+    "getVoiceControls", "resolveVoiceControls", "previewVoiceControls", "updateVoiceControls"))
 WINDOW_EDGES = frozenset(("top", "bottom", "left", "right",
                          "top-left", "top-right", "bottom-left", "bottom-right"))
 IDENTITY_KEYS = {"actor", "history", "context", "client", "revision"}
@@ -151,6 +152,21 @@ def validate(method, p):
         elif p["action"] not in ("preview-voice", "stop-preview"):
             raise Rejected("invalid_playback_action")
         return True
+    if method == "getVoiceControls":
+        object_fields(p, set())
+        return False
+    if method in {"resolveVoiceControls", "previewVoiceControls", "updateVoiceControls"}:
+        from .voice_controls import validate_controls
+        fields = {"settings", "expectedRevision", "actor"}
+        object_fields(p, fields, fields)
+        string(p["actor"])
+        if not re.fullmatch(r"[a-f0-9]{64}", string(p["expectedRevision"], 64)):
+            raise Rejected("voice_revision_required")
+        if p["settings"] is not None:
+            if not isinstance(p["settings"], dict):
+                raise Rejected("invalid_voice_controls")
+            validate_controls(p["settings"])
+        return method != "resolveVoiceControls"
     if method == "updateChatSpeechSettings":
         from .config import validate_chat_speech_settings
         object_fields(p, {"settings", "expectedRevision"}, {"settings", "expectedRevision"})
@@ -167,8 +183,17 @@ def validate(method, p):
                       {"character_id", "project_id", "model", "thinking_power"})
         for value in p.values(): string(value, 300)
         return True
+    if method == "updateReasoning":
+        keys = {"model", "level", "expectedRevision"}
+        object_fields(p, keys, keys)
+        string(p["level"], 16, empty=True)
+        string(p["model"], 300)
+        string(p["expectedRevision"], 64)
+        return True
     if method == "sendText":
-        object_fields(p, {"text", "attachments"}, {"text", "attachments"})
+        if "reasoning_effort" in p:
+            string(p["reasoning_effort"], 16)
+        object_fields(p, {"text", "attachments", "reasoning_effort"}, {"text", "attachments"})
         string(p["text"], 32000, empty=True)
         attachments(p["attachments"])
         if not p["text"].strip() and not p["attachments"]: raise Rejected("empty_message")
@@ -254,7 +279,11 @@ def validate(method, p):
             return True
         return False
     if method == "control":
-        object_fields(p, {"action", "payload"}, {"action", "payload"})
+        if "reasoning_effort" in p:
+            if p.get("action") != "mic-submit":
+                raise Rejected("invalid_reasoning_target")
+            string(p["reasoning_effort"], 16)
+        object_fields(p, {"action", "payload", "reasoning_effort"}, {"action", "payload"})
         string(p["action"], 80)
         object_fields(p["payload"], {"enabled", "outfitId", "expressionId"})
         if "enabled" in p["payload"] and type(p["payload"]["enabled"]) is not bool: raise Rejected("invalid_boolean")
@@ -353,7 +382,7 @@ class RequestBroker:
             # Pet serializes playback with instance/revision checks. Its result
             # can be read back without fencing unrelated chat mutations.
             # Workspace mutations have their own signed operation/receipt journal.
-            mutation = changes_state and request["method"] not in {"changePlayback", "agentWork"}
+            mutation = changes_state and request["method"] not in {"changePlayback", "previewVoiceControls", "agentWork"}
             if mutation and (self.mutation_pending or self.uncertain): raise Rejected("busy_or_unknown_result")
             # Validate owner-specific scopes before displaying any confirmation.
             prepared = self.adapter.prepare(request["method"], copy.deepcopy(request["payload"]))
@@ -471,7 +500,9 @@ class RequestBroker:
                     self.complete(pending.request["id"], outcome)
                     continue
             calendar = pending.request["method"] == "schedule" and pending.request["payload"].get("action") == "calendar"
-            limit = 95 if pending.request["method"] == "applyProfile" else 75 if calendar else self.timeout
+            # Preview wraps the existing 180 s synthesis, normal Qt deadline and 5 s Pet command.
+            limit = {"applyProfile": 95, "previewVoiceControls": 180 + self.timeout + 5}.get(
+                pending.request["method"], 75 if calendar else self.timeout)
             if not pending.timed_out and self.clock() - pending.started >= limit:
                 pending.timed_out = True
                 pending.cancelled.set()

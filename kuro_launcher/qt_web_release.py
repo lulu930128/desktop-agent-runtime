@@ -22,10 +22,10 @@ class OwnerBundlePin:
 
 
 RELEASE_PIN = OwnerBundlePin(
-    fingerprint='03b26c67d83e0a805dbc2b914e7026bf28e50dd91bc8b84dedd215caf9ae2553',
-    manifest_sha256='032dfbf05ea3dcddb98639ccbcd118b94072a241a25f1bead39602d0db4fde2f',
-    public_key='25576cdc261353bca577f5798574c33b354c64f83bcb078e5c4e1e3e3ff8224d',
-    signature='f50b6d913549a48e0fe8d8db0bf258853e7e6c949ad026c678ff4fb73b889dcfc3db8f767c8e40b25607f2d6c14d7f33054a2bc69720df1e0ac512da40a3cb0f',
+    fingerprint='13843a0ddfcc49e5dca83f34c0620c4b5b571c10b747c1ef18548fcab9f7261b',
+    manifest_sha256='84bfe0a8660e218fa93ec6529aa61f484dcea1c745d79767b978385afd88fed9',
+    public_key='7a70e118461251814669ac2249534a879c0e61da681f91840e710f8143e91b3e',
+    signature='f1053e8bb4d1db8c6f7d01a18aaf2fb34fa4183c1ea8ba38a13a1695f559dd5d36506c402e15a90620441a4e34b227743216db5fc15face48880782f9bece607',
 )
 
 @dataclass(frozen=True)

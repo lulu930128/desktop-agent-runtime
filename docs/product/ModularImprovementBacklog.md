@@ -51,6 +51,8 @@
 
 ## K09 語音／Live2D
 
+- 12/15 [中央聲線控制正式驗收](../agent-runs/kuro-central-voice-controls-20261215/Acceptance.md) 已串接雙角色設定、草稿試聽、V3 合成回條與 Pet ACK。舊設定保留原速度。正式 GPU 同稿量測中 Yuki 固定種子未逐樣本重現，Kuro 一組聯合取樣異常延長，仍需聽評音質、重音、完整性及長句。
+
 - 12/13 [語音管線 V3](../agent-runs/kuro-speech-pipeline-v3-20261213/Progress.md) 採同輪精簡口語、舊版格式降級與無工具純口語救援。已用隔離 Qt Chat 與正式 Pet 核對播放及 History。後續觀察正式主視窗自然回合的失聲率、跨語言事實與限制、長答摘要及非日語聲線驗證。
 
 - 12/12 有八種語音情緒、聆聽／思考及細部動作 source／採用紀錄；正式試聽 joy 有讀回，其餘不能據此推定全數實機驗收。
@@ -58,6 +60,8 @@
 - [K09 驗收](../agent-runs/kuro-k09-20261212/Progress.md)、[語音採用](../agent-runs/kuro-speech-reliability-vnext-20261123/FormalAdoption.md)、[中央語音](../central-voice-runtime.md)。
 
 ## K10 工具／模型效能
+
+- **正式採用，部分驗收待補（2026-12-15）**。[跨模型推理控制計畫](../agent-runs/kuro-reasoning-control-20261214/Plan.md) 的 Qt、對話與工作收據已實載。Kuro／Yuki 的單回合、群聊與討論完成，Luna Low／High 同題各 8/8。正式角色預設未改，寫入僅隔離驗證。R5 Auto 仍限已測本機版本，R6 已測分級與 Thinking 開關，未做 Budget Forcing。見[進度](../agent-runs/kuro-reasoning-control-20261214/Progress.md)與[驗收](../agent-runs/kuro-reasoning-control-20261214/Acceptance.md)。
 
 - 既有歷史案例比較不代表模型普遍效能。依代表性工具任務評估命中、重複 discovery、schema／context 重用、Owner 延遲、tokens 及完成率。
 - 已驗第三個純本地模型與雲端角色並行。擴充模型仍要考量實際推理所在地、網路工具、記憶和語音路徑。[歷史結果](../agent-runs/kuro-real-api-20261123/Results.md)。

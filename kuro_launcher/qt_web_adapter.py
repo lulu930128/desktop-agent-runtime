@@ -113,6 +113,7 @@ class QtOwnerAdapter:
         self.history_wait = None
         self.profile_wait = None
         self.turn_id = ""
+        self.model_usage = None
         self.playback_request = ""
         self.latest_user = ""
         self.latest_assistant = ""
@@ -137,6 +138,7 @@ class QtOwnerAdapter:
             self.history_rows = []
             self.histories = []
             self.turn_id = ""
+            self.model_usage = None
             self.latest_user = self.latest_assistant = ""
             self.timeline = []
             self.speech_status = ""
@@ -167,7 +169,7 @@ class QtOwnerAdapter:
             "currentHistoryUid": self.chat.current_history_uid,
             "currentHistoryTitle": self.chat.current_history_title,
             "latestUserText": self.latest_user, "latestAssistantText": self.latest_assistant,
-            "turnId": self.turn_id,
+            "turnId": self.turn_id, "modelUsage": self.model_usage,
             "timeline": copy.deepcopy(self.timeline), "identity": identity,
             "speechStatus": self.speech_status, "speechMissing": self.speech_missing,
             "silent": bool(spec and (spec.silent or spec.headless)),
@@ -206,6 +208,16 @@ class QtOwnerAdapter:
                 raise Rejected("history_required")
         if method in {"sendText", "getHistories", "createHistory", "selectHistory", "deleteHistory", "applyProfile"}:
             self._require_chat(idle=method != "getHistories", allow_listing=method == "sendText")
+        if method == "updateReasoning" or "reasoning_effort" in p and method in {"sendText", "control"}:
+            cap = getattr(self.chat, "reasoning", {})
+            if method == "updateReasoning":
+                self._require_chat(allow_listing=True)
+                if not self.chat.conf_uid or p["model"] != self.chat.effective_model:
+                    raise Rejected("profile_changed")
+            level = p.get("level", p.get("reasoning_effort"))
+            allowed = list(cap.get("levels", [])) + (["auto"] if cap.get("auto_policy") else [])
+            if level and (cap.get("model") != self.chat.effective_model or level not in allowed):
+                raise Rejected("reasoning_unavailable")
         if method == "sendText":
             if getattr(self, "agents", None) and self.chat.conf_uid in self.agents.paused:
                 raise Rejected("agent_paused")
@@ -357,12 +369,16 @@ class QtOwnerAdapter:
         scope_cancelled = self.scope_cancelled
         transport_cancelled = self.transport_scope_cancelled
         context = {"identity": copy.deepcopy(expected), "chat": self.chat_state(),
+            "reasoning": copy.deepcopy(getattr(self.chat, "reasoning", {})),
             "effective": {"actor": self.chat.conf_uid, "project": self.chat.active_project_id,
                 "model": self.chat.effective_model, "thinking_power": self.chat.thinking_power}}
         def work():
             if self.closed or not active(): return error("request_expired")
             if scope_cancelled.is_set() or transport_cancelled is not None and transport_cancelled.is_set():
                 return error("context_changed_before_operation")
+            if method in {"previewVoiceControls", "updateVoiceControls"}:
+                context["voice_active"] = lambda: (not self.closed and active() and not scope_cancelled.is_set()
+                    and (transport_cancelled is None or not transport_cancelled.is_set()))
             try:
                 return self._owned_call(method, p, context)
             except ProfilePending as exc:
@@ -373,7 +389,7 @@ class QtOwnerAdapter:
                 return error(str(exc))
             except Exception:
                 # No exception text / private payload / paths pass into HTML.
-                return error("owner_failed_or_offline", unknown=method in {"applyProfile", "memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "changePlayback"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"})
+                return error("owner_failed_or_offline", unknown=method in {"applyProfile", "memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "updateReasoning", "changePlayback", "updateVoiceControls", "previewVoiceControls"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"})
         def complete(result):
             if self.closed or not active(): return
             if method == "getMemories" and (
@@ -383,7 +399,7 @@ class QtOwnerAdapter:
                 done(error("memory_read_superseded"))
                 return
             if expected != self.identity() and method != "applyProfile":
-                done(error("context_changed_during_operation", unknown=method in {"memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "changePlayback"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"}))
+                done(error("context_changed_during_operation", unknown=method in {"memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "updateReasoning", "changePlayback", "updateVoiceControls", "previewVoiceControls"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"}))
                 return
             if method == "applyProfile" and (result.get("ok") or result.get("_switch_id")):
                 target = (p["character_id"], p["project_id"], p["model"], p["thinking_power"])
@@ -405,7 +421,7 @@ class QtOwnerAdapter:
                         done(error("capture_missing")); return
                     try: images = self._capture_images(media.get("images", []))
                     except (Rejected, ValueError, TypeError): done(error("capture_images_invalid")); return
-                    if not self.chat.send_capture(media["capture"], images):
+                    if not self.chat.send_capture(media["capture"], images, **self._effort(p)):
                         done(error("capture_send_unknown", unknown=True)); return
                     result = {"ok": True, "accepted": True, "completed": False}
             done(result)
@@ -457,6 +473,9 @@ class QtOwnerAdapter:
         if method == "getData": return today_projection(c.read_today())
         if method in {"refreshMail", "getMailMessage"}: return error("mail_canonical_contract_unavailable")
         if method == "getAssistantSettings": return {"ok": True, **c.read_assistant_settings()}
+        if method in {"getVoiceControls", "resolveVoiceControls", "previewVoiceControls", "updateVoiceControls"}:
+            from .qt_voice_controls import voice_operation
+            return voice_operation(c, context["effective"]["actor"], method, p, context.get("voice_active"))
         if method == "getPlayback":
             return c.pet_playback(actor=context["effective"]["actor"])
         if method == "changePlayback":
@@ -474,8 +493,17 @@ class QtOwnerAdapter:
             return {"ok": True, **policy, "events": context["chat"].get("timeline", [])}
         if method == "updateToolPolicy":
             return {"ok": True, **c.update_tool_policy(p, context["identity"].get("client") or "")}
+        if method == "updateReasoning":
+            from .config import update_reasoning
+            return dict(ok=True, **update_reasoning(c.cfg.config_path, context["effective"]["actor"],
+                                                    p["model"], p["level"], p["expectedRevision"]))
         if method == "getProfile":
+            from .config import read_reasoning
             active = context["effective"]
+            cap = context.get("reasoning", {})
+            reasoning = {}
+            if isinstance(cap, dict) and cap.get("model") and cap["model"] == active["model"]:
+                reasoning = {**cap, **read_reasoning(c.cfg.config_path, active["actor"], active["model"])}
             actor = active["actor"]
             spec = self._binding(actor)
             models, thinking = self._model_options(actor, active["model"], active["thinking_power"])
@@ -489,7 +517,7 @@ class QtOwnerAdapter:
             return {"ok": True, "characters": [{"id": row.conf_uid, "name": getattr(row, "character_name", "") or row.conf_name} for row in c.character_records.values()
                 if not getattr(c, "desktop_agents", None) or row.conf_uid == context["effective"]["actor"]],
                 "projects": [{"id": row.project_id, "name": row.display_name} for row in c.project_records.values()],
-                "models": models, "thinking_options": thinking,
+                "models": models, "thinking_options": thinking, "reasoning": reasoning,
                 "outfits": [{"id": key, "name": label} for key, label in outfits],
                 "expressions": [{"id": key, "name": label} for key, label in expressions],
                 "selected": {"character_id": actor if spec else c.character_records[c.selected_character_key].conf_uid,
@@ -623,6 +651,10 @@ class QtOwnerAdapter:
             return c.run_pet_command(commands[action], address) if spec else c.run_pet_command(commands[action])
         raise Rejected("unmapped_method")
 
+    @staticmethod
+    def _effort(payload):
+        return {"reasoning_effort": payload["reasoning_effort"]} if "reasoning_effort" in payload else {}
+
     def _submit_text(self, payload, done, active):
         if self.closed or not active(): return
         if payload.get("_capture_images"):
@@ -653,10 +685,11 @@ class QtOwnerAdapter:
                 self._submit_text({**payload, "_capture_images": False, "attachments": combined}, done, active)
             self.run_worker(capture, captured)
             return
-        if not self.chat.send_text(payload["text"], payload["attachments"]):
+        if not self.chat.send_text(payload["text"], payload["attachments"], **self._effort(payload)):
             done(error("send_result_unknown", unknown=True))
         else:
             self.turn_id = ""
+            self.model_usage = None
             self.latest_user = payload["text"]
             done({"ok": True, "accepted": True, "completed": False})
             self.event("onChatState", self.chat_state())
@@ -756,7 +789,7 @@ class QtOwnerAdapter:
             if kind == "history-error": wait["done"](error("history_owner_rejected"))
             elif kind == "history-deleted" and payload.get("success") is not True: wait["done"](error("history_delete_unknown", unknown=True))
             else: wait["done"](self._history_result())
-        if kind in {"tool_call_status", "full-text", "audio", "control", "speech-status", "speech-playback"}:
+        if kind in {"model-usage", "tool_call_status", "full-text", "audio", "control", "speech-status", "speech-playback"}:
             expected_scope = dict(zip(("client_uid", "conf_uid", "context_id", "history_uid"), self.chat.history_identity()))
             if payload.get("conversation_scope") != expected_scope: return
         preparing = (kind == "audio" and bool(payload.get("audio"))) or (
@@ -786,6 +819,10 @@ class QtOwnerAdapter:
                     "status": self.speech_status, "missing": self.speech_missing,
                     "display_sha256": hashlib.sha256(self.latest_assistant.encode("utf-8")).hexdigest(),
                 }))
+        elif kind == "model-usage":
+            if not self.turn_id or self.turn_id != payload.get("turn_id"):
+                return
+            self.model_usage = {k: payload.get(k) for k in ("requests", "status", "elapsed_ms", "tools")}
         elif kind == "tool_call_status":
             tool_id = payload.get("tool_id")
             self.timeline = [row for row in self.timeline if row.get("tool_id") != tool_id]
@@ -820,6 +857,7 @@ class QtOwnerAdapter:
                 self.playback_request = str(payload.get("speech_request_id") or "")
                 self.speech_status = ""
                 self.speech_missing = {}
+                self.model_usage = None
                 self.state = "thinking"; self.latest_assistant = ""; self.timeline = []
             elif control == "conversation-chain-end": self.state = "idle"
             elif control in {"interrupt", "interrupt-signal"}: self.state = "interrupted"

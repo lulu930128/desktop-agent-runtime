@@ -62,11 +62,14 @@ class RuntimeRevisionTests(unittest.TestCase):
         self.assertEqual(inventory(self.root), previous)
 
     def test_live_settings_and_preferences_do_not_require_restart(self):
-        config = self.write("kuro_launcher.settings.yaml", "\ufeff# keep\nstartup_profile: {auto_start: true}\n")
+        config = self.write("kuro_launcher.settings.yaml", "\ufeff# keep\nstartup_profile: {auto_start: true}\n"
+                            "network: {tts: {voices: {kuro: kuro}}}\n")
         self.write("Open-LLM-VTuber/tool_policy.json", '{"default_mode":"blocked"}')
         before = source_revision(self.root)
         hot = hot_settings(self.root)
         set_pet_enabled(config, False)
+        from kuro_launcher.config import read_voice_controls, update_voice_controls
+        update_voice_controls(config, "kuro", {"seed": 42}, read_voice_controls(config, "kuro")["revision"])
         update_chat_speech_settings(config, {"locale": "en-US", "policy": "brief", "route": "dual_lane"},
                                     read_chat_speech_settings(config)["revision"])
         self.write("Open-LLM-VTuber/tool_policy.json", '{"tools":{}}')

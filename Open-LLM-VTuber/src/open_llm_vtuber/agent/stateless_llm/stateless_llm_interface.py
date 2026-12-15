@@ -24,6 +24,7 @@ class StatelessLLMInterface(metaclass=abc.ABCMeta):
         messages: List[Dict[str, Any]],
         system: str = None,
         tools: List[Dict[str, Any]] = None,
+        *, reasoning=None,
     ) -> AsyncIterator[str]:
         """
         Generates a chat completion asynchronously and return an iterator to the response.

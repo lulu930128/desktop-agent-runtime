@@ -131,8 +131,8 @@ async def process_group_conversation(
             try:
                 current_member_uid = state.group_queue.pop(0)
 
-                # Only pass metadata to the first responder
-                current_metadata = None
+                # Native control applies to every responder in the group.
+                current_metadata = {k: v for k, v in (metadata or {}).items() if k == "reasoning_effort"} or None
                 if is_first_responder:
                     current_metadata = metadata
                     is_first_responder = False
@@ -257,6 +257,9 @@ async def handle_group_member_turn(
     metadata: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Handle a single group member's conversation turn"""
+    from ..agent.stateless_llm.reasoning import role_turn
+    from ..chat_event_manager import store_history_event
+    from uuid import uuid4
     # Update current speaker before processing
     state.current_speaker_uid = current_member_uid
 
@@ -268,6 +271,11 @@ async def handle_group_member_turn(
     new_messages = state.conversation_history[state.memory_index[current_member_uid] :]
     new_context = "\n".join(new_messages) if new_messages else ""
 
+    actor = context.character_config.conf_uid
+    llm = getattr(context.agent_engine, "_llm", None)
+    reasoning = role_turn(actor, getattr(llm, "model", ""), (metadata or {}).get("reasoning_effort"))
+    turn_id = uuid4().hex
+    metadata = dict(metadata or {}, _reasoning_turn=reasoning, memory_turn_id=turn_id)
     batch_input = create_batch_input(
         input_text=new_context,
         images=images,
@@ -276,19 +284,45 @@ async def handle_group_member_turn(
         metadata=metadata,
     )
 
-    logger.info(
-        f"AI {context.character_config.character_name} "
-        f"(client {current_member_uid}) receiving context:\n{new_context}"
-    )
+    from .single_conversation import _record_speech_status
+    tool_states = {}
+    pending = set()
 
-    full_response = await process_member_response(
-        context=context,
-        batch_input=batch_input,
-        current_ws_send=current_ws_send,
-        tts_manager=tts_manager,
-        broadcast_func=broadcast_func,
-        group_members=group_members,
-    )
+    def observe_tool(event):
+        _record_speech_status(tool_states, event)
+        key = event.get("tool_id") or event.get("tool_name")
+        if event.get("status") in ("running", "pending"):
+            pending.add(key)
+        else:
+            pending.discard(key)
+
+    state_code = "failed"
+    try:
+        full_response = await process_member_response(
+            context=context,
+            batch_input=batch_input,
+            current_ws_send=current_ws_send,
+            tts_manager=tts_manager,
+            broadcast_func=broadcast_func,
+            group_members=group_members,
+            observe_tool=observe_tool,
+        )
+        complete = full_response and reasoning.requests and reasoning.requests[-1]["status"] == "completed"
+        state_code = "completed" if complete else "incomplete"
+    except asyncio.CancelledError:
+        state_code = "cancelled"
+        raise
+    finally:
+        if reasoning.requests:
+            statuses = [status for name, status in tool_states.values() if name != "model"]
+            detail = dict(turn_id=turn_id, **reasoning.receipt(state_code, statuses + ["unknown"] * len(pending)))
+            if not metadata.get("skip_history"):
+                store_history_event(conf_uid=actor, history_uid=context.history_uid, event_type="model_usage",
+                                    title="模型用量", status=state_code, detail=detail, compact_detail=False)
+            try:
+                await current_ws_send(json.dumps(dict(type="model-usage", **detail)))
+            except Exception:
+                logger.warning("Group usage delivery unavailable")
 
     if tts_manager.task_list:
         await asyncio.gather(*tts_manager.task_list)
@@ -368,12 +402,20 @@ async def process_member_response(
     tts_manager: TTSTaskManager,
     broadcast_func: Optional[BroadcastFunc] = None,
     group_members: Optional[List[str]] = None,
+    observe_tool=None,
 ) -> str:
     """Process group member's response, handling text/audio and tool status events."""
     full_response = ""
 
     try:
         # agent.chat now yields Union[SentenceOutput, Dict[str, Any]]
+        engine = getattr(context, "tts_engine", None)
+        if hasattr(type(engine), "for_voice_turn"):
+            try:
+                engine = engine.for_voice_turn()
+            except (ValueError, OSError):
+                logger.warning("Group voice settings unavailable; keeping display only.")
+                engine = None
         agent_output_stream = context.agent_engine.chat(batch_input)
 
         async for output_item in agent_output_stream:
@@ -382,6 +424,8 @@ async def process_member_response(
                 and output_item.get("type") == "tool_call_status"
             ):
                 output_item = project(output_item)
+                if observe_tool is not None:
+                    observe_tool(output_item)
                 output_item["content"] = safe_text(str(output_item.get("content") or ""), limit=2048)
                 if broadcast_func and group_members:
                     logger.debug('Broadcasting tool status update; payload details omitted.')
@@ -397,7 +441,7 @@ async def process_member_response(
                     output=output_item,
                     character_config=context.character_config,
                     live2d_model=context.live2d_model,
-                    tts_engine=context.tts_engine,
+                    tts_engine=engine,
                     websocket_send=current_ws_send,  # Send TTS/display text directly to speaker's client
                     tts_manager=tts_manager,
                     translate_engine=context.translate_engine,

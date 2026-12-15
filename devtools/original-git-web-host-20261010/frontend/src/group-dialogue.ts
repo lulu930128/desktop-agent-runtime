@@ -1,3 +1,4 @@
+import {actorEfforts,usageText} from "./reasoning";
 import type { Actor } from "./agent-desk";
 import { button, choice, date, el, tick } from "./desk-controls";
 import "./group-dialogue.css";
@@ -37,6 +38,7 @@ export class GroupDialogue {
     const key=job?.id || "";
     const form=el("form","",job ? "group-composer" : "group-composer group-new");
     const actors=this.desk.roster();
+    const efforts=actorEfforts(actors);
     const lead=choice("先發言的角色",{},"");
     const members=el("fieldset");
     const order=el("label","先發言 ","rd-field");
@@ -69,6 +71,7 @@ export class GroupDialogue {
     };
     const update=()=>{
       const ids=selected();
+      efforts.show(ids);
       const preferred=lead.value || this.first.get(key) || (job ? job.actors[0] : initial);
       lead.replaceChildren(...ids.map(id=>new Option(this.desk.name(id),id)));
       if (preferred && ids.includes(preferred)) lead.value=preferred;
@@ -86,14 +89,14 @@ export class GroupDialogue {
     lead.onchange=()=>{ this.first.set(key,lead.value); };
     const tools=el("div","","rd-inline");
     tools.append(order,audio.node,send);
-    form.append(text,tools);
+    form.append(efforts.node,text,tools);
     const sendMessage=async()=>{
       if (send.disabled || !text.value.trim()) return;
       form.dataset.submitting="true";
       text.readOnly=true;
       send.disabled=true;
       const ids=[lead.value,...selected().filter(id=>id!==lead.value)];
-      const result=await this.desk.change("create",{actors:ids,mode:"group",topic:text.value.trim(),
+      const result=await this.desk.change("create",{actors:ids,reasoning_effort:efforts.values(ids),mode:"group",topic:text.value.trim(),
         speak:audio.input.checked,...(job ? {parent:job.id}:{})});
       if (result?.ok) {
         this.drafts.delete(key);
@@ -169,6 +172,7 @@ export class GroupDialogue {
         job.state==="cancelled" ? "已取消" : job.state==="paused" ? "已暫停" : pending);
       const {block,speaker}=say(name,message);
       block.dataset.author=step.actor;
+      if (step.result.reasoning) block.append(el("small",usageText(step.result.reasoning)));
       if (!step.result.text) block.classList.add("pending");
       if (step.result.earlierOmitted) speaker.append(el("small","依最近幾輪對話回答"));
       const playing=job.steps.filter((s:Data)=>s.phase==="speak" && s.actor===step.actor).at(-1);

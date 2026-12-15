@@ -57,27 +57,103 @@ def read_chat_speech_settings(path: Path) -> dict:
 def update_chat_speech_settings(path: Path, settings: dict, expected_revision: str) -> dict:
     """Change only the existing YAML section; preserve unrelated settings bytes."""
     desired = validate_chat_speech_settings(settings)
+    return _update_section(path, "chat_speech", _chat_speech_snapshot, desired,
+                           {"contract": CHAT_SPEECH_CONTRACT, **desired}, expected_revision)
+
+
+def _voice_snapshot(raw):
+    try:
+        doc = yaml.safe_load(raw.decode("utf-8-sig"))
+        values = doc.get("voice_controls", {})
+        voices = doc["network"]["tts"]["voices"]
+        revision = hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()
+    except (yaml.YAMLError, AttributeError, KeyError, TypeError) as exc:
+        raise ValueError("invalid_voice_controls") from exc
+    if not isinstance(values, dict) or not isinstance(voices, dict):
+        raise ValueError("invalid_voice_controls")
+    return dict(settings=values, revision=revision, voices=voices)
+
+
+def read_voice_controls(path, role):
+    """No entry preserves legacy speed. An empty mapping opts into central defaults."""
+    from .voice_controls import validate_controls
+    raw = Path(path).read_bytes()
+    snapshot = _voice_snapshot(raw)
+    values = snapshot["settings"]
+    voices = snapshot["voices"]
+    if role not in voices:
+        raise ValueError("unknown_voice_role")
+    return dict(settings=validate_controls(values[role]) if role in values else None,
+                voice=voices[role], revision=snapshot["revision"])
+
+
+def update_voice_controls(path, role, settings, expected_revision):
+    from .voice_controls import validate_controls
+    with _SETTINGS_LOCK:
+        read_voice_controls(path, role)
+        values = _voice_snapshot(Path(path).read_bytes())["settings"]
+        if settings is None:
+            values.pop(role, None)
+        else:
+            values[role] = validate_controls(settings)
+        _update_section(path, "voice_controls", _voice_snapshot, values, values or None, expected_revision)
+        return read_voice_controls(path, role)
+
+
+def _reasoning_snapshot(raw):
+    doc = yaml.safe_load(raw.decode("utf-8-sig"))
+    if not isinstance(doc, dict):
+        raise ValueError("launcher_config_must_be_mapping")
+    values = doc.get("reasoning_defaults", {})
+    if not isinstance(values, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) and re.fullmatch("[a-z]+", v)
+        for k, v in values.items()
+    ):
+        raise ValueError("reasoning_settings_invalid")
+    return dict(settings=values, revision=hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest())
+
+
+def read_reasoning(path, actor, model):
+    snapshot = _reasoning_snapshot(Path(path).read_bytes())
+    return dict(preference=snapshot["settings"].get(f"{actor}/{model}"), revision=snapshot["revision"])
+
+
+def update_reasoning(path, actor, model, level, expected_revision):
+    with _SETTINGS_LOCK:
+        values = _reasoning_snapshot(Path(path).read_bytes())["settings"]
+        key = f"{actor}/{model}"
+        if level:
+            values[key] = level
+        else:
+            values.pop(key, None)
+        _update_section(path, "reasoning_defaults", _reasoning_snapshot, values, values, expected_revision)
+        return read_reasoning(path, actor, model)
+
+
+def _update_section(path, name, snapshot, desired, payload, expected_revision):
     path = Path(path)
     with _SETTINGS_LOCK:
         raw = path.read_bytes()
-        if _chat_speech_snapshot(raw)["revision"] != expected_revision:
-            raise ValueError("chat_speech_revision_conflict")
+        if snapshot(raw)["revision"] != expected_revision:
+            raise ValueError(name+"_revision_conflict")
         content = raw.decode("utf-8-sig")
         newline = "\r\n" if "\r\n" in content else "\n"
-        section = yaml.safe_dump({"chat_speech": {"contract": CHAT_SPEECH_CONTRACT, **desired}},
+        section = yaml.safe_dump({name: payload},
                                  allow_unicode=True, sort_keys=False).replace("\n", newline)
-        match = re.search(r"(?m)^chat_speech:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*\r?\n?", content)
+        if payload is None:
+            section = ""
+        match = re.search(rf"(?m)^{name}:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*\r?\n?", content)
         if match:
             content = content[:match.start()] + section + content[match.end():]
         else:
             content += ("" if content.endswith("\n") else newline) + section
         encoded = (b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b"") + content.encode("utf-8")
-        candidate = _chat_speech_snapshot(encoded)
+        candidate = snapshot(encoded)
         if candidate["settings"] != desired:
-            raise ValueError("chat_speech_write_validation_failed")
+            raise ValueError(name+"_write_validation_failed")
         temporary = None
         try:
-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".chat-speech-", delete=False) as handle:
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{name}-", delete=False) as handle:
                 temporary = Path(handle.name)
                 handle.write(encoded)
                 handle.flush()
@@ -88,9 +164,9 @@ def update_chat_speech_settings(path: Path, settings: dict, expected_revision: s
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
-        result = read_chat_speech_settings(path)
+        result = snapshot(path.read_bytes())
         if result["settings"] != desired:
-            raise ValueError("chat_speech_readback_unverified")
+            raise ValueError(name+"_readback_unverified")
         return result
 
 

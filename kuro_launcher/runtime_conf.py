@@ -68,6 +68,7 @@ def build_runtime_conf(
     voice_id: str = "",
     local_only: bool = False,
     attach_schedule: bool = False,
+    voice_controls: dict | None = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     base_conf_path = find_base_conf(open_llm_dir)
     base = read_yaml_file(base_conf_path)
@@ -113,15 +114,17 @@ def build_runtime_conf(
             )
             gsv_cfg.setdefault("speed_factor", 1.2)
             if voice_id:
+                from .voice_controls import validate_controls
                 tts_cfg["gpt_sovits_tts"] = {
                     "api_url": f"http://{tts_host}:{int(tts_port)}/tts",
                     "voice_id": voice_id,
+                    "voice_role": character_yaml.stem,
+                    "voice_controls": validate_controls(voice_controls) if voice_controls is not None else None,
                     "text_lang": gsv_cfg.get("text_lang", "ja"),
                     "speed_factor": gsv_cfg.get("speed_factor", 1.2),
                     "ref_audio_path": "",
                     "prompt_lang": "ja",
                     "prompt_text": "",
-                    "text_split_method": "cut5",
                     "batch_size": "1",
                     "media_type": "wav",
                     "streaming_mode": "false",

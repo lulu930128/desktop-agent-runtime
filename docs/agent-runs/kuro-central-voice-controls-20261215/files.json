@@ -1,0 +1,242 @@
+{
+  "Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/voice.py": {
+    "before": "1dc5d48abbe1b45202ce6b1d099eb60ce1c94ae8d7a01deb9957600a2bb9921f",
+    "after": "3c6d7cf91d49573ad380a7b2a71663d6b8894d3c86065503948c29a9fba52cb0",
+    "add": 7,
+    "remove": 1
+  },
+  "Open-LLM-VTuber/src/open_llm_vtuber/config_manager/tts.py": {
+    "before": "5b535b312fa17a4018cd1782ecd42f0505e3014179440e357c8467c2ce093f0a",
+    "after": "88dc933852c869661ec2bd88431c64435fbc958f40bbd49d49fc68538d33e626",
+    "add": 13,
+    "remove": 2
+  },
+  "Open-LLM-VTuber/src/open_llm_vtuber/conversations/conversation_utils.py": {
+    "before": "647154a5d8ffc2908b57faff292c1f631133f27d20f8279515aeb751512be7af",
+    "after": "fe1e02f7799d1b460b12ba78c5703b5fed72274032cfb124986137ca1ec69b95",
+    "add": 4,
+    "remove": 1
+  },
+  "Open-LLM-VTuber/src/open_llm_vtuber/conversations/group_conversation.py": {
+    "before": "6e43d0f3566eefb249fda6a2ee85ea9d6b0ce2563649684a99e620850668bc4e",
+    "after": "5eb0f57511d24f0c35deaa83fef0486b04bb4ab1ab465d14b7a2c54825ecbe7d",
+    "add": 8,
+    "remove": 1
+  },
+  "Open-LLM-VTuber/src/open_llm_vtuber/conversations/single_conversation.py": {
+    "before": "68942ad986a6690d9c7f923e08ca7aa8dbab3f1b301de2303ce5720abd99eece",
+    "after": "c6586bdc53d8fc0ceaf9960a860ec51ed6b5d7a035a37316a04d2f004f329bc2",
+    "add": 14,
+    "remove": 5
+  },
+  "Open-LLM-VTuber/src/open_llm_vtuber/conversations/tts_manager.py": {
+    "before": "fd29e62ce7342f442b3f3fd0bb6595471a3ef3e3c668e18c2de56a2d6c5be217",
+    "after": "806d80bd54e1bd57816806c28f0a607ba4a6b90e9c37c40a7d861644d05361d7",
+    "add": 2,
+    "remove": 0
+  },
+  "Open-LLM-VTuber/src/open_llm_vtuber/routes.py": {
+    "before": "aa4ca010fa4aaf6f06534b82bf81d61d5d4f95c15c5140f967045e29479581da",
+    "after": "5d6ba78538131852a1d97df910ec3467a50c2b65a96e4ab23edee5d23dbc3e27",
+    "add": 7,
+    "remove": 4
+  },
+  "Open-LLM-VTuber/src/open_llm_vtuber/tts/gpt_sovits_tts.py": {
+    "before": "b0469eb95c5b92f27e9cc4d3c561a7feb93271b3cbb56f051a26cb2d6c93e365",
+    "after": "4b54f030e2ae9aa88e6cf1dd455be36f7638d118ff89717d1c937a5b4d3a9809",
+    "add": 46,
+    "remove": 12
+  },
+  "Open-LLM-VTuber/src/open_llm_vtuber/tts/tts_factory.py": {
+    "before": "f586aec4d99da3e0f9e03b995a19b009a6cc240cb690e4cdc39a0c106a10bde7",
+    "after": "3ca05cb1b2d8e32bd5033c4f3b42706ac806ffa40e5dd767b6b18a7b75090573",
+    "add": 2,
+    "remove": 0
+  },
+  "Open-LLM-VTuber/tests/test_voice_control_consumer.py": {
+    "before": null,
+    "after": "70e1bca5ce753640dfbc4519e44646382f2b76d1e758d82212663f8987d228bc",
+    "add": 152,
+    "remove": 0
+  },
+  "devtools/original-git-web-host-20261010/build_owner_bundle.py": {
+    "before": "148fc90df993a8a9ec539d2fb52b10200a74d33ba2a0359eeb44faaf821e3c2d",
+    "after": "a4d9557932090853fbba3c8bf3ebd2c633543637690da1333b249467b5fa2575",
+    "add": 1,
+    "remove": 1
+  },
+  "devtools/original-git-web-host-20261010/frontend/src/owner-bridge.ts": {
+    "before": "b1fc126a2140162005a4f7ba726b0863b4a4f6fa85c5fd6f4fe479f4ff8239e6",
+    "after": "9a63a9ee9944038e89ef00914668f20faf81a9968671a05857d0747b2bb49b97",
+    "add": 1,
+    "remove": 1
+  },
+  "devtools/original-git-web-host-20261010/frontend/src/owner-presentation.css": {
+    "before": "b20d3ef640f6027fbe9dfb11f0cccc3d7ea0785272728a80465ce2f0695ac9c9",
+    "after": "fb4d7ef4adfa9c23b1019dc1643b2456e67239be4deddb79b210651f67019338",
+    "add": 15,
+    "remove": 0
+  },
+  "devtools/original-git-web-host-20261010/frontend/src/owner-presentation.ts": {
+    "before": "50633aceb63278206b12d461b5d77f9c23492f3ee56c1548895b74fe94c3d3d1",
+    "after": "ed217cb19b7990be86d8710dbe8a671054f4b147a086705284e75b4fd7bb197e",
+    "add": 3,
+    "remove": 0
+  },
+  "devtools/original-git-web-host-20261010/frontend/src/voice-controls.ts": {
+    "before": null,
+    "after": "f693368a37615f1044dee109832fec671db69aa3686290bf83b679d9712f129a",
+    "add": 199,
+    "remove": 0
+  },
+  "devtools/prepare_voice_previews.py": {
+    "before": "a2b781124357e7a7702476633ac62dbe30c5b390ea2e3bd5fd4076c6e974170d",
+    "after": "cdcca64af9f0bc955271a65f66f95e69ba3ea7f44874a7b6b27cf830869f1ef9",
+    "add": 7,
+    "remove": 3
+  },
+  "docs/central-voice-runtime.md": {
+    "before": "02f77e1e2fc7db2c9af1b330ea2c437aeedb3c0f5d78e1fb1454a69f85145959",
+    "after": "48f5fa650a960862fa1a868344efb6dae8f99f10d19bc7c9251d0cfea54bc9ca",
+    "add": 18,
+    "remove": 5
+  },
+  "docs/product/ModularImprovementBacklog.md": {
+    "before": "11e343e05d51852d69110244c784ab6213630bcfa63d38b820fcf8f30ba1daf1",
+    "after": "c260fe5f16d14a601abdc212c1b006dc0088af8dd710c770ca714a75c9ede6b7",
+    "add": 2,
+    "remove": 0
+  },
+  "kuro_launcher/agent_profiles.py": {
+    "before": "cb6abc4d2850ace2dee6fb549e294a320ae8d3d9404062e48b5221c16778a0ab",
+    "after": "355d11e66aeba71cfe9c21e0c55a483867adff382cc679fc4427ace83710d4a5",
+    "add": 23,
+    "remove": 0
+  },
+  "kuro_launcher/config.py": {
+    "before": "a9209c2401a280fafa4141b9705901eb6cdab79a02ed398dfdf6602fce1ecb75",
+    "after": "99c9d34cef221334adcc214b71b0e8a7557b77bc147c1d087143eca456516069",
+    "add": 41,
+    "remove": 0
+  },
+  "kuro_launcher/qt_controller.py": {
+    "before": "bdbbd9d9bd97ac1f8f4cb975e666a38f67be8e8121ac415cdb70af0dc93c242d",
+    "after": "3c812c933fe5963ae5b84dfa92f3b7381c6019158463bfdac850b8343d636655",
+    "add": 2,
+    "remove": 2
+  },
+  "kuro_launcher/qt_voice_controls.py": {
+    "before": null,
+    "after": "479bd7a529b7d3715984acb96483ebee411e0349af148f04a0acb078cec06745",
+    "add": 107,
+    "remove": 0
+  },
+  "kuro_launcher/qt_web_adapter.py": {
+    "before": "8d8667a8cd7471e65368c57ccf89bf1d2499f43a245719b038580b43f8c38518",
+    "after": "66d174214cddd16ba39d2ff7161d638b2d53c8cc0ae28d4c1f80480d0c536626",
+    "add": 8,
+    "remove": 2
+  },
+  "kuro_launcher/qt_web_protocol.py": {
+    "before": "4e97fa3afbb251e2d6b19cb05d444cb9907d45027dc3e1c1cc785ec9a176b898",
+    "after": "b0da7c1d90a47d936cd61bac63f2d8ab90ce47d88ca411cc98e78cc9e63c5962",
+    "add": 21,
+    "remove": 3
+  },
+  "kuro_launcher/qt_web_release.py": {
+    "before": "3907ae33162eb3f3ba399aed53152a01c3437dc3143df1695bfb91e6c349fde4",
+    "after": "3a4fac1c3395f222620b60c86fb4a2c30f55d379f17f3ca6a060e7a989a5a476",
+    "add": 4,
+    "remove": 4
+  },
+  "kuro_launcher/runtime_conf.py": {
+    "before": "6471190e5358f64a42047a90dd3978a3b81f9a03fecf6f02f6884697e12ecdbd",
+    "after": "8f0d8ec1212ed45826030bb5ab523440e364f0373cdc03fe7cf137916ef80695",
+    "add": 4,
+    "remove": 1
+  },
+  "kuro_launcher/runtime_revision.py": {
+    "before": "35d4dbcd53db44be92fd00d1b44c55b5ca01d67e72ee645719c3f7aadb979a16",
+    "after": "f3c719f080f4a0ecf2fb2f59e62f2cdf11fd4e11f0ac283bedceb96b135f173e",
+    "add": 6,
+    "remove": 1
+  },
+  "kuro_launcher/services.py": {
+    "before": "223817b688803857dd72ad18f972cfb07ad172972e5838332ff113001296451f",
+    "after": "8e21defea8a51d22db9b23cf87028aa4a8767d448352f70b86234239d449e4f8",
+    "add": 11,
+    "remove": 5
+  },
+  "kuro_launcher/voice_client.py": {
+    "before": "df6a9d931fe2df39ec4a03ed500bb615c075c631d5daec40137a5cc6528931de",
+    "after": "581b3594b19f4c454454ed060ae6135163a2e76f3486280c2e2a941699acf8ca",
+    "add": 40,
+    "remove": 10
+  },
+  "kuro_launcher/voice_controls.py": {
+    "before": null,
+    "after": "9d3ee1ae476b5265d13b1caf1317bef6848f6929262d8399b48e2868da8c7de3",
+    "add": 112,
+    "remove": 0
+  },
+  "pet-electron/src/main-process/control-server.js": {
+    "before": "567a07a8e5c07373203c304bd1f1fa8c155e9bc3cfb96b33f414aab942277811",
+    "after": "b3c9b79ca6ab8c52c0913cfde304e994cec8e6866df17b1c124f62ef0142c2f2",
+    "add": 1,
+    "remove": 1
+  },
+  "pet-electron/src/main-process/playback.js": {
+    "before": "813b4a3f01d2cdecc5d8cb13bec83415d849537ec716aabf287c9ab4aedf2ffd",
+    "after": "8975d86816e8f28a50a1ea04ac5143a05cdfaac208c07fb06fea4fadec4c6de5",
+    "add": 17,
+    "remove": 2
+  },
+  "pet-electron/src/main.js": {
+    "before": "1d4daad0b02d3a3842790ed01718fe63448272fab1f28b458c3b33d97e69f6a5",
+    "after": "33f47a297dcb6a69d3a8b487154109c06eac7570b7f22690f8f0c49426f91b3f",
+    "add": 2,
+    "remove": 1
+  },
+  "tests/multilingual_speech_frontend.test.cjs": {
+    "before": "aa2995049632ba6187d6266ff0bc91faae6cc1344a6ee7262a570d96848308c5",
+    "after": "60a44db6df020cf5cdb876bf707bedcfa88bcf57227334e48914b0137e20bad6",
+    "add": 4,
+    "remove": 1
+  },
+  "tests/multilingual_speech_surface.py": {
+    "before": "db397cf26e8dd26ce960dbe2149a10fe92af136b1f5dfb046aabbd36220d9621",
+    "after": "9d76d316f1ab5ac4e6b81bd5f5ad0663147b1d561c8258e352d554971dc94d59",
+    "add": 37,
+    "remove": 2
+  },
+  "tests/playback_volume.test.cjs": {
+    "before": "48f19aab8bc47adf0357b0b7a166b4ea899d82a690300d46f24117d4a7d6ab34",
+    "after": "b251f52cb6629811c6e55dcc0900903806ab5c1fc797bf31eb2b236c4d8eff5a",
+    "add": 19,
+    "remove": 0
+  },
+  "tests/qt_web_frontend.test.cjs": {
+    "before": "2db4233e5ca35c91ac7127d6018a3bd9a76c1963304500eb05c7b3bc2291400c",
+    "after": "415b5b11fe378d92db2a5f78a6efd58a9e6c6be02d5da13ac93a45f1b034f4fa",
+    "add": 58,
+    "remove": 1
+  },
+  "tests/test_central_voice.py": {
+    "before": "20fbc5f4a5c86fb8a59ae5820f60dd912656644ce0dab3521306321c28854e97",
+    "after": "9e31210f1ba6816248b4c51adde599ff3b04b655a932dc158fe37a00693ea84e",
+    "add": 19,
+    "remove": 0
+  },
+  "tests/test_qt_voice_controls.py": {
+    "before": null,
+    "after": "7c95b1b89163781e0ff153f9f13fd167bd1983ba1512637c3444c303e3342d66",
+    "add": 131,
+    "remove": 0
+  },
+  "tests/test_runtime_revision.py": {
+    "before": "3705d8609119c5145753275ae147d0d91ba8235090ac2383b0747a88ec96725a",
+    "after": "436eccab5ca0c767ff67942846efdb7abfaa4c5f0366929c05f66e9985f6c6f4",
+    "add": 4,
+    "remove": 1
+  }
+}

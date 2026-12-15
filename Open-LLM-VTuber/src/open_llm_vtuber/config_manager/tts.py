@@ -1,5 +1,5 @@
 # config_manager/tts.py
-from pydantic import ValidationInfo, Field, model_validator
+from pydantic import field_validator, ValidationInfo, Field, model_validator
 from typing import Literal, Optional, Dict, ClassVar
 from .i18n import I18nMixin, Description
 
@@ -173,13 +173,24 @@ class GPTSoVITSConfig(I18nMixin):
     """Configuration for GPT-SoVITS."""
 
     voice_id: str = Field("", alias="voice_id")
+    voice_role: str = ""
+    voice_controls: Optional[dict] = None
+
+    @field_validator("voice_controls", mode="before")
+    @classmethod
+    def validate_voice_controls(cls, value):
+        if value is None:
+            return None
+        from kuro_launcher.voice_controls import validate_controls
+        return validate_controls(value)
 
     api_url: str = Field(..., alias="api_url")
     text_lang: str = Field(..., alias="text_lang")
     ref_audio_path: str = Field(..., alias="ref_audio_path")
     prompt_lang: str = Field(..., alias="prompt_lang")
     prompt_text: str = Field(..., alias="prompt_text")
-    text_split_method: str = Field(..., alias="text_split_method")
+    # Only used by the legacy engine. Central splitting is an optional voice_controls override.
+    text_split_method: str = Field("cut5", alias="text_split_method")
     batch_size: str = Field(..., alias="batch_size")
     media_type: str = Field(..., alias="media_type")
     streaming_mode: str = Field(..., alias="streaming_mode")

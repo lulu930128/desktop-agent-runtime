@@ -157,6 +157,21 @@
 .playback-actions [hidden] { display:none; }
 .playback-status { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 .playback-status.is-error { color:var(--warn); }
+.voice-controls { min-width:0; overflow-wrap:anywhere; }
+.voice-fields {
+  display:grid; gap:16px; margin-block:12px;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));
+}
+.voice-fields label { display:grid; min-width:0; gap:5px; align-content:start; }
+.voice-fields small { color:var(--muted); font-size:12px; }
+.voice-fields input,.voice-fields select {
+  width:100%; min-width:0; box-sizing:border-box; font:inherit; font-size:14px;
+  padding:7px 10px; color:var(--paper); background:var(--deep);
+  border:1px solid var(--line); border-radius:8px;
+}
+.voice-fields input:invalid { border-color:var(--warn); }
+.voice-controls summary { cursor:pointer; font-size:13px; }
+.voice-controls .settings-note { white-space:normal; }
 
 /* Private conversation folders use the drawer's typography and spacing. */
 .history-drawer .history-drawer-header { padding:18px 24px 12px; align-items:center; }
@@ -201,3 +216,10 @@
 .sources-block .source-item-meta { font-size: 12px; line-height: 1.6; }
 .sources-block .source-item { overflow-wrap: anywhere; }
 .sources-block .empty-state { grid-column: 1 / -1; min-height: 96px; }
+
+.native-reasoning { display:flex; flex-wrap:wrap; gap:5px 12px; align-items:center; font-size:12px; }
+.native-reasoning select,.native-reasoning button { color:var(--paper); background:var(--deep); border:1px solid var(--line); border-radius:6px; padding:4px 7px; font:inherit; }
+.native-reasoning button:enabled:hover { border-color:var(--moon); }
+.native-reasoning :disabled { color:var(--muted); }
+.native-reasoning small { color:var(--muted); font-size:12px; max-height:4.5em; overflow:auto; overflow-wrap:anywhere; line-height:1.45; }
+.native-reasoning small:empty { display:none; }

@@ -2486,7 +2486,7 @@ class QtLauncherController:
                     return {"ok": False, "error": "preview-unavailable"}
                 if focused and not headless:
                     body["agentId"] = actor
-                if body["action"] == "preview-voice":
+                if body["action"] in {"preview-voice", "preview-controls"}:
                     live = http_get_json(self.llm_launcher_endpoint("/launcher/status"), timeout=2)
                     if getattr(self, "desktop_agents", None):
                         agent = self.desktop_agents.get(actor)
@@ -2516,7 +2516,7 @@ class QtLauncherController:
             if (reply.get("ok") is not True or not instance or not renderer.get("available")
                     or value.get("applied") is not True):
                 return {"ok": False, "error": "playback-unconfirmed"}
-            if change is not None and change["action"] == "preview-voice":
+            if change is not None and change["action"] in {"preview-voice", "preview-controls"}:
                 if value.get("confUid") != actor or value.get("preview") not in ("starting", "playing", "ended"):
                     return {"ok": False, "error": "preview-unavailable"}
             if change is not None and change["action"] == "set-playback":

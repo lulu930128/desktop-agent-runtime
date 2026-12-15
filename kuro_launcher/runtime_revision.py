@@ -47,6 +47,7 @@ def _file_hash(path):
             if isinstance(obj, dict):
                 obj.pop("pet_enabled", None)
                 obj.pop("chat_speech", None)
+                obj.pop("voice_controls", None)
                 return _hash(json.dumps(obj, sort_keys=True, default=str).encode())
         except (yaml.YAMLError, ValueError, TypeError, RecursionError):
             pass
@@ -165,7 +166,7 @@ def source_revision(root: Path) -> str:
 
 
 def hot_settings(root):
-    from .config import read_chat_speech_settings
+    from .config import read_chat_speech_settings, _voice_snapshot
 
     values = inventory(root, ("pronunciation",))
     try:
@@ -177,6 +178,10 @@ def hot_settings(root):
         values["chatSpeech"] = read_chat_speech_settings(root / "kuro_launcher.settings.yaml")["revision"][:16]
     except (OSError, ValueError):
         values["chatSpeech"] = None
+    try:
+        values["voiceControls"] = _voice_snapshot((root / "kuro_launcher.settings.yaml").read_bytes())["revision"][:16]
+    except (OSError, ValueError):
+        values["voiceControls"] = None
     return values
 
 def _stamp(value):

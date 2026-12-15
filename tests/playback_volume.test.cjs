@@ -18,6 +18,25 @@ test('old shell state defaults to 50, zero and restore survive reopening', t => 
 
 const {createPlayback}=require('../pet-electron/src/main-process/playback');
 const initial={volume:50,restore:50};
+test('central draft requires matched actor, voice, revision and bounded mono WAV without static fallback', async()=>{
+  const sent=[];
+  const owner=createPlayback(initial,()=>assert.fail('must not persist'), async payload=>{
+    sent.push(payload);
+    return {...initial,revision:0,preview:'playing',confUid:payload.confUid};
+  },()=>assert.fail('legacy sample must not be used'),new Map([['peer','yuki']]),()=>false);
+  const wav=Buffer.alloc(44+32000*2*15);
+  wav.write('RIFF'); wav.writeUInt32LE(wav.length-8,4); wav.write('WAVEfmt ',8);
+  wav.writeUInt32LE(16,16); wav.writeUInt16LE(1,20); wav.writeUInt16LE(1,22);
+  wav.writeUInt32LE(32000,24); wav.writeUInt32LE(64000,28); wav.writeUInt16LE(2,32);
+  wav.writeUInt16LE(16,34); wav.write('data',36); wav.writeUInt32LE(wav.length-44,40);
+  const data={revision:0,agentId:'peer',confUid:'peer',voice:'yuki',audio:wav.toString('base64')};
+  for(const change of [{revision:1},{agentId:'other'},{voice:'kuro'},{audio:'bad'},{audio:'a'.repeat(1900001)}])
+    assert.equal((await owner.command('preview-controls',{...data,...change})).ok,false);
+  assert.equal(sent.length,0);
+  assert.ok(JSON.stringify(data).length<2*1024*1024);
+  assert.equal((await owner.command('preview-controls',data)).ok,true);
+  assert.deepEqual(sent,[{action:'preview-voice',revision:0,agentId:'peer',confUid:'peer',audio:data.audio}]);
+});
 const set=(revision,volume,commit=true)=>({revision,volume,restore:volume || 73,commit});
 for(const lost of ['command','reply']){
   test('readback reconciles lost '+lost+' without silently saving',async()=>{

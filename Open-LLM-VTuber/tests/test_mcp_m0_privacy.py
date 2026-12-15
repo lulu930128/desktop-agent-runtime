@@ -62,11 +62,12 @@ class PrivacyExecutionTests(unittest.IsolatedAsyncioTestCase):
         import httpx
         messages=[{'role':'user','content':'sentinel'}]
         for cls in (OpenAILLM,ClaudeLLM):
-            provider=object.__new__(cls)
+            provider=cls("fixture", "https://example.invalid") if cls is OpenAILLM else object.__new__(cls)
             provider._uses_responses = False
             provider.model, provider.base_url, provider.temperature, provider.support_tools = 'fixture','https://example.invalid',0,True
             provider.system=''
             if cls is OpenAILLM:
+                await provider.client.close()
                 request=AsyncMock(side_effect=APIError('sentinel',httpx.Request('GET','https://example.invalid'),body=None))
                 provider.client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=request)))
             else:

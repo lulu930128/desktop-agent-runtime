@@ -1,4 +1,8 @@
 import atexit
+import json
+from uuid import uuid4
+from .reasoning import capability, count
+from ...mcpp.types import ToolCallObject
 import requests
 import httpx
 from urllib.parse import urlsplit
@@ -58,7 +62,103 @@ class OllamaLLM(AsyncLLM):
         if unload_at_exit:
             atexit.register(self.cleanup)
 
-    async def _ollama_work(self, messages, system):
+    async def discover_reasoning(self):
+        unknown = capability("ollama_llm", self.model, self.base_url)
+        if not getattr(self, "_local_catalog", None):
+            return unknown
+        try:
+            result = await self._loopback_client.post(
+                self._local_catalog.removesuffix("/tags") + "/show", json={"model": self.model})
+            result.raise_for_status()
+            data = result.json()
+            cap = capability("ollama_llm", self.model, self.base_url, thinking=data.get("thinking"))
+            if self.model == "qwen3.8:latest" and {"low", "medium"} <= set(cap.levels):
+                from dataclasses import replace
+                from .local_model import local_digest
+                digest = await local_digest(self._loopback_client, self._local_catalog, self.model)
+                if digest == "aaee06c39dcf2437":
+                    return replace(cap, auto_policy="qwen38-r4-v1")
+            return cap
+        except (httpx.HTTPError, ValueError, AttributeError):
+            return unknown
+
+    @staticmethod
+    def _metrics(row, data):
+        row.update(input_tokens=count(data.get("prompt_eval_count")), output_tokens=count(data.get("eval_count")),
+                   eval_ns=count(data.get("eval_duration")), load_ns=count(data.get("load_duration")))
+
+    async def _ollama_stream(self, messages, system, tools, row):
+        """Native think values only after /show and local catalog verification."""
+        history = [dict(role="system", content=system)] if system else []
+        names = {}
+        for original in messages:
+            message = dict(original)
+            if isinstance(message.get("content"), list):
+                texts, images = [], []
+                for block in message["content"]:
+                    if block["type"] == "text":
+                        texts.append(block["text"])
+                    elif block["type"] == "image_url" and block["image_url"]["url"].startswith("data:image/"):
+                        images.append(block["image_url"]["url"].split(",", 1)[1])
+                    else:
+                        yield ProviderFailure("本機模型不支援此訊息格式。", "local_input")
+                        return
+                message["content"] = "\n".join(texts)
+                if images:
+                    message["images"] = images
+            if message.get("tool_calls"):
+                calls = []
+                for call in message["tool_calls"]:
+                    fn = dict(call["function"])
+                    names[call["id"]] = fn["name"]
+                    if isinstance(fn["arguments"], str):
+                        fn["arguments"] = json.loads(fn["arguments"])
+                    calls.append(dict(function=fn))
+                message.update(tool_calls=calls, content=message.get("content") or "")
+            if message.get("role") == "tool":
+                message["tool_name"] = names[message.pop("tool_call_id")]
+            history.append(message)
+        payload = dict(model=self.model, messages=history, stream=True, think=row["mapped"])
+        if self.temperature is not None:
+            payload["options"] = dict(temperature=self.temperature)
+        if isinstance(tools, list) and tools:
+            payload["tools"] = tools
+        calls = []
+        async with self._loopback_client.stream(
+                "POST", self._local_catalog.removesuffix("/tags") + "/chat",
+                json=payload, timeout=self.client.timeout) as response:
+            row["sent"] = row["mapped"]
+            if not response.is_success:
+                yield ProviderFailure("本機模型拒絕請求。", "local_response")
+                return
+            async for line in response.aiter_lines():
+                data = json.loads(line)
+                if data.get("error"):
+                    yield ProviderFailure("本機模型回覆失敗。", "local_response")
+                    return
+                message = data.get("message") or {}
+                if message.get("content"):
+                    yield message["content"]
+                for call in message.get("tool_calls") or []:
+                    fn = call["function"]
+                    calls.append(ToolCallObject.from_dict(dict(
+                        index=len(calls), type="function", id=call.get("id") or uuid4().hex,
+                        function=dict(name=fn["name"], arguments=json.dumps(fn["arguments"], ensure_ascii=False)))))
+                if data.get("done") is True:
+                    self._metrics(row, data)
+                    if data.get("done_reason") != "stop":
+                        row["status"] = "truncated"
+                        yield ProviderFailure("本機模型未完成回覆。", "local_context")
+                    elif calls:
+                        row["status"] = "tool_requested"
+                        yield calls
+                    else:
+                        row["status"] = "completed"
+                    return
+        row["status"] = "interrupted"
+        yield ProviderFailure("本機模型串流中斷。", "connection")
+
+    async def _ollama_work(self, messages, system, row):
         """A complete research result must see the supplied notes and citations.
 
         Called only after validating the local model against this same catalog.
@@ -72,12 +172,16 @@ class OllamaLLM(AsyncLLM):
         payload = dict(model=self.model, stream=False, options=options, format=self.response_schema,
                        messages=([dict(role="system", content=system)] if system else []) + list(messages),
                        truncate=False, shift=False)
+        row["route"] = "ollama"
+        if row["mapped"] is not None:
+            payload["think"] = row["mapped"]
         invalid = ProviderFailure("本機研究模型未回傳完整結果。", "local_response")
         try:
             reply = await self._loopback_client.post(
                 self._local_catalog.removesuffix("/tags") + "/chat",
                 json=payload, timeout=self.client.timeout,
             )
+            row["sent"] = row["mapped"]
             data = reply.json()
         except httpx.HTTPError:
             return ProviderFailure("本機研究模型連線中斷。", "connection")
@@ -86,15 +190,15 @@ class OllamaLLM(AsyncLLM):
         if not isinstance(data, dict):
             return invalid
         if data.get("done_reason") == "length" or "context length" in str(data.get("error", "")).lower():
+            row["status"] = "truncated"
             return ProviderFailure("本機模型無法在目前的上下文中處理完整研究資料。", "local_context")
         message = data.get("message")
         if (not reply.is_success or data.get("error") or data.get("done") is not True
                 or data.get("done_reason") != "stop" or not isinstance(message, dict)
                 or message.get("role") != "assistant" or not isinstance(message.get("content"), str)):
             return invalid
-        counts = (data.get("prompt_eval_count"), data.get("eval_count"))
-        if all(type(n) is int and n >= 0 for n in counts):
-            self.last_usage = dict(input_tokens=counts[0], output_tokens=counts[1], cached_tokens=None)
+        row["status"] = "completed"
+        self._metrics(row, data)
         return message["content"]
 
     def __del__(self):

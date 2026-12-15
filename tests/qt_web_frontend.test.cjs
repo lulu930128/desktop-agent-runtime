@@ -14,6 +14,63 @@ function load(name) {
   return module.exports;
 }
 
+test('voice form preserves sparse settings, explicitly resets and discards stale actor drafts', async t=>{
+  class Node {
+    constructor(){ this.dataset={}; this.children=[]; this.validity={valid:true}; }
+    setAttribute(){}
+    appendChild(n){ this.children.push(n); n.isConnected=true; }
+    contains(n){ return this.children.includes(n); }
+    replaceChildren(){ this.children=[]; }
+    get valueAsNumber(){ return Number(this.value); }
+    find(key){ return this.name===key || this.dataset.voiceAction===key ? this :
+      this.children.map(n=>n.find(key)).find(Boolean); }
+  }
+  class Select extends Node {}
+  class Input extends Node {}
+  const content=new Node();
+  const before={document:global.document,HTMLInputElement:global.HTMLInputElement,HTMLSelectElement:global.HTMLSelectElement};
+  t.after(()=>Object.assign(global,before));
+  global.HTMLInputElement=Input; global.HTMLSelectElement=Select;
+  global.document={createElement:tag=>tag==='input'?new Input():tag==='select'?new Select():new Node(),
+    querySelector:sel=>sel==='.settings-content'?content:{textContent:'語音與感知'}};
+  const calls=[];
+  let actor='kuro_01', change;
+  const project=load('voice-controls').installVoiceControls({
+    on:(name,handler)=>{change=handler;},
+    call:async(method,data)=>{
+      calls.push({method,data});
+      const voice=actor==='kuro_01'?'kuro':'yuki';
+      const fields={speed_factor:{minimum:.6,maximum:1.65,type:'number'},seed:{minimum:-1,maximum:4294967295,type:'integer'}};
+      return {ok:true,actor,voice,legacySpeed:1.2,settings:method==='getVoiceControls'?null:data.settings,
+        revision:'a'.repeat(64),persisted:true,
+        receipt:{identity:{voice,reference:{id:voice}},effective:{speed_factor:1.2},sources:{}},
+        capabilities:{fields,presets:{practice:{}},reference:voice,defaults:{speed_factor:1},fixed:{},unsupported:{pitch:'unsupported'}}};
+    }
+  });
+  const tick=()=>new Promise(r=>setImmediate(r));
+  const edit=(name,value)=>{const n=content.find(name);n.value=value;n.oninput();};
+  const click=async name=>{const n=content.find(name);assert.equal(n.disabled,false);n.onclick();await tick();};
+  project(); await tick(); project();
+  assert.equal(calls.length,1);
+  assert.equal(content.find('save').disabled,true);
+  assert.equal(content.find('speed_factor').value,'');
+  assert.equal(content.find('seed').step,'1');
+  edit('seed','42'); edit('preset','practice');
+  await click('resolve');
+  assert.deepEqual(calls.at(-1).data,{actor,expectedRevision:'a'.repeat(64),settings:{preset:'practice',seed:42}});
+  edit('speed_factor','1.05');
+  await click('save');
+  assert.deepEqual(calls.at(-1).data.settings,{preset:'practice',speed_factor:1.05,seed:42});
+  assert.equal(content.find('save').disabled,true);
+  await click('reset'); await click('save');
+  assert.deepEqual(calls.at(-1).data.settings,{});
+  await click('legacy'); await click('save');
+  assert.equal(calls.at(-1).data.settings,null);
+  edit('seed','321'); actor='yumi_01'; change(); await tick();
+  assert.equal(content.find('seed').value,'');
+  assert.equal(content.find('save').disabled,true);
+  assert.equal(calls.at(-1).method,'getVoiceControls');
+});
 test('Core priority order including normal/calendar survives candidate presentation', () => {
   const model = load('canonical-model');
   const data={snapshot:{today:{items:[
@@ -152,7 +209,7 @@ test('source-pinned bundle includes the current banner-removing owner adapter an
   const record=JSON.parse(fs.readFileSync(path.join(bundle,'owner-build.json'),'utf8'));
   assert.equal(record.fingerprint,fingerprint);
   assert.equal(record.manifestSha256,manifestSha);
-  for (const name of ['src/owner-presentation.ts','src/owner-presentation.css','src/owner-bootstrap.ts','src/calendar-month.ts','src/calendar-panel.ts','work-panel-calendar.patch','work-panel-history.patch']) {
+  for (const name of ['src/owner-presentation.ts','src/voice-controls.ts','src/owner-presentation.css','src/owner-bootstrap.ts','src/calendar-month.ts','src/calendar-panel.ts','work-panel-calendar.patch','work-panel-history.patch']) {
     assert.equal(sha(fs.readFileSync(path.join(root,name))),record.lineage.sources[name],name);
   }
   const assets=Object.entries(JSON.parse(manifestBytes).files).map(([name,digest])=>{

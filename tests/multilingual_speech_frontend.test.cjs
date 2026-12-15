@@ -7,7 +7,10 @@ const file = path.resolve(__dirname, '../devtools/original-git-web-host-20261010
 const source = fs.readFileSync(file, 'utf8');
 const output = ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;
 const mod = {exports:{}};
-new Function('require','module','exports',output)(()=>{throw Error('unexpected runtime import');},mod,mod.exports);
+new Function('require','module','exports',output)((name)=>{
+  assert.ok(['./reasoning','./voice-controls'].includes(name),name);
+  return {};
+},mod,mod.exports);
 const {validChatSpeechSettings, saveChatSpeechSettings} = mod.exports;
 const snapshot = (settings={locale:'ja-JP',policy:'summary',route:'dual_lane'},persisted=false) => ({ok:true,
   contract:'kuro.chat-speech-settings.v1',revision:(persisted?'b':'a').repeat(64),settings,persisted,

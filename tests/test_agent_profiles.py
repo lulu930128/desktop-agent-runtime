@@ -137,7 +137,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                 payload = json.dumps(native_result).encode()
             else:
                 media = b"text/event-stream"
-                payload = (b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+                payload = (b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
                            b'data: [DONE]\n\n')
             writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: "+media+
                          b"\r\nContent-Length: "+str(len(payload)).encode()+b"\r\n\r\n"+payload)

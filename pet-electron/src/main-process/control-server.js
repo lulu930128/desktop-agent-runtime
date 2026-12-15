@@ -2,7 +2,7 @@ const http = require("http");
 const { withTimeout } = require("./pet-status");
 
 const PET_ACTIONS = new Set([
-  "set-playback", "preview-voice", "stop-preview",
+  "set-playback", "preview-voice", "preview-controls", "stop-preview",
   "show-pet", "hide-pet", "move-next-display", "reset-pet-position", "arrange-pet", "restore-placement",
   "set-game-mode", "toggle-game-mode", "set-force-ignore-mouse",
   "set-outfit", "set-expression", "play-motion", "set-presentation",

@@ -64,7 +64,7 @@ def validate(job, steps):
     require(type(job["due"]) is int and 0 < job["due"] < 253402300800000)
     try:
         check(dict(action="create", operation=job["id"], mode=job["mode"], topic=job["topic"],
-                   actors=job["actors"], source=job["source"], repeatDays=job["repeatDays"],
+                   actors=job["actors"], reasoning_effort=job.get("reasoning_effort", {}), source=job["source"], repeatDays=job["repeatDays"],
                    speak=bool(job["speak"]), evolve=bool(job["evolve"])))
     except (TypeError, ValueError) as exc:
         raise WorkError("work_data_invalid") from exc

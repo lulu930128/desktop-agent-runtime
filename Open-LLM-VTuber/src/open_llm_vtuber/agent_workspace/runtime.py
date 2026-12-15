@@ -370,6 +370,10 @@ class Workspace:
                     engine = getattr(self.desktop.host.client_contexts.get(uid), "agent_engine", None)
                     dialogue = group.discussion(self.journal, job, effective, steps, names, engine)
                 result = await compose(config, persona, job, effective, steps, traits, handoff, names, dialogue=dialogue)
+        except asyncio.CancelledError as exc:
+            if getattr(exc, "telemetry", None):
+                self.journal.record_cancelled_usage(step, exc.telemetry)
+            raise
         except WorkError as exc:
             result = getattr(exc, "telemetry", {})
             error = str(exc)

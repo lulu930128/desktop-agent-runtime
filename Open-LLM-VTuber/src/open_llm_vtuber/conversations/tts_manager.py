@@ -255,6 +255,8 @@ class TTSTaskManager:
                     logger.info("speech_timing event=tts_request seq={} at={} queue_s={} request_id={}",
                                 sequence_number, started, started - queued, self._request_tag())
                     try:
+                        if hasattr(type(tts_engine), "for_voice_segment"):
+                            tts_engine = tts_engine.for_voice_segment(self._request_tag(), segment_id, sequence_number)
                         audio_file_path = await self._generate_audio(tts_engine, tts_text)
                     except Exception:
                         if speech_group is not None:

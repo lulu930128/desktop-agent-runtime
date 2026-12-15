@@ -69,10 +69,32 @@ def validate_local_provider(provider, config):
         raise ValueError("local_agent_loopback_required")
 
 
+def voice_defaults(cfg, role):
+    """Old desktop profiles inherit the base speed even when the model differs."""
+    from .runtime_conf import find_base_conf
+    from .utils import deep_merge
+    if role not in dict(cfg.voice_ids):
+        raise ValueError("unknown_voice_role")
+    merged = deep_merge(read_yaml_file(find_base_conf(cfg.open_llm_dir)),
+                        read_yaml_file(cfg.characters_dir / (role + ".yaml")))
+    tts = merged["character_config"]["tts_config"]["gpt_sovits_tts"]
+    return tts.get("text_lang", "ja"), float(tts.get("speed_factor", 1.2))
+
+
 def compose_profile(cfg, character, project, binding, thinking, model, builder=None):
+    from .config import read_voice_controls
     from .runtime_conf import build_runtime_conf
     build = builder or build_runtime_conf
     voice = dict(cfg.voice_ids).get(character.yaml_path.stem, "") if cfg.tts_mode == "central" else ""
+    settings = None
+    if voice and getattr(cfg, "config_path", None):
+        try:
+            settings = read_voice_controls(cfg.config_path, character.yaml_path.stem)["settings"]
+        except (ValueError, OSError):
+            # The live consumer re-reads this section and keeps only display on invalid input.
+            # Never fail the entire desktop profile over a malformed speech override.
+            from loguru import logger
+            logger.warning("Voice controls unavailable during profile generation")
     runtime, role = build(
         open_llm_dir=cfg.open_llm_dir, character_yaml=character.yaml_path, project_yaml=project.path,
         llm_host=cfg.llm_host, llm_port=cfg.llm_port, bridge_translate_url=cfg.bridge_translate_url,
@@ -82,6 +104,7 @@ def compose_profile(cfg, character, project, binding, thinking, model, builder=N
         openai_inject_key_env=cfg.openai_inject_key_env, openai_api_key_env=cfg.openai_api_key_env,
         openai_fallback_key_env=cfg.openai_fallback_key_env, thinking_power=thinking,
         openai_model_override=binding.model or model, voice_id=voice, local_only=binding.local_only,
+        voice_controls=settings,
         attach_schedule=(getattr(cfg, "core_enabled", False) and
                          binding.uid in getattr(cfg, "core_schedule_mcp_agents", ())),
     )

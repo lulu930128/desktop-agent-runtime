@@ -12,6 +12,7 @@ from typing import (
     Optional,
 )
 from loguru import logger
+from ..stateless_llm.reasoning import completion, ReasoningTurn
 import asyncio
 import os
 import re
@@ -758,6 +759,7 @@ class BasicMemoryAgent(AgentInterface):
         agenda_context="",
         turn=None,
         evidence=None,
+        reasoning=None,
     ) -> AsyncIterator[Union[str, Dict[str, Any]]]:
         """Handle Claude interaction loop with tool support."""
         evidence = evidence or ExecutionEvidence()
@@ -775,12 +777,17 @@ class BasicMemoryAgent(AgentInterface):
                 return
             available = selection.descriptors() if selection else tools
             current_prompt = system_prompt + (selection.step_prompt() if selection else "")
-            stream = self._llm.chat_completion(messages, current_prompt, tools=available)
+            stream = completion(self._llm, reasoning, messages, current_prompt, tools=available)
             current_turn_text = ""
             pending_tool_calls.clear()
             current_assistant_message_content.clear()
 
             async for event in evidence.stream(stream):
+                if isinstance(event, ProviderFailure):
+                    yield event.event()
+                    yield str(event)
+                    yield {"type": "completion_boundary", "final": True}
+                    return
                 if event["type"] == "text_delta":
                     text = event["text"]
                     current_turn_text += text
@@ -893,6 +900,7 @@ class BasicMemoryAgent(AgentInterface):
         agenda_context="",
         turn=None,
         evidence=None,
+        reasoning=None,
     ) -> AsyncIterator[Union[str, Dict[str, Any]]]:
         """Handle OpenAI interaction with tool support."""
         evidence = evidence or ExecutionEvidence()
@@ -920,7 +928,7 @@ class BasicMemoryAgent(AgentInterface):
             else:
                 tools_for_api = available
 
-            stream = self._llm.chat_completion(
+            stream = completion(self._llm, reasoning,
                 messages, current_system_prompt, tools=tools_for_api
             )
             pending_tool_calls.clear()
@@ -1107,6 +1115,7 @@ class BasicMemoryAgent(AgentInterface):
 
             request_text_for_tools = "\n".join(t.content for t in input_data.texts if t.source == TextSource.INPUT)
             context = input_data.metadata or {}
+            reasoning = context.get("_reasoning_turn") or ReasoningTurn(context.get("reasoning_effort"))
             self._memory_project_id = context.get("memory_project_id", "")
             self._memory_turn_id = context.get("memory_turn_id", "")
             self._experience_turn = "", None
@@ -1236,7 +1245,7 @@ class BasicMemoryAgent(AgentInterface):
                 ):
                     async for output in interaction(
                         messages, tools, route_prompt=route_prompt, memory_prompt=memory_prompt,
-                        selection=selection, agenda_context=agenda_context, turn=turn, evidence=evidence,
+                        selection=selection, agenda_context=agenda_context, turn=turn, evidence=evidence, reasoning=reasoning,
                     ):
                         if isinstance(output, dict) and output.get("practice_readback"):
                             receipt = output["practice_readback"]
@@ -1275,7 +1284,7 @@ class BasicMemoryAgent(AgentInterface):
                     route_prompt=route_prompt,
                     memory_prompt=memory_prompt, agenda_context=agenda_context, turn=turn
                 )
-                token_stream = self._llm.chat_completion(messages, system_prompt)
+                token_stream = completion(self._llm, reasoning, messages, system_prompt)
                 complete_response = ""
                 async for event in evidence.stream(token_stream):
                     if isinstance(event, ProviderFailure):

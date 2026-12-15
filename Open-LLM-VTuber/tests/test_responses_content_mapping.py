@@ -28,7 +28,7 @@ class ContentMapping(unittest.IsolatedAsyncioTestCase):
         llm = AsyncLLM("gpt-6-luna", "https://api.openai.com/v1", "fake-key")
         await llm.client.close()
         stream = FakeStream([evt("response.output_text.delta", delta="first"),
-                             evt("response.output_text.delta", delta="second")])
+                             evt("response.output_text.delta", delta="second"), evt("response.completed")])
         create = AsyncMock(return_value=stream)
         llm.client = NS(responses=NS(create=create))
         result = [x async for x in llm.chat_completion(messages, "synthetic system", tools=[])]

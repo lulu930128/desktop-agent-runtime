@@ -12,6 +12,25 @@ from kuro_launcher.qt_controller import QtLauncherController as LauncherControll
 
 
 class CentralVoiceTests(unittest.TestCase):
+    def test_generated_profile_to_factory_uses_only_explicit_controls(self):
+        from kuro_launcher.runtime_conf import build_runtime_conf
+        from open_llm_vtuber.config_manager import Config
+        from open_llm_vtuber.tts.tts_factory import TTSFactory
+        cfg = load_config(Path(__file__).resolve().parents[1] / 'kuro_launcher.settings.yaml')
+        for role, voice in (("kuro", "kuro"), ("yumi", "yuki")):
+            for settings in (None, {}, {"preset": "practice", "seed": 42}):
+                data, _ = build_runtime_conf(
+                    cfg.open_llm_dir, cfg.characters_dir / (role + ".yaml"), None, cfg.llm_host,
+                    cfg.llm_port, cfg.bridge_translate_url, cfg.tts_host, cfg.tts_port, voice_id=voice,
+                    voice_controls=settings, **{k: getattr(cfg, k) for k in (
+                        'llm_provider_env', 'llm_default_provider', 'openai_model_env', 'openai_default_model',
+                        'openai_temp_env', 'openai_inject_key_env', 'openai_api_key_env', 'openai_fallback_key_env')})
+                tts = Config(**data).character_config.tts_config
+                engine = TTSFactory.get_tts_engine(tts.tts_model, **tts.gpt_sovits_tts.model_dump())
+                self.assertEqual(engine.voice_role, role)
+                self.assertEqual(engine.voice_payload(), dict(voice=voice, language="ja",
+                    **({"speed_factor": 1.2} if settings is None else settings)))
+
     def cfg(self):
         return SimpleNamespace(tts_mode='central', voice_ids=(('kuro', 'kuro'),),
                                voice_url='http://127.0.0.1:18890', tts_port=18890)

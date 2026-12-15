@@ -2,7 +2,7 @@ import json
 import os
 import re
 import time
-import io
+from copy import copy
 import wave
 import threading
 import asyncio
@@ -104,9 +104,16 @@ class TTSEngine(TTSInterface):
         streaming_mode: str = "false",
         speed_factor: float = 1.0,
         voice_id: str = "",
+        voice_role: str = "",
+        voice_controls: dict | None = None,
     ):
         self.api_url = api_url
         self.voice_id = voice_id
+        self.voice_role = voice_role
+        self.voice_controls = voice_controls
+        self.voice_revision = None
+        self._correlation = {}
+        self._owner = self
         self.text_lang = text_lang
         self.ref_audio_path = ref_audio_path
         self.prompt_lang = prompt_lang
@@ -118,6 +125,30 @@ class TTSEngine(TTSInterface):
         self.speed_factor = _safe_speed_factor(speed_factor)
         self._voice_lock = threading.Lock()
         self._voice_retry_at = 0.0
+
+    def for_voice_turn(self):
+        """Bind a role snapshot without modifying the shared engine or its circuit."""
+        path = os.environ.get("KURO_LAUNCHER_SETTINGS_FILE")
+        if not (self.voice_id and self.voice_role and path):
+            return self
+        from kuro_launcher.config import read_voice_controls
+        snapshot = read_voice_controls(Path(path), self.voice_role)
+        if snapshot["voice"] != self.voice_id:
+            raise ValueError("voice_role_mismatch")
+        turn = copy(self)
+        turn.voice_controls = snapshot["settings"]
+        turn.voice_revision = snapshot["revision"]
+        turn.voice_payload()  # Validate before scheduling any segment.
+        return turn
+
+    def for_voice_segment(self, request_id, segment, seq):
+        bound = copy(self)
+        bound._correlation = dict(request_id=request_id, segment=segment, seq=seq)
+        return bound
+
+    def voice_payload(self, text=None):
+        from kuro_launcher.voice_controls import payload
+        return payload(self.voice_id, self.text_lang, self.speed_factor, self.voice_controls, text)
 
     def generate_audio(self, text, file_name_no_ext=None):
         # Keep the synchronous public interface compatible. The async path uses
@@ -141,14 +172,14 @@ class TTSEngine(TTSInterface):
     def _generate_central_audio(self, cleaned_text, file_name):
         if not cleaned_text:
             return None
-        if time.monotonic() < self._voice_retry_at:
+        if time.monotonic() < self._owner._voice_retry_at:
             logger.debug('Central voice skipped: failure cooldown; voice={}', self.voice_id)
             return None
         started = time.monotonic()
         phase = 'discovery'
-        payload = dict(voice=self.voice_id, text=cleaned_text, language=self.text_lang,
-                       speed_factor=self.speed_factor)
         try:
+            from kuro_launcher.voice_controls import check_support, receipt, validate_wav
+            payload = self.voice_payload(cleaned_text)
             # Discovery is cheap and never synthesizes speech. Do not queue a
             # backlog against an unavailable shared engine or retry an utterance.
             health = requests.get(self.api_url.rsplit('/tts', 1)[0] + '/health', timeout=(1, 2), allow_redirects=False)
@@ -162,6 +193,7 @@ class TTSEngine(TTSInterface):
                 isinstance(item, dict) and item.get('voice_id') == self.voice_id for item in voices
             ):
                 raise ValueError('Voice runtime does not provide the selected voice')
+            check_support(identity, self.voice_controls)
             preload = identity.get('preload')
             waiting_for_voice = (
                 'model_preload_v1' in identity.get('capabilities', [])
@@ -178,17 +210,19 @@ class TTSEngine(TTSInterface):
                                      timeout=(1, CENTRAL_READ_TIMEOUT_SECONDS), allow_redirects=False)
             if response.status_code != 200:
                 return self._central_http_failure(response.status_code, phase, started)
+            phase = 'settings_validation'
+            settings = receipt(identity, payload, response.headers.get('X-Voice-Settings'))
             phase = 'audio_validation'
             if response.headers.get('Content-Type', '').split(';')[0] != 'audio/wav':
                 raise ValueError('Expected WAV audio')
-            if len(response.content) > 32 * 1024 * 1024:
-                raise ValueError('Oversized WAV audio')
-            with wave.open(io.BytesIO(response.content), 'rb') as audio:
-                count = audio.getnframes()
-                if count <= 0 or len(audio.readframes(count)) != count * audio.getnchannels() * audio.getsampwidth():
-                    raise ValueError('Empty or truncated WAV')
+            wav = validate_wav(response.content, settings)
             Path(file_name).write_bytes(response.content)
-            self._voice_retry_at = 0.0
+            self._owner._voice_retry_at = 0.0
+            logger.info("speech_synthesis {}", json.dumps(dict(
+                **self._correlation, voice_role=self.voice_role, revision=self.voice_revision,
+                requested={key: value for key, value in payload.items() if key != "text"},
+                receipt=settings, wav=wav,
+            ), sort_keys=True))
             logger.info('Central voice synthesis passed: voice={} elapsed_s={:.3f} bytes={}',
                         self.voice_id, time.monotonic() - started, len(response.content))
             return file_name
@@ -217,7 +251,7 @@ class TTSEngine(TTSInterface):
                                      http_status=status)
 
     def _central_failure(self, reason, phase, started, *, cooldown=0, http_status=None):
-        self._voice_retry_at = time.monotonic() + cooldown if cooldown else 0.0
+        self._owner._voice_retry_at = time.monotonic() + cooldown if cooldown else 0.0
         # Do not log utterances, response bodies, or private model/reference paths.
         logger.warning('Central voice unavailable: reason={} phase={} voice={} elapsed_s={:.3f} '
                        'http_status={} cooldown_s={}', reason, phase, self.voice_id,
