@@ -269,13 +269,23 @@ def normalize_result(response, **identity) -> ToolResult:
                             "Search returned no usable results", "Advanced search returned no usable results")):
             is_error = True
             code = "invalid_arguments" if "is empty." in text else "web_source_failed"
+    http_status = details.get("status")
+    if owner == "kuro-web" and data.get("ok") is False:
+        http_status = data.get("http_status", details.get("http_status", http_status))
+        if http_status is None and isinstance(text, str) and text.lstrip().startswith("{"):
+            try:
+                body = json.loads(text)
+            except (ValueError, RecursionError):
+                body = None
+            if isinstance(body, dict):
+                http_status = body.get("http_status")
     unknown = legacy and (code == "OPERATION_OUTCOME_UNKNOWN" or data.get("applied") == "unknown")
     is_error |= unknown
     reason = "tool_error" if is_error else ""
     if unknown:
         reason = "result_unknown"
     elif is_error and (code in {"WRITE_POLICY_DENIED", "WRITE_DISABLED", "PATH_DENIED", "SYMLINK_DENIED",
-                                "AUTH_REQUIRED", "auth_required", "FORBIDDEN"} or details.get("status") in (401, 403)):
+                                "AUTH_REQUIRED", "auth_required", "FORBIDDEN"} or http_status in (401, 403)):
         reason = "source_auth_denied"
     elif is_error and (code in ("TIMEOUT", "REQUEST_TIMEOUT") or details.get("status") == 504):
         reason, unknown = "timeout", True
@@ -293,12 +303,17 @@ def failure_notice(event):
     if event.get("status") not in ("blocked", "error") or event.get("stage") == "provider":
         return ""
     code = event.get("reason_code", "")
+    web_read = event.get("tool_name") in {
+        "kuro-web::fetch_content", "kuro-web::search_web", "kuro-web::advanced_search_web", "kuro-web::smart_search_web"}
+    ordinary_web_failure = web_read and code in {
+        "http_status_unavailable", "timeout", "redirect_loop", "redirect_limit",
+        "invalid_content_encoding", "unsupported_content_encoding", "unsupported_content_type", "response_too_large"}
     if (event.get("read_only") is True and event.get("stage") == "owner"
             and event.get("result_received") and event.get("execution_status") == "failed"
-            and event.get("outcome") != "result_unknown"
-            and code in {"web_source_failed", "provider_unavailable", "no_relevant_results",
+            and event.get("outcome") not in {"result_unknown", "owner_denied", "policy_denied"}
+            and (ordinary_web_failure or code in {"web_source_failed", "provider_unavailable", "no_relevant_results",
                          "insufficient_relevance", "no_matching_sources", "fetch_failed", "partial_results",
-                         "fetch_timeout", "connection_failed", "upstream_read_failed", "fetch_unavailable"}):
+                         "fetch_timeout", "connection_failed", "upstream_read_failed", "fetch_unavailable"})):
         return ""
     if code == "operation_pending":
         label = "相同內容已有操作待核對，這次未重送"
@@ -358,7 +373,7 @@ def evidence_limits(values, *, secrets=()) -> list:
     """Surface source fields near either end without interpreting them as success."""
     from collections import deque
     first, last = [], deque(maxlen=12)
-    keys = {"status", "freshness", "data_freshness", "missing", "warnings", "limitations",
+    keys = {"status", "http_status", "freshness", "data_freshness", "missing", "warnings", "limitations",
             "provider_failure", "error", "reason_code", "cursor", "next_cursor", "nextCursor",
             "has_more", "operation_id", "operationId", "as_of", "version", "partial"}
 

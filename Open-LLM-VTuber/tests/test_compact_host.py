@@ -166,6 +166,31 @@ class HostTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["unavailable"], [hidden])
         self.assertNotIn(hidden, selection.names)
 
+    async def test_single_public_http_and_timeout_receipts(self):
+        manager, executor, client, policy = setup([FETCH])
+        selection = ToolSelection(manager, "OpenAI")
+        await selection.discover({"load": [FETCH]}, policy)
+        for code, status, expected_notice in (
+            ("fetch_timeout", None, False), ("http_status_unavailable", 404, False),
+            ("http_status_unavailable", 503, False), ("source_auth_denied", 403, True),
+            ("http_status_unavailable", 401, True), ("unrecognized_failure", None, True),
+        ):
+            body = {"execution": "failed", "error": code}
+            if status is not None:
+                body["http_status"] = status
+            client.call_tool.return_value = envelope(json.dumps(body), ok=False, code=code)
+            event, result = await model_call(executor, selection, FETCH, {"url": "https://example.org/missing"})
+            self.assertEqual(event["status"], "error")
+            self.assertTrue(event["result_received"])
+            self.assertIn(code, result["content"])
+            self.assertEqual(bool(failure_notice(event)), expected_notice, code)
+            self.assertTrue(failure_notice(dict(event, read_only=False)))
+            self.assertTrue(failure_notice(dict(event, outcome="result_unknown")))
+            if status is not None:
+                self.assertIn({"http_status": str(status)}, event["source_fields"])
+            if status in (401, 403):
+                self.assertEqual(event["reason_code"], "source_auth_denied")
+
     async def test_partial_read_failure_in_model_and_activity_only(self):
         manager, executor, client, _ = setup([SEARCH])
         client.call_tool.return_value = envelope("insufficient source evidence", ok=False, code="provider_unavailable")
