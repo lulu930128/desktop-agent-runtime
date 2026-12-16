@@ -53,6 +53,7 @@ class ToolPolicy:
         owners = self.policy.get("owner_services", [])
         # Local and restricted services keep their per-tool permissions.
         protected = set(HTTP_READ_TOOLS) | {"kuro-web", "kuro-mail", "kuro-schedule", "kuro-filesystem", "omi-market"}
+        protected.update(("document-parser", "media-parser"))
         self.owner_services = set(owners) - protected if _string_list(owners) else set()
         self.default_mode = self.policy.get("default_mode", "blocked")
         self.valid = isinstance(self.policy.get("tools", {}), dict)

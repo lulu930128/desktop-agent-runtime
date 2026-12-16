@@ -15,11 +15,14 @@ from open_llm_vtuber.mcpp.tool_policy_manager import ToolPolicy, _valid_tool_con
 
 CONTRACT = 'kuro.tool-policy-settings.v1'
 GROUPS = {'kuro-schedule': '時間表', 'kuro-web': '網路搜尋', 'kuro-filesystem': '過往對話', 'project-workspace': '專案工作區',
+          'document-parser': '文件解析', 'media-parser': '媒體解析',
           'kuro-mail': '郵件', 'omi-search': 'OMI 市場資料', 'japanese-study': '日文學習',
           'english-study': '英文學習', 'listening-audio': '聽力練習',
           'memory-core': 'Memory Core 正式記憶', 'personal-asset-os': '個人資產 PAOS'}
 # Presentation metadata only; all execution authority remains in ToolPolicy.
 CATALOG = {
+    "document-parser::parse_document": ("解析文件", "讀取文件解析器收件匣中的檔案。"),
+    "media-parser::parse_media": ("解析媒體", "讀取媒體解析器收件匣中的檔案。"),
     'kuro-schedule::schedule_status': ('行事曆連線與日期', '透過 Core 行事曆連線與日期。'),
     'kuro-schedule::schedule_list': ('查詢時間表', '透過 Core 查詢時間表。'),
     'kuro-schedule::google_event': ('讀取 Google 事件', '透過 Core 讀取 Google 事件。'),

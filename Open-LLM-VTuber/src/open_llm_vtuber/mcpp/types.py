@@ -28,6 +28,7 @@ class MCPServer:
     transport: str = "stdio"
     url: str | None = None
     expected_name: str | None = None
+    call_timeout: timedelta | None = None
 
 
 @dataclass

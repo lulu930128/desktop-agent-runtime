@@ -40,6 +40,7 @@ class TurnScope:
         if self.local_only:
             return (
                 (owner == "project-workspace" and tool in _LOCAL_FILES)
+                or (owner, tool) in {("document-parser", "parse_document"), ("media-parser", "parse_media")}
                 or (
                     owner == "kuro-filesystem"
                     and tool in {"list_allowed_roots", "list_directory", "search_files", "read_text_file"}

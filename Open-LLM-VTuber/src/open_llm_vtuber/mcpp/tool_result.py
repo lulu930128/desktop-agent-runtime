@@ -219,7 +219,8 @@ def normalize_result(response, **identity) -> ToolResult:
         and isinstance(structured, dict) and structured.get("snapshotId"))
     data = structured if isinstance(structured, dict) else {}
     text = data.get("result") or next((x.get("text") for x in raw.get("content", []) if x.get("type") == "text"), "")
-    if isinstance(text, str) and owner in ("kuro-mail", "project-workspace", "kuro-web", "kuro-schedule") and "ok" not in data:
+    parser = owner in {"document-parser", "media-parser"}
+    if isinstance(text, str) and (parser or owner in ("kuro-mail", "project-workspace", "kuro-web", "kuro-schedule")) and "ok" not in data:
         try:
             parsed = json.loads(text)
             if isinstance(parsed, dict) and "ok" in parsed:
@@ -236,7 +237,7 @@ def normalize_result(response, **identity) -> ToolResult:
     # Compatibility with owners that historically returned errors in a successful envelope.
     legacy = owner in {"project-workspace", "kuro-web", "kuro-mail", "kuro-schedule",
                        "japanese-study", "english-study", "listening-audio", "personal-asset-os", "omi-search"}
-    is_error = bool(raw.get("isError") or (legacy and data.get("ok") is False))
+    is_error = bool(raw.get("isError") or ((legacy or parser) and data.get("ok") is False))
     if owner == "kuro-web" and isinstance(text, str) and "ok" not in data:
         if text.startswith(("Search error:", "Advanced search error:", "Fetch error:", "Research partial:",
                             "Search returned no usable results", "Advanced search returned no usable results")):

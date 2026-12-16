@@ -2,6 +2,16 @@
   "version": 1,
   "default_mode": "blocked",
   "tools": {
+    "document-parser::parse_document": {
+      "mode": "read_only",
+      "category": "document_parser",
+      "path_args": ["path"]
+    },
+    "media-parser::parse_media": {
+      "mode": "read_only",
+      "category": "media_parser",
+      "path_args": ["path"]
+    },
     "kuro-schedule::schedule_status": {
       "mode": "read_only",
       "category": "schedule"

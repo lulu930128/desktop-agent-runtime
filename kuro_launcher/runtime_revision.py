@@ -126,7 +126,11 @@ def _inputs(root, owner):
         raise ValueError("unknown_revision_group")
 
 
-def _group(root, owner):
+def _group(root, owner, mcp_mode=None):
+    from . import split_services
+    split = owner in ("mail", "tools") and (mcp_mode or split_services.mode(root)) == "split"
+    if split and owner == "mail":
+        return split_services.mail_stamp()
     if owner == "bridge":
         path = root / "bridges/deeplx_bridge.py"
         return _file_hash(path)[:16] if path.is_file() else _hash(b"")[:16]
@@ -137,6 +141,21 @@ def _group(root, owner):
                    for key in PROFILES if env.get(key) for name in FILES}
     else:
         entries = {p.relative_to(root).as_posix(): p for p in _inputs(root, owner)}
+    if owner == "tools" and split:
+        if split_services.missing_entries():
+            raise ValueError("split_service_entry_missing")
+        moved = {"web_tools_server", "web_fetch", "web_evidence", "schedule_tools_server",
+                 "mail_tools_server", "mail_work_handoff", "mail_status_handoff", "mail_poller",
+                 "mail_message_reader", "owner_outcome"}
+        entries = {name: path for name, path in entries.items()
+                   if path.parent != root / "Open-LLM-VTuber/local_mcp" or path.stem not in moved}
+        # Only installed service source and entry points. Inbox, state, caches
+        # and credentials are outside the fingerprint.
+        for project in split_services.PROJECTS.values():
+            directory = split_services.SERVICE_ROOT / project
+            for path in (*directory.glob("*.py"), directory / "requirements.txt", directory / ".venv/Scripts/python.exe"):
+                if not path.name.startswith(("test_", "verify_")) and path.name != "smoke.py":
+                    entries["split/" + project + "/" + path.relative_to(directory).as_posix()] = path
     digest = hashlib.sha256()
     for name, path in sorted(entries.items()):
         try:
@@ -147,11 +166,11 @@ def _group(root, owner):
     return digest.hexdigest()[:16]
 
 
-def inventory(root: Path, groups=STARTUP) -> dict:
+def inventory(root: Path, groups=STARTUP, *, mcp_mode=None) -> dict:
     result = {}
     for owner in groups:
         try:
-            result[owner] = _group(root, owner)
+            result[owner] = _group(root, owner, mcp_mode)
         except (OSError, ValueError):
             result[owner] = None
     return result

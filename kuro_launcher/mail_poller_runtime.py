@@ -4,9 +4,10 @@ import re
 import subprocess
 import threading
 
+from . import split_services
 from .mail_environment import clear_mail_handoffs, mail_enabled, mail_handoff_environment
 from .services import _env_python
-from .utils import windows_hidden_subprocess_kwargs
+from .utils import taskkill_tree, windows_hidden_subprocess_kwargs
 
 
 class MailPollerRuntime:
@@ -14,6 +15,7 @@ class MailPollerRuntime:
         self.cfg, self.log = cfg, log
         self.proc = None
         self.lock = threading.RLock()
+        self._venv_child = False
         self._boot = None
 
     def _read_boot(self, child):
@@ -53,11 +55,21 @@ class MailPollerRuntime:
             clear_mail_handoffs(env)
             env.pop("KURO_MAIL_POLLER_OWNER", None)
             env.update(self.child_environment())
-            env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", LOGURU_LEVEL="ERROR")
             script = self.cfg.open_llm_dir / "local_mcp" / "mail_poller.py"
+            self._venv_child = split_services.mode(self.cfg.root) == "split"
+            if self._venv_child:
+                python, script = split_services.command("kuro-mail", "mail_poller.py")
+                # Only the mail owner's settings and Windows process environment cross this boundary.
+                windows = {"SYSTEMROOT", "WINDIR", "PATH", "PATHEXT", "TEMP", "TMP", "USERPROFILE",
+                           "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH", "COMSPEC"}
+                env = {k: v for k, v in env.items() if k.upper() in windows or k.startswith(("KURO_MAIL_", "KURO_GMAIL_"))}
+                env["KURO_GMAIL_PRIVATE_DIR"] = split_services.mail_private_dir(self.cfg.open_llm_dir)
+            else:
+                python = _env_python(self.cfg.env_llm)
+            env.update(PYTHONIOENCODING="utf-8", PYTHONDONTWRITEBYTECODE="1", LOGURU_LEVEL="ERROR")
             env["KURO_MAIL_BOOT_RECEIPT"] = "1"
             self._boot = None
-            self.proc = subprocess.Popen([_env_python(self.cfg.env_llm), "-B", str(script)],
+            self.proc = subprocess.Popen([python, "-B", str(script)],
                 cwd=self.cfg.root, env=env, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 **windows_hidden_subprocess_kwargs())
@@ -68,7 +80,11 @@ class MailPollerRuntime:
     def stop(self):
         with self.lock:
             if self.proc and self.proc.poll() is None:
-                self.proc.terminate()
+                if self._venv_child and os.name == "nt":
+                    # The venv redirector and its interpreter share the poller lifetime.
+                    taskkill_tree(self.proc.pid)
+                else:
+                    self.proc.terminate()
                 try:
                     self.proc.wait(timeout=4)
                 except subprocess.TimeoutExpired:

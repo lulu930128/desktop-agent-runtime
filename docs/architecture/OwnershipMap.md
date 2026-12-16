@@ -19,8 +19,10 @@
 | 跨端同步行程 | Google Calendar；Core Calendar adapter／operation writer | Google 事件 truth；本地完成／略過與本機專用行程仍由 Core 管理 |
 | Notification display | qt_notifications.py | claim → authorize → Qt showMessage → ack；unknown 不重播 |
 | Work、Attention、Today | Core work_*、today_*、attention_* | /v1/today → Qt Today；無 Electron classifier |
-| Mail provider、rules、preferences | local_mcp/mail_tools_server.py | policy 不變；explicit mail.refresh producer |
-| Mail background polling | mail_poller_runtime.py → local_mcp/mail_poller.py | Launcher 一個 owner；private lock 防雙 poller |
+| 公開來源研究、文件與媒體解析 | web_research、document_parser、media_parser | Web 驗證 URL 及下載來源。角色直接解析限各 parser 的 inbox。見[本機採用與回退](../guides/split-mcp-services.md)。 |
+| Calendar MCP | calendar_service | 只接受 Launcher 配對的 Core instance。讀寫、確認與 operationId 仍由既有 Runtime／Core 路徑處理。 |
+| Mail provider、rules、preferences | mail_service/mail_tools_server.py | MCP、單封信 reader 共用既有私有根目錄與政策。 |
+| Mail background polling | mail_poller_runtime.py → mail_service/mail_poller.py | Launcher 管理單一背景子程序，以原私有鎖、PID 與 boot stamp 核對。 |
 | Mail status/work handoff | mail_status_handoff.py、mail_work_handoff.py | bounded atomic writers；Core bounded readers |
 | Study truth／projection | external producer／Core adapters | Core GET 不 refresh，不複製 progress algorithm |
 | Live2D、motion、expression、audio、geometry | pet-electron | 每個視覺角色一個 BrowserWindow，使用同一 pet-local :23567 |

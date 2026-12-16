@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Dict, Optional, Union, Any
 from loguru import logger
 
+from kuro_launcher import split_services
 from .types import MCPServer
 from .utils.path import validate_file
 
@@ -155,9 +156,42 @@ class ServerRegistry:
         self.uvx_available = self._detect_runtime("uvx")
         self.node_available = self._detect_runtime("node")
 
+        self.split_mode = "legacy"
         if config_path.resolve() == SCHEDULE_ENTRY.parents[1] / DEFAULT_CONFIG_PATH:
+            self.split_mode = os.environ.get(split_services.MODE_ENV) or split_services.mode(SCHEDULE_ENTRY.parents[2])
+            if self.split_mode not in {"legacy", "split"}:
+                raise ValueError("invalid_desktop_mcp_mode")
             self.config.setdefault("mcp_servers", {}).setdefault("kuro-schedule", {"transport": "core_stdio"})
         self.load_servers()
+        if self.split_mode == "split":
+            self._load_split_services()
+
+    def _load_split_services(self):
+        for owner in split_services.PROJECTS:
+            existing = self.servers.get(owner)
+            parser = split_services.PARSERS.get(owner)
+            if not parser and existing is None:
+                continue  # Preserve disabled, missing and rejected registrations.
+            python, entry = split_services.command(owner)
+            env = None
+            if parser:
+                env = {"MCP_PARSER_ROOTS": str(Path(entry).parent / "inbox")}
+            elif owner == "kuro-mail":
+                env = {"KURO_GMAIL_PRIVATE_DIR": split_services.mail_private_dir(SCHEDULE_ENTRY.parents[1])}
+                for key in ("KURO_MAIL_STATUS_FILE", "KURO_MAIL_WORK_FILE"):
+                    if os.environ.get(key):
+                        env[key] = os.environ[key]
+            elif owner == "kuro-web":
+                env = existing.env
+            self.servers[owner] = MCPServer(
+                name=owner, expected_name=owner, command=python, args=["-B", entry], env=env,
+                allowed_tools=[parser] if parser else existing.allowed_tools,
+                require_read_only=True if parser else existing.require_read_only,
+                # Documents may synchronously OCR many pages. Media acknowledges
+                # a deferred call within 15s and uses short polls for long ASR.
+                call_timeout=timedelta(minutes=30) if owner == "document-parser" else None,
+                timeout=existing.timeout if existing else timedelta(seconds=75),
+            )
 
     def _detect_runtime(self, target: str) -> bool:
         """Check if a runtime is available in the system PATH."""

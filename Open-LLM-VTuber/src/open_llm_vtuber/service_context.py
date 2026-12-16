@@ -127,6 +127,9 @@ class ServiceContext:
         if use_mcpp and enabled_servers:
             # 1. Initialize ServerRegistry
             self.mcp_server_registery = ServerRegistry()
+            from kuro_launcher.split_services import role_servers
+            enabled_servers = role_servers(getattr(self.character_config, "conf_uid", ""), enabled_servers,
+                                           self.mcp_server_registery.split_mode)
             logger.info("ServerRegistry initialized or referenced.")
 
             try:

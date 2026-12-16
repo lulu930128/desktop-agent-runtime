@@ -82,7 +82,7 @@ class MailPollerRuntimeTests(unittest.TestCase):
                     time.sleep(.02)
                 self.assertIsNone(runtime.proc.poll())
                 self.assertIsNone(runtime.boot_revision(pid + 1))
-                self.assertEqual(runtime.boot_revision(pid), inventory(ROOT, ("mail",))["mail"])
+                self.assertEqual(runtime.boot_revision(pid), inventory(ROOT, ("mail",), mcp_mode="legacy")["mail"])
                 self.assertTrue((private / "mail_poller.lock").is_file())
                 self.assertFalse(self.cfg.core_mail_status_path.exists())
                 self.assertFalse(self.cfg.core_mail_work_path.exists())

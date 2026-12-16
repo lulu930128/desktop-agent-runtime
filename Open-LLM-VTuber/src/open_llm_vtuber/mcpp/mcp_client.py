@@ -35,7 +35,13 @@ def stdio_environment(registry: ServerRegistry, server):
     if server.name == "kuro-schedule":
         import sys
         from .server_registry import SCHEDULE_ENTRY
-        if server.command != sys.executable or server.args != [str(SCHEDULE_ENTRY)] or server.env or server.cwd:
+        from kuro_launcher import split_services
+        if getattr(registry, "split_mode", "legacy") == "split":
+            python, entry = split_services.command("kuro-schedule")
+            args = ["-B", entry]
+        else:
+            python, args = sys.executable, [str(SCHEDULE_ENTRY)]
+        if server.command != python or server.args != args or server.env or server.cwd or server.transport != "stdio":
             raise ValueError("invalid_core_consumer")
         keys = ("KURO_CORE_URL", "KURO_CORE_TOKEN", "KURO_CORE_INSTANCE")
         return {key: os.environ[key] for key in keys} if all(os.environ.get(k) for k in keys) else {}
@@ -286,6 +292,8 @@ class MCPClient:
         initialized = await asyncio.wait_for(session.initialize(), timeout.total_seconds())
         if server.transport == "streamable_http" and initialized.serverInfo.name != server.expected_name:
             raise ValueError("http_server_identity_mismatch")
+        if server.transport == "stdio" and server.expected_name and initialized.serverInfo.name != server.expected_name:
+            raise ValueError("stdio_server_identity_mismatch")
         session.peer = initialized.serverInfo
         self.server_instructions[server_name] = initialized.instructions or ""
         return session
@@ -436,7 +444,9 @@ class MCPClient:
                 return ToolResult(**identity, status="failed", is_error=True, reason_code=denied,
                                   result_received=False, may_have_executed=False)
             sent = True
-            response = await session.call_tool(tool_name, tool_args)
+            call_timeout = getattr(server, "call_timeout", None)
+            options = {"read_timeout_seconds": call_timeout} if call_timeout else {}
+            response = await session.call_tool(tool_name, tool_args, **options)
             result = normalize_result(response, **identity)
         except asyncio.CancelledError as cancelled:
             # Preserve caller cancellation; do not issue an automatic retry.

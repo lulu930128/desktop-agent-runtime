@@ -354,6 +354,12 @@ def start_llm(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str, core_e
 
     env = os.environ.copy()
     llm_core_environment(env, core_environment)
+    from . import split_services
+    env[split_services.MODE_ENV] = split_services.mode(cfg.root)
+    if env[split_services.MODE_ENV] == "split":
+        from .mail_environment import clear_mail_handoffs, mail_handoff_environment
+        clear_mail_handoffs(env)
+        env.update(mail_handoff_environment(cfg))
     from .tool_review import VERIFY_ENV, launcher_verifier
     env[VERIFY_ENV] = launcher_verifier()
     env["KURO_AGENT_WORK_FILE"] = str(cfg.agent_work_file.resolve())

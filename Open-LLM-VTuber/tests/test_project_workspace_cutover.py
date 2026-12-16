@@ -53,6 +53,7 @@ class WorkspaceCutoverTests(unittest.TestCase):
         # Exercise the formal builder with an empty base and no secret injection.
         with patch('kuro_launcher.runtime_conf.find_base_conf', return_value=Path('fixture-base.yaml')), \
              patch('kuro_launcher.runtime_conf.read_yaml_file', side_effect=[{}, role]), \
+             patch('kuro_launcher.split_services.mode', return_value='legacy'), \
              patch.dict('os.environ', {}, clear=True):
             merged, _ = build_runtime_conf(RUNTIME, character, None, '127.0.0.1', 23456,
                 'http://127.0.0.1/fixture', '127.0.0.1', 18890,

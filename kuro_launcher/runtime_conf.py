@@ -102,6 +102,9 @@ def build_runtime_conf(
     enabled = declared.get("use_mcpp") is True and bool(servers)
     if enabled and attach_schedule and "kuro-schedule" not in servers:
         servers = [*servers, "kuro-schedule"]
+    from .split_services import mode, role_servers
+    if enabled:
+        servers = role_servers(character_cfg.get("conf_uid"), servers, mode(repo_root))
     tts_cfg = character_cfg.get("tts_config")
     if isinstance(tts_cfg, dict):
         gsv_cfg = tts_cfg.get("gpt_sovits_tts")

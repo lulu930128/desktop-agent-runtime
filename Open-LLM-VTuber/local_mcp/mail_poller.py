@@ -158,7 +158,7 @@ def main() -> int:
             args.owner_receipt = os.getenv("KURO_MAIL_BOOT_RECEIPT") == "1"
             if args.owner_receipt:
                 from kuro_launcher.runtime_revision import inventory
-                stamp = inventory(CURRENT_DIR.parents[1], ("mail",))["mail"]
+                stamp = inventory(CURRENT_DIR.parents[1], ("mail",), mcp_mode="legacy")["mail"]
                 print(f"kuro-mail-v1 {os.getpid()} {stamp}", flush=True)
             run_loop(args)
     except MailStatusWriteError:

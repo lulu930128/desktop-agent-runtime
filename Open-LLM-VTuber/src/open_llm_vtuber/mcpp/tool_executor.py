@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 import datetime
 import asyncio
 import sqlite3
+from . import read_jobs
 from .operation_journal import Attempt, target_key
 from .privacy import argument_summary, project, safe_text, secret_values
 from .tool_identity import split_identity, canonical_id, legacy_name
@@ -861,14 +862,29 @@ class ToolExecutor:
                     except (sqlite3.Error, ValueError, OSError, TypeError, KeyError):
                         return "operation_journal_unavailable"
 
-                result_dict = await self._mcp_client.call_tool(
-                    server_name=tool_info.related_server,
-                    tool_name=tool_info.wire_name or legacy_name(tool_name),
-                    tool_args=wire_args,
-                    expected_schema_digest=schema_digest(tool_info.input_schema),
-                    expected_output_digest=schema_digest(tool_info.output_schema),
-                    **({"dispatch_guard":final_guard, "expected_read_only":tool_info.read_only} if isinstance(self._mcp_client, MCPClient) else {}),
-                )
+                async def invoke(args):
+                    def guard():
+                        denied = final_guard()
+                        if denied or args is wire_args:
+                            return denied
+                        check = self.check_call(identity, args, tool_id=tool_id)
+                        return "" if check.allowed else check.reason_code
+
+                    return await self._mcp_client.call_tool(
+                        server_name=tool_info.related_server,
+                        tool_name=tool_info.wire_name or legacy_name(tool_name),
+                        tool_args=args,
+                        expected_schema_digest=schema_digest(tool_info.input_schema),
+                        expected_output_digest=schema_digest(tool_info.output_schema),
+                        **({"dispatch_guard": guard, "expected_read_only": tool_info.read_only}
+                           if isinstance(self._mcp_client, MCPClient) else {}),
+                    )
+
+                result_dict = await invoke(wire_args)
+                registry = getattr(self._mcp_client, "server_registery", None)
+                if (identity in (read_jobs.WEB, read_jobs.MEDIA) and tool_info.read_only
+                        and getattr(registry, "split_mode", "") == "split"):
+                    result_dict = await read_jobs.finish_read(identity, result_dict, wire_args, tool_info.input_schema, invoke)
 
                 if isinstance(result_dict, ToolResult):
                     if text_window:

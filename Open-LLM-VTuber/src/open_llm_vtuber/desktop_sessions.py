@@ -31,10 +31,13 @@ class AgentSocket:
 
 class DesktopSessions:
     def __init__(self, host):
+        import os
         from kuro_launcher.runtime_revision import inventory
+        from kuro_launcher.split_services import MODE_ENV
         self.host = host
         self.boot_inputs = inventory(Path(__file__).resolve().parents[3],
-                                     ("conversation", "profiles", "tools", "retrieval"))
+                                     ("conversation", "profiles", "tools", "retrieval"),
+                                     mcp_mode=os.environ.get(MODE_ENV))
         self.channels = {}       # parent client -> actor -> logical client
         self.parents = {}
         self.pet_actors = {}

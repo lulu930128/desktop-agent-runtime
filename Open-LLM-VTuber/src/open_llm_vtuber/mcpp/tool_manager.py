@@ -116,7 +116,8 @@ class ToolSelection:
         services = [name for name in self.manager.enabled_servers
                         if (not arguments.get("service") or arguments["service"] == name)
                         and (not self.scope.omi_only or name == "omi-search")
-                        and (not self.scope.local_only or name in ("project-workspace", "kuro-filesystem", "kuro-web"))]
+                        and (not self.scope.local_only or name in ("project-workspace", "kuro-filesystem", "kuro-web",
+                                                           "document-parser", "media-parser"))]
         if arguments.get("refresh"):
             await self.manager.refresh(services)
             self.refreshed = services
