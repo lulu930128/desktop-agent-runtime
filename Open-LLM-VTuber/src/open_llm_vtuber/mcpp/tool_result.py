@@ -156,6 +156,20 @@ class ToolResult:
                            "instruction": "Page not consumed. Call read_file with resume exactly. Text pages preserve original byte offsets. "
                                           "Only advance after consuming the entire returned range."})
 
+    def _structured_remainder(self):
+        data = self.structured_content
+        if data is None or any(_same_json(text, data) for text in self.text_blocks):
+            return None
+        if (isinstance(data, dict) and isinstance(data.get("result"), str) and data["result"] in self.text_blocks
+                and (self.server_id == "kuro-web" or set(data) == {"result"})):
+            # FastMCP may mirror the return value in both channels. Other
+            # owners' envelope keys, including explicit nulls, remain evidence.
+            rest = {key: value for key, value in data.items() if key != "result"}
+            if self.server_id == "kuro-web" and rest.get("ok") is True:
+                rest.pop("ok")
+            return rest or None
+        return data
+
     def model_text(self, *, limit=128*1024, secrets=()) -> str:
         page = self.workspace_view(limit, secrets)
         if page is not None:
@@ -173,10 +187,9 @@ class ToolResult:
                 blocks.append(json.dumps(view, ensure_ascii=False))
             else:
                 blocks.append(f"[MCP {item.get('type', 'unknown')} content; media not rendered in text mode]")
-        if self.structured_content is not None:
-            structured = json.dumps(project(self.structured_content, secrets=secrets), ensure_ascii=False)
-            if not any(_same_json(block, self.structured_content) for block in self.text_blocks):
-                blocks.append(structured)
+        remainder = self._structured_remainder()
+        if remainder is not None:
+            blocks.append(json.dumps(project(remainder, secrets=secrets), ensure_ascii=False, separators=(",", ":")))
         if self.status != "succeeded":
             blocks.insert(0, f"Tool execution {self.status}: {self.reason_code or 'tool_error'}.")
         text = "\n".join(blocks)
@@ -190,9 +203,9 @@ class ToolResult:
     def status_text(self) -> str:
         return f"Tool execution {self.status}. {self.reason_code}".strip()
 
-    def claude_content(self, *, limit=128*1024, secrets=()) -> list[dict]:
-        text = self.model_text(limit=limit, secrets=secrets)
-        if (self.server_id == "project-workspace" and self.wire_name == "read_file") or self.reason_code == "result_too_large" or "[truncated; evidence incomplete]" in text:
+    def claude_content(self, *, limit=128*1024, secrets=(), projected_text=None) -> list[dict]:
+        text = self.model_text(limit=limit, secrets=secrets) if projected_text is None else projected_text
+        if all(i.get("type") == "text" for i in self.content_items) or (self.server_id == "project-workspace" and self.wire_name == "read_file") or self.reason_code == "result_too_large" or "[truncated; evidence incomplete]" in text:
             return [{"type": "text", "text": text}]
         blocks = []
         if self.status != "succeeded":
@@ -204,8 +217,9 @@ class ToolResult:
                 part = ToolResult(content_items=[item]).model_text(limit=limit, secrets=secrets)
                 if part:
                     blocks.append({"type": "text", "text": part})
-        if self.structured_content is not None and not any(_same_json(block, self.structured_content) for block in self.text_blocks):
-            blocks.append({"type": "text", "text": safe_text(json.dumps(project(self.structured_content, secrets=secrets), ensure_ascii=False), limit=limit)})
+        remainder = self._structured_remainder()
+        if remainder is not None:
+            blocks.append({"type": "text", "text": safe_text(json.dumps(project(remainder, secrets=secrets), ensure_ascii=False), limit=limit)})
         return blocks
 
 
@@ -225,11 +239,23 @@ def normalize_result(response, **identity) -> ToolResult:
             parsed = json.loads(text)
             if isinstance(parsed, dict) and "ok" in parsed:
                 data = parsed
-                raw["structuredContent"] = parsed
+                if structured is None or (isinstance(structured, dict) and set(structured) <= {"result"}):
+                    raw["structuredContent"] = parsed
         except (ValueError, RecursionError):
             pass
     if owner == "kuro-web" and isinstance(data.get("result"), str) and "ok" in data:
-        raw["content"] = [{"type":"text", "text":data["result"]}]
+        items = []
+        emitted = False
+        for item in raw.get("content", []):
+            if item.get("type") == "text" and (item.get("text") == data["result"] or _same_json(item.get("text"), data)):
+                if not emitted:
+                    items.append({"type": "text", "text": data["result"]})
+                emitted = True
+            else:
+                items.append(item)
+        if not emitted:
+            items.append({"type": "text", "text": data["result"]})
+        raw["content"] = items
     error = data.get("error")
     details = error if isinstance(error, dict) else {}
     code = details.get("code") or data.get("code") or data.get("error_type") or error
@@ -267,6 +293,13 @@ def failure_notice(event):
     if event.get("status") not in ("blocked", "error") or event.get("stage") == "provider":
         return ""
     code = event.get("reason_code", "")
+    if (event.get("read_only") is True and event.get("stage") == "owner"
+            and event.get("result_received") and event.get("execution_status") == "failed"
+            and event.get("outcome") != "result_unknown"
+            and code in {"web_source_failed", "provider_unavailable", "no_relevant_results",
+                         "insufficient_relevance", "no_matching_sources", "fetch_failed", "partial_results",
+                         "fetch_timeout", "connection_failed", "upstream_read_failed", "fetch_unavailable"}):
+        return ""
     if code == "operation_pending":
         label = "相同內容已有操作待核對，這次未重送"
     elif code == "operation_id_conflict":
@@ -300,8 +333,11 @@ def utc_now() -> str:
 
 def _same_json(text, value):
     try:
-        return json.loads(text) == value
-    except (ValueError, TypeError):
+        if not isinstance(text, str) or not text.lstrip().startswith(("{", "[")):
+            return False
+        # JSON booleans and numbers are distinct even though True == 1 in Python.
+        return json.dumps(json.loads(text), sort_keys=True) == json.dumps(value, sort_keys=True)
+    except (ValueError, TypeError, RecursionError):
         return False
 
 

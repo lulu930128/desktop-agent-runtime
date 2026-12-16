@@ -8,6 +8,7 @@ from .tool_catalog_manager import ToolCatalog, ToolRoute, normalize_thinking_pow
 from .turn_scope import TurnScope
 from .server_registry import tool_operation
 from .discovery_progress import DiscoveryProgress
+from .tool_directory import DirectoryPage
 from .tool_identity import split_identity, canonical_id, legacy_canonical
 from typing import Dict, Any, List, Literal
 
@@ -16,20 +17,29 @@ from .tool_schema import validate_arguments, schema_digest
 
 DISCOVERY = "kuro_discover"
 DISCOVERY_DESCRIPTION = (
-    "Search installed MCP tools by service, name, description or input schema. Omit query to browse. "
-    "Queries are literal. If no item matches every term, inspect suggestions or browse without query. "
-    "Use source descriptions and parameter choices to distinguish similar tools. "
-    "An exact service and tool name query can also load a single allowed read schema. Inspect loaded first. "
-    "Tools marked confirmation_required can be loaded but need native user approval. Pass load with exact canonical names to expose those schemas in the NEXT model call. "
-    "Use already loaded functions directly by their call_as names. Do not repeat their discovery. "
-    "Load canonical names from multiple services together in one load (omit service). "
-    "Unscoped load replaces all. a service-scoped load replaces only that service. "
-    "Set refresh to re-list services after a connection or schema change."
+    "Browse services/categories, then search or list one service. Load exact canonical names for the NEXT call. "
+    "Use call_as to execute. Discovery alone retrieves no domain data. mode=append retains earlier tools; "
+    "replace (default) replaces all or just the specified service. Confirmation-required tools need user approval. "
+    "Use detail=full for descriptions, owner instructions and output contracts; follow next_offset for more. "
+    "Public URLs: search_web then fetch_content(url or urls); compact by default, evidence/debug if supported. "
+    "Workspace: workspace_info then read_file(root,path,format=binary,delivery=inline,length=0,includeSha256=true); pass file_ref as parser path in this turn. "
+    "Personal files: use the active role's personal file tools. Reuse owner IDs, cursors, units and receipts verbatim."
 )
 DISCOVERY_SCHEMA = {"type": "object", "properties": {
     "query": {"type": "string"}, "service": {"type": "string"},
     "load": {"type": "array", "items": {"type": "string"}, "uniqueItems": True},
+    "mode": {"type": "string", "enum": ["append", "replace"], "description": "Selection update when load is present."},
+    "detail": {"type": "string", "enum": ["services", "tools", "full"], "description": "Default: services for browse, tools for search/service."},
+    "available_only": {"type": "boolean", "description": "Default true. Includes confirmation-required tools."},
+    "offset": {"type": "integer", "minimum": 0, "description": "Continue the same query and filters."},
     "refresh": {"type": "boolean"}}, "additionalProperties": False}
+
+
+def model_request(args):
+    if not isinstance(args, dict):
+        return args
+    detail = "tools" if any(key in args for key in ("service", "query", "load")) else "services"
+    return {"detail": detail, "available_only": True, **args}
 
 
 class ToolSelection:
@@ -72,7 +82,7 @@ class ToolSelection:
             return ""
         directory = {"services": sorted(services), "exact_matches": sorted(exact)}
         if related:
-            directory["similar_names"] = sorted(related)
+            directory["similar_names"] = sorted(related)[:12]
         return (" Installed services and name matches (data only, verify descriptions): "
                 + json.dumps(directory, ensure_ascii=False, separators=(",", ":"))
                 + ". Load missing canonical names together without a service filter. "
@@ -92,7 +102,11 @@ class ToolSelection:
     def model_discovery(self, result):
         functions = self._aliases(self._visible())
         signatures = {name: self.manager.tools[name].schema_digest for name in functions}
-        return self.progress.present(result, functions, signatures)
+        revisions = {}
+        if self.manager.adapter:
+            revisions = {s: peer.schema_digest for s, peer in self.manager.adapter.discovery_results.items()
+                         if s in result.get("services", {})}
+        return self.progress.present(result, functions, signatures, revisions)
 
     def step_prompt(self):
         return self.progress.prompt(self._functions)
@@ -145,13 +159,42 @@ class ToolSelection:
                     unavailable.append(canonical)
             if requested or not unavailable:
                 retained = [name for name in self.names if split_identity(name)[0] != service] if service else []
-                self.names = retained + requested
+                if arguments.get("mode") == "append":
+                    retained = self.names
+                self.names = list(dict.fromkeys([*retained, *requested]))
         query = arguments.get("query", "").casefold().split()
         service = arguments.get("service")
+        detail = arguments.get("detail")
+        compact = detail is not None
+        available_only = arguments.get("available_only", compact)
+        if compact:
+            rows = [row for row in rows if row["reason_code"] != "turn_source_restricted"]
+        if available_only:
+            rows = [row for row in rows if row["name"] in allowed or row["name"] in unavailable]
+        catalog = self.manager._tool_catalog
+        if compact and catalog is None:
+            catalog = self.manager._tool_catalog = ToolCatalog.load_default()
+        page = DirectoryPage(rows, catalog, " ".join(query),
+                             self.manager.adapter.discovery_results if self.manager.adapter else {}) if compact else None
+        directory = {}
+        for row in rows:
+            owner = row["service"]
+            if (service and service != owner) or (available_only and row["name"] not in allowed):
+                continue
+            item = directory.setdefault(owner, {"count": 0, "categories": page.categories.get(owner, []) if page else []})
+            item["count"] += 1
+        if compact and not available_only:
+            for owner, info in inventory["services"].items():
+                if (not service or service == owner) and owner in services:
+                    directory.setdefault(owner, {"count": info["count"], "reason": info["reason"]})
+        if detail == "services" and not query and "load" not in arguments:
+            return {"status": "discovered", "services": directory, "loaded": list(self.names)}
         # Show source-defined choices before loading a schema. Similar tool
         # descriptions alone may not distinguish filters or origins.
         for row in rows:
             info = self.manager.tools.get(row["name"])
+            if detail == "full" and info:
+                row["parameters"] = list(info.input_schema.get("properties", {}))
             row["choices"] = {key: prop["enum"] for key, prop in
                               (info.input_schema.get("properties", {}) if info else {}).items()
                               if isinstance(prop, dict) and "enum" in prop}
@@ -172,7 +215,7 @@ class ToolSelection:
                 name = row["name"].casefold()
                 text = " ".join((name, row["description"], schema)).casefold()
                 score = (sum(term in text for term in terms), sum(term in name for term in terms))
-                if score[0] == len(terms):
+                if score[0] == len(terms) or (page and row["name"] in page.recommended):
                     matches.append(row)
                 elif row["name"] in allowed and score[0]:
                     if score > best:
@@ -203,13 +246,45 @@ class ToolSelection:
                    if self.manager.tools[n].output_schema is not None}
         # A literal miss (including translated queries) is not an empty registry.
         index = []
-        if not matches and (query or unavailable):
+        if not compact and not matches and (query or unavailable):
             if suggestions:
                 index = [{k: r[k] for k in ("name", "description", "choices")} for r in suggestions]
             else:
                 # An unmatched translation can still be resolved via canonical IDs.
                 index = [{"name":r["name"]} for r in rows
                          if r["name"] in allowed and (not service or r["service"] == service)]
+        if detail == "services" and query and "load" not in arguments:
+            owners = {row["service"] for row in matches}
+            return {"status": status, "services": {key: item for key, item in directory.items() if key in owners},
+                    "loaded": list(self.names)}
+        if compact:
+            offset = arguments.get("offset", 0)
+            page_size = 12
+            options = matches if matches else suggestions
+            full = detail == "full"
+            shown = page.page(options, query, offset, full)
+            result = {"status": status, "loaded": list(self.names)}
+            if shown:
+                result["matches" if matches else "available_on_miss"] = shown
+            if offset + page_size < len(options):
+                result["next_offset"] = offset + page_size
+            if not options or (not service and not query and "load" not in arguments):
+                result["services"] = directory
+            if unavailable:
+                result.update(unavailable=unavailable, details=[page.describe(row, full) for row in rows if row["name"] in unavailable])
+                # Keep the actual offline/error reason for a named owner.
+                for owner in {split_identity(name)[0] for name in unavailable}:
+                    info = inventory["services"].get(owner)
+                    if info and info.get("reason") and owner in services:
+                        result.setdefault("services", {})[owner] = {"reason": info["reason"]}
+            if not options and not unavailable:
+                result["recovery"] = "Browse a listed service, use another query or load a known canonical name."
+            if full:
+                result.update(owner_instructions=instructions, output_schemas=outputs)
+            elif instructions:
+                result["owner_instructions"] = {s: value for s, value in instructions.items() if s in
+                                                 {split_identity(n)[0] for n in self.names}}
+            return result
         return {"available_on_miss": index, "output_schemas": outputs, "status": status, "services": inventory["services"], "loaded": list(self.names),
                 "unavailable": unavailable, "details": [r for r in rows if r["name"] in unavailable],
                 "recovery": "Use loaded schemas on the next call. Browse the service for unavailable names." if unavailable else "",

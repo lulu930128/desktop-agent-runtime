@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 import datetime
 import asyncio
 import sqlite3
-from . import read_jobs
+from . import read_jobs, workspace_handoff
 from .operation_journal import Attempt, target_key
 from .privacy import argument_summary, project, safe_text, secret_values
 from .tool_identity import split_identity, canonical_id, legacy_name
@@ -24,7 +24,7 @@ from typing import (
 
 from .types import ToolCallObject
 from .mcp_client import MCPClient
-from .tool_manager import ToolManager, ToolSelection, DISCOVERY
+from .tool_manager import ToolManager, ToolSelection, DISCOVERY, model_request
 from .tool_policy_manager import ToolPolicy, ToolPolicyDecision
 
 
@@ -34,6 +34,18 @@ def _workspace_operation_id(value):
 
 def _workspace_path(value):
     return value.replace("\\", "/") if isinstance(value, str) else None
+
+
+def _model_arguments(info, args):
+    """Apply negotiated Host defaults before authorization, fingerprinting and dispatch."""
+    if (info and info.related_server == "kuro-web" and isinstance(args, dict)
+            and "response_mode" not in args
+            and (info.wire_name or legacy_name(info.canonical_id)) in
+            {"search_web", "advanced_search_web", "smart_search_web", "fetch_content"}):
+        prop = info.input_schema.get("properties", {}).get("response_mode", {})
+        if "compact" in prop.get("enum", []):
+            return {**args, "response_mode": "compact"}
+    return args
 
 
 class ToolExecutor:
@@ -58,18 +70,21 @@ class ToolExecutor:
         self._completed_writes = {}
         self._redacted_windows = {}
         self._turn_lock = asyncio.Lock()
+        self._file_refs = None
 
     @asynccontextmanager
     async def turn_session(self, *, history_uid="", project_id=""):
         # SDK transports and History scope live for exactly one user turn.
         async with self._turn_lock:
             client = self._mcp_client
+            self._file_refs = {}
             if isinstance(client, MCPClient):
                 client.history_scope = (self._actor, project_id, history_uid)
             try:
                 async with client:
                     yield
             finally:
+                self._file_refs = None
                 if isinstance(client, MCPClient):
                     client.history_scope = None
 
@@ -388,7 +403,7 @@ class ToolExecutor:
                         selection.progress.exhausted = True
                         discovery = {"status": "discovery_stalled"}
                     else:
-                        discovery = await selection.discover(tool_input, self._tool_policy)
+                        discovery = await selection.discover(model_request(tool_input), self._tool_policy)
                     is_error = discovery["status"] not in ("discovered", "partial")
                     if (not selection.progress.exhausted and tool_input.get("refresh")
                             and isinstance(self._mcp_client, MCPClient)):
@@ -427,6 +442,7 @@ class ToolExecutor:
             info = self._tool_manager.get_tool(tool_name)
             if selection and info:
                 tool_input = selection.scope.prepare(tool_name, tool_input, info.input_schema)
+            tool_input = _model_arguments(info, tool_input)
             policy_decision = self.check_call(tool_name, tool_input, tool_id=tool_id)
             stage = "validation" if policy_decision.reason_code in ("invalid_arguments", "schema_changed") else "policy"
             if not info:
@@ -488,6 +504,12 @@ class ToolExecutor:
             if schedule_write:
                 target = hashlib.sha256(json.dumps(wire,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()).hexdigest()
             oid = oid if isinstance(oid, str) else None
+            if (selection and selection.turn_id and info and not info.read_only
+                    and tool_name in {"kuro-filesystem::create_personal_folder", "kuro-filesystem::save_personal_file",
+                                      "kuro-filesystem::move_personal_file"}):
+                from ..agent_workspace.personal_turn import mutation_key
+                operation = (tool_name, mutation_key(self._actor, tool_name, args))
+                oid = hashlib.sha256((selection.turn_id + operation[1]).encode()).hexdigest()
             if tool_name.startswith("project-workspace::") or tool_name in ("kuro-schedule::google_write","kuro-schedule::calendar_receipt"):
                 oid = _workspace_operation_id(oid)
             attempt = None
@@ -625,7 +647,8 @@ class ToolExecutor:
                     metadata,
                     content_items,
                 ) = await self.run_single_tool(tool_name, tool_id, tool_input,
-                    **({"approval": approval} if approval else {}), **({"attempt": attempt} if attempt else {}))
+                    **({"approval": approval} if approval else {}), **({"attempt": attempt} if attempt else {}),
+                    **({"selection": selection} if tool_name in workspace_handoff.PARSERS else {}))
             except asyncio.CancelledError as exc:
                 result = getattr(exc, "mcp_result", None)
                 event = cancellation(result.may_have_executed if result else True)
@@ -677,6 +700,7 @@ class ToolExecutor:
                 "tool_name": tool_name,
                 "status": "error" if is_error else "completed",
                 "owner_code": metadata.get("owner_code", ""),
+                "read_only": bool(info and info.read_only),
                 "stage": metadata.get("stage", "execution"),
                 "may_have_executed": metadata.get("may_have_executed"),
                 "result_received": metadata.get("result_received"),
@@ -789,7 +813,7 @@ class ToolExecutor:
         return decision
 
     async def run_single_tool(
-        self, tool_name: str, tool_id: str, tool_input: Any, *, approval=None, attempt=None
+        self, tool_name: str, tool_id: str, tool_input: Any, *, approval=None, attempt=None, selection=None
     ) -> tuple[bool, str, Dict[str, Any], List[Dict[str, Any]]]:
         """Run a single tool using MCPClient.
 
@@ -807,6 +831,7 @@ class ToolExecutor:
         if tool_input is None:
             tool_input = {}
 
+        tool_input = _model_arguments(tool_info, tool_input)
         if tool_info:
             identity = tool_info.canonical_id or canonical_id(tool_info.related_server, tool_info.wire_name or legacy_name(tool_name))
             def dispatch_guard():
@@ -862,15 +887,15 @@ class ToolExecutor:
                     except (sqlite3.Error, ValueError, OSError, TypeError, KeyError):
                         return "operation_journal_unavailable"
 
-                async def invoke(args):
+                async def invoke(args, client=None, source_guard=None):
                     def guard():
-                        denied = final_guard()
+                        denied = final_guard() or (source_guard() if source_guard else "")
                         if denied or args is wire_args:
                             return denied
                         check = self.check_call(identity, args, tool_id=tool_id)
                         return "" if check.allowed else check.reason_code
 
-                    return await self._mcp_client.call_tool(
+                    return await (client or self._mcp_client).call_tool(
                         server_name=tool_info.related_server,
                         tool_name=tool_info.wire_name or legacy_name(tool_name),
                         tool_args=args,
@@ -880,9 +905,13 @@ class ToolExecutor:
                            if isinstance(self._mcp_client, MCPClient) else {}),
                     )
 
-                result_dict = await invoke(wire_args)
+                using_ref = identity in workspace_handoff.PARSERS and str(wire_args.get("path", "")).startswith(workspace_handoff.PREFIX)
+                if using_ref:
+                    result_dict = await workspace_handoff.parse(self, selection, identity, wire_args, invoke)
+                else:
+                    result_dict = await invoke(wire_args)
                 registry = getattr(self._mcp_client, "server_registery", None)
-                if (identity in (read_jobs.WEB, read_jobs.MEDIA) and tool_info.read_only
+                if (not using_ref and identity in (read_jobs.WEB, read_jobs.MEDIA) and tool_info.read_only
                         and getattr(registry, "split_mode", "") == "split"):
                     result_dict = await read_jobs.finish_read(identity, result_dict, wire_args, tool_info.input_schema, invoke)
 
@@ -897,6 +926,11 @@ class ToolExecutor:
                     text_content = result_dict.model_text(
                         secrets=secrets, limit=128*1024,
                     )
+                    file_ref = None
+                    if identity == workspace_handoff.SOURCE and tool_info.read_only and getattr(registry, "split_mode", "") == "split":
+                        file_ref = workspace_handoff.issue(self._file_refs, self._actor, result_dict, tool_input)
+                    if file_ref:
+                        text_content = json.dumps(project(file_ref, secrets=secrets), ensure_ascii=False)
                     # Raw results remain local to this invocation; legacy consumers get a safe copy.
                     content_items = ([{"type": "text", "text": text_content}] if identity == "project-workspace::read_file"
                                      else project(result_dict.content_items, secrets=secrets))
@@ -905,7 +939,8 @@ class ToolExecutor:
                                 "may_have_executed": result_dict.may_have_executed,
                                 "result_received": result_dict.result_received,
                                 "execution_status": result_dict.status, "reason_code": result_dict.reason_code,
-                                "claude_content": result_dict.claude_content(secrets=secrets, limit=128*1024)}
+                                "claude_content": ([{"type": "text", "text": text_content}] if file_ref else
+                                                   result_dict.claude_content(secrets=secrets, limit=128*1024, projected_text=text_content))}
                     if identity != "project-workspace::read_file":
                         metadata["source_fields"] = evidence_limits(
                             [result_dict.structured_content, *result_dict.text_blocks], secrets=secrets)

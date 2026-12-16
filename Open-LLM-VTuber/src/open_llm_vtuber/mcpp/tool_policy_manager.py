@@ -299,13 +299,16 @@ class ToolPolicy:
         if not isinstance(url_args, list):
             return ToolPolicyDecision(True, "allowed", "Allowed by runtime policy.")
 
-        for arg_name in url_args:
-            raw_url = str(args.get(str(arg_name)) or "").strip()
-            if not raw_url:
-                continue
-            denied_reason = self._deny_reason_for_url(raw_url)
-            if denied_reason:
-                return ToolPolicyDecision(False, "blocked", denied_reason)
+        fields = list(url_args)
+        if legacy_canonical(tool_name) == "kuro-web::fetch_content" and "url" in fields and "urls" not in fields:
+            fields.append("urls")
+        for arg_name in fields:
+            value = args.get(arg_name)
+            for url in value if isinstance(value, list) else [value]:
+                if url:
+                    denied_reason = self._deny_reason_for_url(str(url).strip())
+                    if denied_reason:
+                        return ToolPolicyDecision(False, "blocked", denied_reason)
         return ToolPolicyDecision(True, "allowed", "Allowed by runtime policy.")
 
     def _deny_reason_for_url(self, raw_url: str) -> str:

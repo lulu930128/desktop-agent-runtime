@@ -28,7 +28,7 @@ class DiscoveryProgress:
         self._seen.add(stamp)
         return True
 
-    def present(self, result, functions, signatures):
+    def present(self, result, functions, signatures, revisions=None):
         """Return a model projection. The full owner result stays unchanged."""
         first = not self._seen
         previous = len(self._seen)
@@ -37,7 +37,8 @@ class DiscoveryProgress:
         # cannot extend the search. New choices and changed contracts can.
         services = result.get("services", {})
         for service, info in services.items():
-            self._new("owner", (service, info.get("connected"), info.get("schema_digest"), info.get("reason")))
+            self._new("owner", (service, info.get("connected"), (revisions or {}).get(service, info.get("schema_digest")),
+                                info.get("count"), info.get("reason")))
         for name, alias in functions.items():
             self._new("loaded", (name, alias, signatures[name]))
         for field in ("matches", "available_on_miss"):
@@ -45,13 +46,17 @@ class DiscoveryProgress:
             for row in result.get(field, []):
                 if row.get("allowed", True) or row.get("reason_code") == "confirmation_required":
                     self._choices.add(row["name"])
-                if self._new(field, row):
+                if self._new(field, {k: v for k, v in row.items() if k != "recommended"}):
                     shown.append(row)
             if field in projected:
                 projected[field] = shown
         for field in ("owner_instructions", "output_schemas"):
             if field in projected:
                 projected[field] = {k: v for k, v in projected[field].items() if self._new(field, (k, v))}
+        if services and result.get("recovery") and not result.get("matches"):
+            # One new opportunity to narrow a broad miss by an actual owner.
+            # Rewording the query is not progress.
+            self._new("browse_after_miss", sorted(services))
         if first:
             self._seen.add(("initial", b""))
 

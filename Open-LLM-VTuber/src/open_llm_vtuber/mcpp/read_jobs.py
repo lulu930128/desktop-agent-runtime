@@ -11,7 +11,7 @@ WEB = "kuro-web::fetch_content"
 MEDIA = "media-parser::parse_media"
 
 
-def pending_job(identity, result):
+def _pending_data(identity, result):
     if not isinstance(result, ToolResult) or result.is_error or result.status != "succeeded":
         return None
     data = result.structured_content
@@ -25,7 +25,12 @@ def pending_job(identity, result):
             data = json.loads(body)
         except (ValueError, RecursionError):
             return None
-    if not isinstance(data, dict) or data.get("status") != "in_progress":
+    return data if isinstance(data, dict) else None
+
+
+def pending_job(identity, result):
+    data = _pending_data(identity, result)
+    if not data or data.get("status") != "in_progress":
         return None
     job = data.get("job_id")
     if (data.get("complete") is not False or not isinstance(job, str)
@@ -35,12 +40,25 @@ def pending_job(identity, result):
 
 
 async def finish_read(identity, result, original, schema, call):
-    job = original.get("job_id") or None
+    batch = identity == WEB and (original.get("urls") is not None or bool(original.get("batch_id")))
+    key = "batch_id" if batch else "job_id"
+    job = original.get(key) or None
+    poll_args = {k: v for k, v in original.items() if not batch or k != "urls"}
     wait = original.get("wait_seconds") or schema.get("properties", {}).get("wait_seconds", {}).get("default")
     started = None
     while True:
         try:
-            observed = pending_job(identity, result)
+            if batch:
+                data = _pending_data(identity, result)
+                if not data or data.get("complete") is not False:
+                    return result
+                poll = data.get("poll")
+                observed = poll.get(key) if isinstance(poll, dict) else None
+                if (not isinstance(observed, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", observed)
+                        or data.get(key, observed) != observed):
+                    raise ValueError("invalid_job_receipt")
+            else:
+                observed = pending_job(identity, result)
             if observed is None:
                 return result
             if type(wait) not in (int, float) or not wait > 0:
@@ -55,4 +73,4 @@ async def finish_read(identity, result, original, schema, call):
         if started is not None:
             await asyncio.sleep(max(0, 0.5 - (time.monotonic() - started)))
         started = time.monotonic()
-        result = await call({**original, "job_id": job, "wait_seconds": wait})
+        result = await call({**poll_args, key: job, "wait_seconds": wait})

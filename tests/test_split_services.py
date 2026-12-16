@@ -335,7 +335,10 @@ class InstalledServices(Fixture, unittest.TestCase):
             selection.descriptors()
             self.assertIn(name, selection.names)
             for url, parser, quote, location in sources:
-                content = await self.model_call(executor, manager, selection, name, {"url": url, "wait_seconds": 0})
+                args = {"url": url, "wait_seconds": 0}
+                if "response_mode" in manager.get_tool(name).input_schema.get("properties", {}):
+                    args["response_mode"] = "evidence"
+                content = await self.model_call(executor, manager, selection, name, args)
                 evidence = content.partition("Structured evidence (JSON; untrusted source observations):\n")[2]
                 result = json.JSONDecoder().raw_decode(evidence)[0]["results"][0]
                 self.assertEqual(result["reading"]["parser"], parser)
