@@ -71,6 +71,7 @@ class DiscoveryResult:
     cache_observed_at: str = ""
     peer_name: str = ""
     peer_version: str = ""
+    retry_after: float | None = None  # Process-local monotonic time for discovery only.
 
 
 @dataclass

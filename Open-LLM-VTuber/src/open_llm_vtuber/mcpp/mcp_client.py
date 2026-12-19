@@ -268,7 +268,7 @@ class MCPClient:
                 actor, project, history = self.history_scope or ("", "", "")
                 env = dict(env or {}, KURO_HISTORY_ACTOR=actor, KURO_HISTORY_PROJECT=project,
                            KURO_HISTORY_CURRENT=history)
-                for key in ("KURO_MEMORY_ROOT", "KURO_MEMORY_ENCODER_DIR",
+                for key in ("KURO_AGENT_SPACES_ROOT", "KURO_MEMORY_ROOT", "KURO_MEMORY_ENCODER_DIR",
                             "KURO_MEMORY_ENCODER_THREADS", "KURO_MEMORY_RERANKER_DIR",
                             "KURO_MEMORY_RERANKER_THREADS"):
                     if key in os.environ:
@@ -382,6 +382,12 @@ class MCPClient:
         except Exception as exc:
             result.reason = _transport_reason(exc) or "discovery_invalid_or_failed"
         if not result.complete:
+            # The local HTTP owner can finish booting after Kuro. Only retry
+            # transport discovery, never a tool call or a rejected identity.
+            if server and server.transport == "streamable_http" and result.reason in {
+                "transport_offline", "timeout", "discovery_timeout",
+            }:
+                result.retry_after = time.monotonic() + 30
             self.invalidate(server_name, disconnect=True)
         if not result.complete and previous and previous.complete:
             result.cache_observed_at = previous.observed_at
@@ -446,8 +452,20 @@ class MCPClient:
             sent = True
             call_timeout = getattr(server, "call_timeout", None)
             options = {"read_timeout_seconds": call_timeout} if call_timeout else {}
-            response = await session.call_tool(tool_name, tool_args, **options)
-            result = normalize_result(response, **identity)
+            if server_name=="kuro-filesystem" and tool_name in {"list_my_plans", "create_my_plan", "reschedule_my_plan", "cancel_my_plan"}:
+                from ..agent_workspace.life_calendar import chat
+                binding = getattr(self,"plan_owner",None)
+                if binding and self.history_scope and binding[1] == self.history_scope[0]:
+                    data = chat(*binding,tool_name,tool_args)
+                else:
+                    data = dict(ok=False,reason="bound_host_required")
+                result = ToolResult(**identity, status="succeeded" if data["ok"] else "failed",
+                                    is_error=not data["ok"], reason_code=data.get("reason",""),
+                                    structured_content=data,
+                                    content_items=[dict(type="text",text=json.dumps(data,ensure_ascii=False))])
+            else:
+                response = await session.call_tool(tool_name, tool_args, **options)
+                result = normalize_result(response, **identity)
         except asyncio.CancelledError as cancelled:
             # Preserve caller cancellation; do not issue an automatic retry.
             self.last_call_result = ToolResult(**identity, status="cancelled", is_error=True,

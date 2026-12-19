@@ -65,6 +65,46 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
             await ws_handler.handle_disconnect(client_uid)
             raise
 
+    @router.post("/launcher/workspace")
+    async def launcher_workspace(request: Request):
+        from secrets import compare_digest
+        from .agent_workspace.records import WorkError
+        gateway = ws_handler.desktop.gateway
+        headers = {"Cache-Control": "no-store"}
+        try:
+            if (not request.client or request.client.host not in ("127.0.0.1", "::1")
+                    or "origin" in request.headers or "sec-fetch-site" in request.headers
+                    or request.headers.get("content-type", "").split(";")[0].strip() != "application/json"):
+                raise WorkError("DENIED")
+            if not gateway:
+                raise WorkError("OFFLINE")
+            if not compare_digest(request.headers.get("authorization", "").encode(), ("Bearer " + gateway.token).encode()):
+                raise WorkError("DENIED")
+            source = request.headers.get("x-kuro-source", "web")
+            if source not in ("qt", "web"):
+                raise WorkError("DENIED")
+            raw = await request.body()
+            if len(raw) > 1024 * 1024:
+                raise WorkError("INVALID")
+            payload = json.loads(raw)
+            result = await gateway.call(payload, local=source == "qt")
+            if (source == "web" and payload["op"] == "ai.receipt"
+                    and request.headers.get("accept") == "application/x-ndjson"):
+                from fastapi.responses import StreamingResponse
+                return StreamingResponse(gateway.watch_turn(result), media_type="application/x-ndjson",
+                                         headers={**headers, "X-Accel-Buffering": "no"})
+            return JSONResponse(result, headers=headers)
+        except WorkError as exc:
+            code = str(exc)
+        except (TypeError, KeyError, ValueError, AttributeError, RecursionError):
+            code = "INVALID"
+        except Exception as exc:
+            logger.warning("Workspace result unavailable ({})", type(exc).__name__)
+            code = "UNKNOWN"
+        status = {"DENIED": 403, "OFFLINE": 503, "BUSY": 409, "CONFLICT": 409,
+                  "UNKNOWN": 409, "PROJECT_UNAVAILABLE": 422}.get(code, 400)
+        return JSONResponse({"error": code}, status_code=status, headers=headers)
+
     @router.get("/launcher/status")
     async def launcher_status(request: Request, client_uid: Optional[str] = None, experience_probe: bool = False):
         """Return backend/session hot-switch availability for the launcher."""

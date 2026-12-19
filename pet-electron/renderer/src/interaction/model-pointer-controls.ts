@@ -11,6 +11,10 @@ export function bindModelPointerControls(
   let hoverOnModel = false;
   let draggingModel = false;
   let activePointerId: number | null = null;
+  let contact: (NonNullable<ReturnType<PetLive2DRenderer["contactAt"]>> & {
+    x: number; y: number; rubbing: boolean;
+  }) | null = null;
+  let holdTimer: number | undefined;
   let hoverRefreshRafId: number | null = null;
   let pendingHoverPoint: { clientX: number; clientY: number } | null = null;
   let anchorUpdateRafId: number | null = null;
@@ -52,7 +56,7 @@ export function bindModelPointerControls(
       hoverRefreshRafId = null;
       const point = pendingHoverPoint;
       pendingHoverPoint = null;
-      if (!point || draggingModel) {
+      if (!point || draggingModel || contact) {
         return;
       }
 
@@ -105,8 +109,17 @@ export function bindModelPointerControls(
     });
   };
 
+  const startDrag = (x: number, y: number) => {
+    draggingModel = true;
+    canvas.style.cursor = "grabbing";
+    renderer.setPointerActive(true);
+    renderer.setPointerScreenPoint(x, y);
+    renderer.beginAnchorDrag(x, y);
+    window.kuroPetElectron.startWindowDrag(x, y);
+  };
+
   const handlePointerDown = (event: PointerEvent): void => {
-    if (event.button !== 0) {
+    if (event.button !== 0 || activePointerId !== null) {
       return;
     }
 
@@ -115,13 +128,19 @@ export function bindModelPointerControls(
       return;
     }
 
-    draggingModel = true;
     activePointerId = event.pointerId;
-    canvas.style.cursor = "grabbing";
-    renderer.setPointerActive(true);
-    renderer.setPointerScreenPoint(event.screenX, event.screenY);
-    renderer.beginAnchorDrag(event.screenX, event.screenY);
-    window.kuroPetElectron.startWindowDrag(event.screenX, event.screenY);
+    const hit = renderer.contactAt(event.screenX, event.screenY);
+    if (hit) {
+      contact = { ...hit, x: event.screenX, y: event.screenY, rubbing: false };
+      if (hit.zone === "pat" || hit.zone === "ear") {
+        holdTimer = window.setTimeout(() => {
+          if (!contact || !contact.idle.enabled) return;
+          contact.rubbing = true;
+          canvas.style.cursor = "pointer";
+          contact.idle.touch("stroke", contact.side);
+        }, 330);
+      }
+    } else startDrag(event.screenX, event.screenY);
     try {
       canvas.setPointerCapture(event.pointerId);
     } catch {
@@ -132,12 +151,15 @@ export function bindModelPointerControls(
   };
 
   const handleWheel = (event: WheelEvent): void => {
+    if (contact) return;
     cancelModelHoverRefresh();
     if (!refreshModelHover(event.clientX, event.clientY)) {
       return;
     }
 
     event.preventDefault();
+    // Some platforms translate Shift + wheel to horizontal wheel events.
+    if (event.shiftKey && renderer.orbitAvatar(event.deltaY || event.deltaX)) return;
     const scaleFactor = resolveWheelZoomFactor(event.deltaY);
     if (!scaleFactor) {
       return;
@@ -152,6 +174,19 @@ export function bindModelPointerControls(
   };
 
   const handlePointerMove = (event: PointerEvent): void => {
+    if (activePointerId !== null && event.pointerId !== activePointerId) return;
+    if (contact) {
+      const dx = event.screenX - contact.x;
+      if (contact.rubbing) {
+        contact.idle.stroke(dx / Math.max(16, contact.width * .24));
+        return;
+      }
+      if (Math.hypot(dx, event.screenY - contact.y) < 6) return;
+      window.clearTimeout(holdTimer);
+      const { x, y } = contact;
+      contact = null;
+      startDrag(x, y);
+    }
     if (draggingModel) {
       renderer.setPointerScreenPoint(event.screenX, event.screenY);
       const anchor = renderer.updateAnchorDrag(event.screenX, event.screenY);
@@ -166,13 +201,19 @@ export function bindModelPointerControls(
     if (!draggingModel && activePointerId === null) {
       return;
     }
+    const wasDragging = draggingModel;
     draggingModel = false;
+    window.clearTimeout(holdTimer);
+    if (contact?.rubbing) contact.idle.release(reason !== "pointerup");
+    contact = null;
     const pointerId = activePointerId;
     activePointerId = null;
     flushPetAnchorUpdate();
-    renderer.endAnchorDrag(reason);
-    renderer.resetDragPoint();
-    window.kuroPetElectron.endWindowDrag();
+    if (wasDragging) {
+      renderer.endAnchorDrag(reason);
+      renderer.resetDragPoint();
+      window.kuroPetElectron.endWindowDrag();
+    }
     if (pointerId !== null && canvas.hasPointerCapture(pointerId)) {
       try {
         canvas.releasePointerCapture(pointerId);
@@ -185,20 +226,24 @@ export function bindModelPointerControls(
     canvas.style.cursor = "default";
   };
 
-  const handlePointerUp = (_event: PointerEvent): void => {
+  const handlePointerUp = (event: PointerEvent): void => {
+    if (event.pointerId !== activePointerId || event.button !== 0) return;
+    if (contact && !contact.rubbing && Math.hypot(event.screenX - contact.x, event.screenY - contact.y) < 6) {
+      contact.idle.touch(contact.zone, contact.side);
+    }
     finishPointerDrag("pointerup");
   };
 
-  const handlePointerCancel = (): void => {
-    finishPointerDrag("pointercancel");
+  const handlePointerCancel = (event: PointerEvent): void => {
+    if (event.pointerId === activePointerId) finishPointerDrag("pointercancel");
   };
 
-  const handleLostPointerCapture = (): void => {
-    finishPointerDrag("lostpointercapture");
+  const handleLostPointerCapture = (event: PointerEvent): void => {
+    if (event.pointerId === activePointerId) finishPointerDrag("lostpointercapture");
   };
 
   const handlePointerLeave = (): void => {
-    if (draggingModel) {
+    if (draggingModel || contact) {
       return;
     }
     cancelModelHoverRefresh();
@@ -231,6 +276,11 @@ export function bindModelPointerControls(
       renderer.setPointerScreenPoint(payload.screenPoint.x, payload.screenPoint.y);
       return;
     }
+    if (contact) {
+      window.kuroPetElectron.updateComponentHover("live2d-model", true);
+      return;
+    }
+    renderer.trackAvatarPointer(payload.screenPoint.x, payload.screenPoint.y);
     refreshModelHoverFromScreen(payload.screenPoint.x, payload.screenPoint.y);
   });
 

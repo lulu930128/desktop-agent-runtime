@@ -7,7 +7,7 @@ from loguru import logger
 import numpy as np
 
 from ..persona import Persona
-from ..agent.stateless_llm.reasoning import role_turn
+from ..agent.stateless_llm.reasoning import ReasoningTurn, role_turn
 from ..persona.turn import PersonaTurnContext, requested_display_locale
 from .conversation_utils import (
     create_batch_input,
@@ -411,6 +411,20 @@ def _memory_event_summary(memory_notes: List[str]) -> str:
     return "，".join(parts) or "角色記憶已更新"
 
 
+def _turn_id(websocket_send) -> str:
+    """Only an explicit workspace UUID may replace the locally generated identity."""
+    value = getattr(websocket_send, "workspace_turn_id", None)
+    if isinstance(value, str) and len(value) in (32, 36):
+        try:
+            parsed = uuid.UUID(value)
+        except ValueError:
+            pass
+        else:
+            if value.lower() in (parsed.hex, str(parsed)):
+                return value
+    return uuid.uuid4().hex
+
+
 async def process_single_conversation(
     context: ServiceContext,
     websocket_send: WebSocketSend,
@@ -442,7 +456,11 @@ async def process_single_conversation(
     speech_request_id = getattr(websocket_send, "request_id", None)
     if isinstance(speech_request_id, str):
         tts_manager.speech_metrics["request_id"] = speech_request_id
-    turn_id = uuid.uuid4().hex
+    from ..agent_workspace.voice_turn import VoiceTurn
+    voice = getattr(websocket_send, "voice_turn", None)
+    if not isinstance(voice, VoiceTurn):
+        voice = None
+    turn_id = _turn_id(websocket_send)
     project_id = getattr(context.character_config, "active_project_id", "") or ""
     user_receipt = {}
     history_failed = False
@@ -479,8 +497,9 @@ async def process_single_conversation(
     if pronunciation_entries:
         logger.info(f"Loaded {len(pronunciation_entries)} TTS pronunciation entries.")
     agent = context.agent_engine
-    reasoning = role_turn(context.character_config.conf_uid, getattr(getattr(agent, "_llm", None), "model", ""),
-                          (metadata or {}).get("reasoning_effort"))
+    reasoning = (ReasoningTurn(None, "override") if (metadata or {}).get("_workspace_model_default") else
+                 role_turn(context.character_config.conf_uid, getattr(getattr(agent, "_llm", None), "model", ""),
+                           (metadata or {}).get("reasoning_effort")))
     receipt_written = False
     pending_tools = set()
     history = context.history_uid
@@ -532,9 +551,13 @@ async def process_single_conversation(
             user_input, context.asr_engine, websocket_send
         )
         from .speech_recovery import requested_reading
+        if voice and voice.reading in {"summary", "full"}:
+            chat_speech = dict(chat_speech, policy="detailed" if voice.reading == "full" else "summary")
         reading_policy = requested_reading(display_input_text)
         if reading_policy:
             chat_speech = dict(chat_speech, policy=reading_policy)
+        if voice and voice.rank:
+            voice.receipt["reading_policy"] = chat_speech["policy"]
         input_text = display_input_text
         file_notes = await summarize_uploaded_files(files, context.asr_engine)
         if file_notes:
@@ -688,79 +711,100 @@ async def process_single_conversation(
                 logger.warning("Assistant turn persistence unavailable ({})",type(exc).__name__)
             logger.info('AI response; payload details omitted.')
 
-        # Central Voice has a single synthesis engine. Only the spoken portion
-        # waits for another actor, never token streaming or history persistence.
-        if isinstance(speech_lock, asyncio.Lock) and turn_tts is not None and response_complete:
-            await speech_lock.acquire()
-            tts_manager.use_desktop_voice(speech_lock, getattr(websocket_send, "playback_lock", None))
-        if chat_speech["route"] == "legacy_bridge" and response_complete and settings_available:
-            # Explicit rollback only; dual-lane never invokes this second LLM.
-            await flush_deferred_sentence_speech(
-                live2d_model=context.live2d_model, tts_engine=turn_tts,
-                websocket_send=websocket_send, tts_manager=tts_manager,
-                translate_engine=translate_engine_to_use)
-            tts_manager.speech_metrics.update(route="legacy_bridge", bridge_requests=translate_engine_to_use.request_count)
-        else:
-            failures = []
-            if response_complete and settings_available and chat_speech["route"] == "dual_lane":
-                failure = getattr(speech_lane, "failure", None)
-                if speech_lane is None:
-                    failure = SpeechFailure("primary", "missing",
-                                            dict(stage="marker", field="footer", reason="lane_not_emitted"), None)
-                if failure is not None:
-                    failures.append(failure)
-            tts_manager.speech_metrics.update(
-                speech_pipeline=3, primary_state=(speech_lane or {}).get("state", "missing"),
-                turn_id=turn_id, locale=locale, policy=chat_speech["policy"],
+        async def present_response():
+            nonlocal speech_lane
+            # Central Voice has a single synthesis engine. Only the spoken portion
+            # waits for another actor, never token streaming or history persistence.
+            if voice is None and isinstance(speech_lock, asyncio.Lock) and turn_tts is not None and response_complete:
+                await speech_lock.acquire()
+                tts_manager.use_desktop_voice(speech_lock, getattr(websocket_send, "playback_lock", None))
+            if chat_speech["route"] == "legacy_bridge" and response_complete and settings_available:
+                # Explicit rollback only; dual-lane never invokes this second LLM.
+                await flush_deferred_sentence_speech(
+                    live2d_model=context.live2d_model, tts_engine=turn_tts,
+                    websocket_send=websocket_send, tts_manager=tts_manager,
+                    translate_engine=translate_engine_to_use)
+                tts_manager.speech_metrics.update(route="legacy_bridge", bridge_requests=translate_engine_to_use.request_count)
+            else:
+                failures = []
+                if response_complete and settings_available and chat_speech["route"] == "dual_lane":
+                    failure = getattr(speech_lane, "failure", None)
+                    if speech_lane is None:
+                        failure = SpeechFailure("primary", "missing",
+                                                dict(stage="marker", field="footer", reason="lane_not_emitted"), None)
+                    if failure is not None:
+                        failures.append(failure)
+                tts_manager.speech_metrics.update(
+                    speech_pipeline=3, primary_state=(speech_lane or {}).get("state", "missing"),
+                    turn_id=turn_id, locale=locale, policy=chat_speech["policy"],
+                )
+                recovery_state = "not_run"
+                try:
+                    if (response_complete and settings_available and turn_tts is not None
+                            and chat_speech["route"] == "dual_lane"
+                            and (speech_lane or {}).get("state") not in {"execution_conflict", "silent"}):
+                        evidence = getattr(speech_lane, "execution_evidence", None)
+                        if evidence is None:
+                            # A provider may finish Display without a final lane event.
+                            from ..mcpp.execution_evidence import ExecutionEvidence
+                            evidence = ExecutionEvidence(display_input_text)
+                        from .speech_recovery import recover_speech_lane
+                        recovery_state = "interrupted"
+                        speech_lane = await recover_speech_lane(
+                            speech_lane, display=full_response, settings=chat_speech,
+                            agent=agent, metrics=tts_manager.speech_metrics, send=websocket_send,
+                            style=spoken, evidence=list(speech_tool_status.values()), failures=failures)
+                        speech_lane = evidence.check_speech(speech_lane)
+                        recovery_state = (speech_lane or {}).get("state", "missing")
+                except Exception:
+                    recovery_state = "error"
+                    raise
+                finally:
+                    if failures:
+                        for failure in failures:
+                            failure.mask_context_echo(full_response, display_input_text, input_text)
+                        log_speech_failures(
+                            failures, request_id=tts_manager.speech_metrics.get("request_id"),
+                            turn_id=turn_id, character=context.character_config.conf_uid,
+                            recovery=dict(state=recovery_state, attempts=tts_manager.speech_metrics.get("repair_requests", 0),
+                                          last_attempt_state=tts_manager.speech_metrics.get("repair_state"),
+                                          missing_units=len((speech_lane or {}).get("missing_units", []))),
+                        )
+                await queue_generated_speech(
+                    lane=speech_lane if response_complete and settings_available else None,
+                    settings=chat_speech, tts_manager=tts_manager, tts_engine=turn_tts,
+                    live2d_model=context.live2d_model, websocket_send=websocket_send,
+                    pronunciation_entries=pronunciation_entries,
+                    completed_display=full_response if response_complete and settings_available else "")
+            logger.info("speech_timing {}", json.dumps(tts_manager.speech_metrics, sort_keys=True))
+
+            await finalize_conversation_turn(
+                tts_manager=tts_manager,
+                websocket_send=websocket_send,
+                client_uid=client_uid,
+                publish_end=False,
             )
-            recovery_state = "not_run"
-            try:
-                if (response_complete and settings_available and turn_tts is not None
-                        and chat_speech["route"] == "dual_lane"
-                        and (speech_lane or {}).get("state") not in {"execution_conflict", "silent"}):
-                    evidence = getattr(speech_lane, "execution_evidence", None)
-                    if evidence is None:
-                        # A provider may finish Display without a final lane event.
-                        from ..mcpp.execution_evidence import ExecutionEvidence
-                        evidence = ExecutionEvidence(display_input_text)
-                    from .speech_recovery import recover_speech_lane
-                    recovery_state = "interrupted"
-                    speech_lane = await recover_speech_lane(
-                        speech_lane, display=full_response, settings=chat_speech,
-                        agent=agent, metrics=tts_manager.speech_metrics, send=websocket_send,
-                        style=spoken, evidence=list(speech_tool_status.values()), failures=failures)
-                    speech_lane = evidence.check_speech(speech_lane)
-                    recovery_state = (speech_lane or {}).get("state", "missing")
-            except Exception:
-                recovery_state = "error"
-                raise
-            finally:
-                if failures:
-                    for failure in failures:
-                        failure.mask_context_echo(full_response, display_input_text, input_text)
-                    log_speech_failures(
-                        failures, request_id=tts_manager.speech_metrics.get("request_id"),
-                        turn_id=turn_id, character=context.character_config.conf_uid,
-                        recovery=dict(state=recovery_state, attempts=tts_manager.speech_metrics.get("repair_requests", 0),
-                                      last_attempt_state=tts_manager.speech_metrics.get("repair_state"),
-                                      missing_units=len((speech_lane or {}).get("missing_units", []))),
-                    )
-            await queue_generated_speech(
-                lane=speech_lane if response_complete and settings_available else None,
-                settings=chat_speech, tts_manager=tts_manager, tts_engine=turn_tts,
-                live2d_model=context.live2d_model, websocket_send=websocket_send,
-                pronunciation_entries=pronunciation_entries,
-                completed_display=full_response if response_complete and settings_available else "")
-        logger.info("speech_timing {}", json.dumps(tts_manager.speech_metrics, sort_keys=True))
 
-        await finalize_conversation_turn(
-            tts_manager=tts_manager,
-            websocket_send=websocket_send,
-            client_uid=client_uid,
-            publish_end=False,
-        )
+            if voice is None:
+                tts_manager.release_desktop_voice()
 
-        tts_manager.release_desktop_voice()
+        if voice is None:
+            await present_response()
+        else:
+            # Drain display fragments before a voice-only cancellation can clear the sender.
+            await tts_manager._payload_queue.join()
+            if response_complete and not history_failed:
+                voice.owner.remember(voice, full_response, speech_lane, chat_speech, speech_tool_status.values())
+            if not response_complete or (voice.rank and (not settings_available or turn_tts is None)):
+                voice.cancel("incomplete" if not response_complete else "voice_unavailable")
+            await voice.run(tts_manager, present_response)
+            if voice.receipt["status"] == "skipped":
+                await websocket_send(json.dumps({"type": "speech-status", "status": "skipped",
+                                                 "reason": voice.receipt["reason"]}))
+            elif voice.stop_reason:
+                await websocket_send(json.dumps({"type": "speech-status", "status": voice.receipt["status"],
+                                                 "reason": voice.stop_reason}))
+
         if history_failed:
             await websocket_send(json.dumps({"type":"error","message":"本輪歷史保存失敗。回覆可在目前對話查看，此輪未加入長期記憶。"}))
         if response_complete and full_response and context.history_uid and not skip_history and visible_input_text and not history_failed:
@@ -835,4 +879,6 @@ async def process_single_conversation(
         raise
     finally:
         await publish_usage("failed")
+        if voice:
+            voice.finish()
         cleanup_conversation(tts_manager, session_emoji)

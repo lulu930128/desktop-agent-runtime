@@ -233,9 +233,11 @@ class AdapterTests(IsolatedAsyncioTestCase):
         persona = NS(static_text="Test",expression=lambda locale:"",content_digest="fixture",revision=1)
         async def run(actor):
             conf=NS(agent_settings=NS(basic_memory_agent=NS(llm_provider="openai_llm")),
-                llm_configs=NS(openai_llm=NS(model_dump=lambda:dict(model="gpt-6-luna",llm_api_key="synthetic"))),
+                llm_configs=NS(openai_llm=NS(model_dump=lambda:dict(model="gpt-6.3-astra",llm_api_key="synthetic"))),
                 conversation_agent_choice="basic_memory_agent")
             profile=NS(local_only=False,character_config=NS(conf_uid=actor,character_name=actor,agent_config=conf))
+            if actor == "a":
+                profile.work_default_model = "gpt-6-luna"
             return await author.compose(profile,persona,dict(cmd,evolve=False),dict(actor=actor,phase="write",selfVersion=0),
                 [],{},None,{"a":"A","b":"B"},dialogue=dict(previous=[],earlierOmitted=False))
         async def respond(**kw):
@@ -245,6 +247,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
         with patch("openai.resources.responses.responses.AsyncResponses.create",side_effect=respond):
             results = await asyncio.gather(run("a"),run("b"))
         self.assertEqual([r["reasoning"]["requests"][0]["sent"] for r in results],["low","high"])
+        self.assertEqual([r["model"] for r in results],["gpt-6-luna","gpt-6.3-astra"])
 
 
     async def test_legacy_group_receipt_keeps_tool_terminals_without_content(self):

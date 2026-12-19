@@ -1,0 +1,277 @@
+"""One reservation per actual author round. No model settings in actor data."""
+
+import asyncio
+from uuid import uuid4
+
+from . import life, life_time as clock
+from .records import expect
+
+
+class Wait(Exception):
+    def __init__(self, reason, due):
+        self.reason, self.due = reason, due
+
+
+def totals(j, actor, c, now, reset=0):
+    day = clock.local(c, now).date()
+    start, end = clock.wall(c, day, "00:00"), clock.tomorrow(c, now)
+    total = dict(tokens=0, activeMs=0, spent=0, spentMs=0, externalMs=0, unknown=0, date=str(day), recent=[])
+    for row in j.db.execute(
+        """SELECT operation FROM commands WHERE operation GLOB ?
+                             AND stamp>=? ORDER BY stamp DESC""",
+        ("life:use:" + actor + ":*", start),
+    ):
+        r = life.load(j, row[0][5:])
+        duration = max(0, min(end, r.get("end", r["start"])) - max(start, r["start"]))
+        total["externalMs" if r["phase"] == "read" else "activeMs"] += duration
+        if r["phase"] != "read":
+            total["spentMs"] += max(0, min(end, r.get("end", r["start"])) - max(start, reset, r["start"]))
+        if start <= r["start"] < end and r.get("model"):
+            if r.get("tokens") is None and not r.get("rejected"):
+                total["unknown"] += 1
+            elif r.get("tokens") is not None:
+                total["tokens"] += r["tokens"]
+                if r["start"] >= reset:
+                    total["spent"] += r["tokens"]
+            if len(total["recent"]) < 20:
+                total["recent"].append(r)
+    return total
+
+
+def interval(j, step, now):
+    if life.load(j, "lock:" + step["job"]):
+        start = step["started"]
+        prior = life.load(j, "elapsed:" + step["attempt"], {"end": start})
+        if now > prior["end"]:
+            row = dict(job=step["job"], phase=step["phase"], start=prior["end"], end=now)
+            life.put(j, "use:" + step["actor"] + ":" + uuid4().hex, row)
+            life.put(j, "elapsed:" + step["attempt"], {"end": now})
+
+
+def limits(j, s, now):
+    c = s["config"]
+    if s.get("unknown"):
+        raise Wait("unconfirmed_usage", None)
+    if not s["enabled"] or s["paused"] or s["actor"] in j.paused():
+        raise Wait("paused", now)
+    if (due := clock.opening(c, now)) > now:
+        raise Wait("window", due)
+    used = totals(j, s["actor"], c, now, s.get("reset", 0))
+    reason = exhausted(c, used)
+    if reason:
+        raise Wait(reason, clock.opening(c, clock.tomorrow(c, now)))
+
+
+def exhausted(c, used):
+    if c["limitTokens"] and used["spent"] >= c["tokens"]:
+        return "tokens"
+    if c["limitTime"] and used["spentMs"] >= c["minutes"] * 60000:
+        return "time"
+    return None
+
+
+def local_lab(config):
+    model = config.get("model")
+    return isinstance(model, str) and model.startswith("ollama:")
+
+
+async def catalog(profile, *, only_local=False):
+    from . import turn_models, local_choices
+    from ..agent.stateless_llm.reasoning import capability
+    from ..agent.stateless_llm_factory import LLMFactory
+    from .author import close_model
+
+    role = profile.character_config
+    agent = role.agent_config
+    provider = agent.agent_settings.basic_memory_agent.llm_provider
+    spec, configured, _ = await asyncio.to_thread(turn_models.launcher, role.conf_uid)
+    fixed = getattr(spec, "model", None)
+    items = []
+    if not (only_local or profile.local_only or getattr(spec, "local_only", False)) and provider == "openai_llm":
+        options = agent.llm_configs.openai_llm.model_dump()
+        endpoint = options.get("base_url")
+        if str(endpoint).rstrip("/") == "https://api.openai.com/v1":
+            llm = LLMFactory.create_llm(provider, **options)
+            try:
+                account, stale = await turn_models.account_models(llm)
+            finally:
+                await close_model(llm)
+            for name in configured:
+                if fixed and fixed != name:
+                    continue
+                cap = capability(provider, name, endpoint)
+                reason = (
+                    "account_unavailable"
+                    if stale
+                    else "not_authorized"
+                    if name not in (account or ())
+                    else "unknown_capability"
+                    if cap.status == "unknown"
+                    else ""
+                )
+                items.append(
+                    dict(
+                        id=name,
+                        name=name,
+                        provider="openai",
+                        levels=list(cap.levels),
+                        selectable=not reason,
+                        reason=reason,
+                    )
+                )
+    if not fixed or profile.local_only or getattr(spec, "local_only", False) or fixed in local_choices.CONTEXT:
+        try:
+            local = await local_choices.discover()
+        except Exception:
+            local = []
+        items.extend(m for m in local if not fixed or m["name"] == fixed)
+    return items
+
+
+def foreground_busy(desktop, actor):
+    gateway = getattr(desktop, "gateway", None)
+    if actor in getattr(gateway, "active", {}) or actor in getattr(gateway, "refreshing", ()):
+        return True
+    host = desktop.host
+    groups = getattr(host, "chat_group_manager", None)
+    tasks = getattr(host, "current_conversation_tasks", {})
+    for ids in desktop.channels.values():
+        if actor not in ids:
+            continue
+        uid = ids[actor]
+        group = groups.get_client_group(uid) if groups else None
+        task = tasks.get(group.group_id if group else uid)
+        if task and not task.done():
+            return True
+    return False
+
+
+class Session:
+    def __init__(self, workspace, step):
+        self.workspace, self.step = workspace, step
+        self.j = workspace.journal
+        self.actor, self.key = step["actor"], step["job"]
+        self.lock = life.load(self.j, "lock:" + self.key)
+        self.c = self.lock["config"]
+        self.checkpoint = "round:" + self.key + ":" + str(step["seq"])
+
+    def data(self):
+        from .store import stamp
+
+        s = life.state(self.j, self.actor)
+        c = s["config"]
+        return dict(
+            localTime=clock.local(c, stamp()).isoformat(),
+            window="all day" if c["allDay"] else [c["start"], c["end"]],
+            plans=[p for p in s["plans"].values() if not p["cancelled"]][-50:],
+        )
+
+    async def resolve(self, profile):
+        from . import local_choices
+        from .store import stamp
+
+        try:
+            rows = await catalog(profile, only_local=True) if local_lab(self.c) else await catalog(profile)
+            item = next(
+                m
+                for m in rows
+                if m["id"] == self.c["model"]
+                and (not local_lab(self.c) or (m["provider"] == "ollama" and local_choices.identity(m["name"]) == m["id"]))
+                and m["selectable"]
+                and (self.c["thinking"] == "default" or self.c["thinking"] in m["levels"])
+            )
+        except Exception:
+            raise Wait(
+                "model_unavailable", clock.base(life.state(self.j, self.actor)["config"], stamp())
+            ) from None
+        if hasattr(self, "item") and (item["name"], item["provider"]) != (
+            self.item["name"],
+            self.item["provider"],
+        ):
+            raise Wait("model_unavailable", clock.base(life.state(self.j, self.actor)["config"], stamp()))
+        self.item = item
+        if item["provider"] == "ollama":
+            return (
+                "ollama_llm",
+                dict(
+                    model=item["name"],
+                    base_url=local_choices.ORIGIN + "/v1",
+                    unload_at_exit=False,
+                    work_num_ctx=16384 if item["name"] == local_choices.PREFERRED else item.get("workContext", item.get("contextDefault")),
+                ),
+                True,
+            )
+        expect(not profile.local_only and item["provider"] == "openai", "model_unavailable")
+        options = profile.character_config.agent_config.llm_configs.openai_llm.model_dump()
+        return "openai_llm", dict(options, model=item["name"]), False
+
+    def before(self):
+        from .store import stamp
+
+        j, actor, now = self.j, self.actor, stamp()
+        desktop = self.workspace.desktop
+        with j.write():
+            interval(j, self.step, now)
+        with j.write():
+            s = life.state(j, actor)
+            live = j.step(self.key, self.step["seq"])
+            expect(
+                live["attempt"] == self.step["attempt"]
+                and live["state"] == "running"
+                and self.key == s["job"],
+                "step_claim_conflict",
+            )
+            if j.job(self.key)["state"] == "paused":
+                raise Wait("paused", now)
+            limits(j, s, now)
+            if foreground_busy(desktop, actor):
+                raise Wait("chat", now + 3000)
+            profile = self.workspace.configurations()[actor]
+            expect(not profile.local_only or self.item["provider"] == "ollama", "model_unavailable")
+            rid = uuid4().hex
+            s["unknown"] = rid
+            life.put(j, actor, s)
+            self.request = dict(
+                id=rid,
+                job=self.key,
+                phase=self.step["phase"],
+                version=self.lock["version"],
+                model=self.c["model"],
+                start=now,
+            )
+            life.put(j, "use:" + actor + ":" + rid, self.request)
+
+    def after(self, usage, turn, rejected=False):
+        from .store import stamp
+
+        j, r = self.j, self.request
+        with j.write():
+            now = stamp()
+            s = life.state(j, self.actor)
+            values = [(usage or {}).get(k) for k in ("input_tokens", "output_tokens")]
+            if all(type(n) is int and n >= 0 for n in values):
+                r.update(tokens=sum(values), usage=usage)
+            if rejected:
+                r.update(rejected=True)
+            if s.get("unknown") == r["id"] and ("tokens" in r or rejected):
+                s.pop("unknown")
+                life.put(j, self.actor, s)
+            if turn.requests:
+                r.update(
+                    meter=turn.requests[-1].get("meter_id"), reported=turn.requests[-1].get("reported_model")
+                )
+            r["end"] = now
+            life.put(j, "use:" + self.actor + ":" + r["id"], r)
+            # The model interval is already accounted. Charge only other step time here.
+            interval(j, self.step, r["start"])
+            life.put(j, "elapsed:" + self.step["attempt"], {"end": now})
+
+    def save(self, **data):
+        with self.j.write():
+            life.put(self.j, self.checkpoint, dict(data, localLab=local_lab(self.c)))
+
+    def read(self):
+        data = life.load(self.j, self.checkpoint, {})
+        if data and data.get("localLab", False) != local_lab(self.c):
+            raise Wait("model_unavailable", None)
+        return data

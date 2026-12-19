@@ -7,9 +7,14 @@ const DEFAULT_STATE = {
   playback: { volume: 50, restore: 50 },
   forceIgnoreMouse: false,
   petSpanAllDisplays: false,
+  petOpacity: 100,
+  petAlwaysOnTop: true,
   petZoomScale: 1,
   petAnchor: null,
   petGameMode: false,
+  petEffects: true,
+  petIdle: true,
+  petExplore: false,
   outfit: {
     outfitId: "normal",
     parameterId: "Param10",
@@ -44,6 +49,9 @@ function mergeState(candidate) {
 
 
   next.hidden = candidate.hidden === true;
+  next.petEffects = candidate.petEffects !== false;
+  next.petIdle = candidate.petIdle !== false;
+  next.petExplore = candidate.petExplore === true;
   if (typeof candidate.forceIgnoreMouse === "boolean") {
     next.forceIgnoreMouse = candidate.forceIgnoreMouse;
   }
@@ -54,6 +62,13 @@ function mergeState(candidate) {
 
   if (typeof candidate.petGameMode === "boolean") {
     next.petGameMode = candidate.petGameMode;
+  }
+
+  if (Number.isFinite(candidate.petOpacity) && candidate.petOpacity >= 0 && candidate.petOpacity <= 100) {
+    next.petOpacity = candidate.petOpacity;
+  }
+  if (typeof candidate.petAlwaysOnTop === "boolean") {
+    next.petAlwaysOnTop = candidate.petAlwaysOnTop;
   }
 
   if (Number.isFinite(candidate.petZoomScale)) {

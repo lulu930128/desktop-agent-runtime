@@ -1,1 +1,4 @@
 static/libs/* linguist-vendored
+# Persona digests include line endings and identify the research version.
+prompts/persona/kuro/** text eol=lf
+prompts/persona/yuki/** text eol=lf

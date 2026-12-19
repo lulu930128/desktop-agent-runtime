@@ -14,7 +14,7 @@ from open_llm_vtuber.mcpp.tool_policy_manager import ToolPolicy, _valid_tool_con
 
 
 CONTRACT = 'kuro.tool-policy-settings.v1'
-GROUPS = {'kuro-schedule': '時間表', 'kuro-web': '網路搜尋', 'kuro-filesystem': '過往對話', 'project-workspace': '專案工作區',
+GROUPS = {'kuro-schedule': '時間表', 'kuro-web': '網路搜尋', 'kuro-filesystem': '個人空間與過往對話', 'project-workspace': '專案工作區',
           'document-parser': '文件解析', 'media-parser': '媒體解析',
           'kuro-mail': '郵件', 'omi-search': 'OMI 市場資料', 'japanese-study': '日文學習',
           'english-study': '英文學習', 'listening-audio': '聽力練習',
@@ -23,6 +23,19 @@ GROUPS = {'kuro-schedule': '時間表', 'kuro-web': '網路搜尋', 'kuro-filesy
 CATALOG = {
     "document-parser::parse_document": ("解析文件", "讀取文件解析器收件匣中的檔案。"),
     "media-parser::parse_media": ("解析媒體", "讀取媒體解析器收件匣中的檔案。"),
+    'project-workspace::list_projects': ('列出專案資料夾', ''),
+    'project-workspace::list_dir': ('列出目錄內容', ''),
+    'project-workspace::read_file': ('讀取專案檔案', ''),
+    'project-workspace::read_files': ('批次讀取專案檔案', ''),
+    'project-workspace::find_files': ('尋找專案檔案', ''),
+    'project-workspace::search_text': ('搜尋專案文字', ''),
+    'project-workspace::workspace_info': ('查看工作區資訊', ''),
+    'project-workspace::project_context': ('讀取專案背景', ''),
+    'project-workspace::git_status_summary': ('查看 Git 狀態', ''),
+    'project-workspace::git_diff': ('查看 Git 差異', ''),
+    'project-workspace::git_diff_file': ('查看檔案差異', ''),
+    'project-workspace::find_symbol': ('尋找程式符號', ''),
+    'project-workspace::find_references': ('尋找程式引用', ''),
     'kuro-schedule::schedule_status': ('行事曆連線與日期', '透過 Core 行事曆連線與日期。'),
     'kuro-schedule::schedule_list': ('查詢時間表', '透過 Core 查詢時間表。'),
     'kuro-schedule::google_event': ('讀取 Google 事件', '透過 Core 讀取 Google 事件。'),
@@ -36,6 +49,15 @@ CATALOG = {
     'kuro-web::advanced_search_web': ('進階搜尋', '使用條件縮小公開搜尋結果。'),
     'kuro-web::fetch_content': ('讀取網頁', '讀取公開網頁；保留內網網址限制。'),
     'kuro-filesystem::search_past_conversations': ('查找過往對話', '由既有服務依其範圍查找對話；不擴大存取權。'),
+    'kuro-filesystem::list_my_plans': ('讀取個人計畫', '限目前角色的行事曆，與使用者行程分開。'),
+    'kuro-filesystem::create_my_plan': ('建立個人計畫', '限目前角色的行事曆，與使用者行程分開。'),
+    'kuro-filesystem::reschedule_my_plan': ('改期個人計畫', '限目前角色的行事曆，與使用者行程分開。'),
+    'kuro-filesystem::cancel_my_plan': ('取消個人計畫', '限目前角色的行事曆，與使用者行程分開。'),
+    'kuro-filesystem::list_personal_files': ('列出個人檔案', '列出目前角色目錄中的檔案和資料夾。'),
+    'kuro-filesystem::read_personal_file': ('閱讀個人檔案', '讀取目前角色的文字檔或作品修訂。'),
+    'kuro-filesystem::create_personal_folder': ('建立個人資料夾', '由角色自行命名。'),
+    'kuro-filesystem::save_personal_file': ('保存個人檔案', '寫入新文字檔，保留既有檔案。'),
+    'kuro-filesystem::move_personal_file': ('整理個人檔案', '在角色自己的空間移動或重新命名。'),
     'kuro-mail::mail.auth_status': ('郵件授權狀態', '查看既有郵件授權狀態。'),
     'kuro-mail::mail.auth_start': ('開始郵件授權', '需逐次確認；執行佇列尚未提供，保持封鎖。'),
     'kuro-mail::mail.auth_finish': ('完成郵件授權', '需逐次確認；執行佇列尚未提供，保持封鎖。'),
@@ -61,6 +83,19 @@ CATALOG = {
     'personal-asset-os::get_reconciliation_status': ('資產對帳狀態', '唯讀既有對帳證據，不執行對帳。'),
     'personal-asset-os::get_asset_system_status': ('資產系統狀態', '按需讀取來源狀態，不啟停、備份或還原服務。'),
 }
+
+
+def tool_action(name):
+    label = CATALOG.get(name)
+    if label:
+        return label[0]
+    owner, wire = split_identity(name)
+    if name == "kuro_discover":
+        return "查找可用工具"
+    verb = next((v for k, v in (("list", "列出"), ("read", "讀取"), ("get", "查詢"),
+                ("search", "搜尋"), ("find", "尋找"), ("update", "更新"), ("create", "建立"))
+                if k in wire.replace(".", "_").split("_")), "使用")
+    return f"{verb}{GROUPS.get(owner, owner or '工具')} · {wire or name}"
 
 
 def validate_change(payload):

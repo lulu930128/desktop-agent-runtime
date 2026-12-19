@@ -4,6 +4,23 @@
     "default_behavior": "no_tools_until_needed"
   },
   "categories": {
+    "personal_files": {
+      "title": "角色個人檔案",
+      "description": "The active character's own local folders and text files.",
+      "intent_keywords": ["你的行事曆", "你的計畫", "你的個人空間", "你的資料夾", "你的個人檔案", "整理你的作品", "your personal files"],
+      "default_tools": ["kuro-filesystem::list_personal_files"],
+      "tools": [
+        {"name":"kuro-filesystem::list_my_plans","level":"light","capabilities":["personal_files"],"risk":"read_only"},
+        {"name":"kuro-filesystem::create_my_plan","level":"write","capabilities":["personal_files"],"risk":"write"},
+        {"name":"kuro-filesystem::reschedule_my_plan","level":"write","capabilities":["personal_files"],"risk":"write"},
+        {"name":"kuro-filesystem::cancel_my_plan","level":"write","capabilities":["personal_files"],"risk":"write"},
+        {"name":"kuro-filesystem::list_personal_files","level":"light","capabilities":["personal_files"],"risk":"read_only"},
+        {"name":"kuro-filesystem::read_personal_file","level":"light","capabilities":["personal_files"],"risk":"read_only"},
+        {"name":"kuro-filesystem::create_personal_folder","level":"write","capabilities":["personal_files"],"risk":"write"},
+        {"name":"kuro-filesystem::save_personal_file","level":"write","capabilities":["personal_files"],"risk":"write"},
+        {"name":"kuro-filesystem::move_personal_file","level":"write","capabilities":["personal_files"],"risk":"write"}
+      ]
+    },
     "document_parser": {
       "title": "文件解析",
       "description": "Read an allowed local document from the parser inbox. For public URLs use kuro-web::fetch_content.",

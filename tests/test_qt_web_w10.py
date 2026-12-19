@@ -33,7 +33,8 @@ def web_window():
         return host
 
     with ExitStack() as stack:
-        stack.enter_context(patch.object(qt_app, 'QtLauncherController', return_value=Mock()))
+        stack.enter_context(patch.object(qt_app, 'QtLauncherController',
+                                         return_value=Mock(desktop_agents={}, pet_agents={})))
         stack.enter_context(patch.object(qt_web_host, 'create_existing_window_host', side_effect=surface))
         for name in ('_start_notification_delivery', '_schedule_startup_auto_start'):
             stack.enter_context(patch.object(qt_app.KuroQtLauncherWindow, name))
@@ -212,7 +213,8 @@ class W10IconTrayTests(unittest.TestCase):
             port.run_worker.assert_called_once()
             work, done = port.run_worker.call_args.args
             done(work())
-            window.controller.start_profile.assert_called_once_with()
+            window.controller.ensure_profile_running.assert_called_once_with()
+            window.controller.start_profile.assert_not_called()
             window.controller.reconcile_runtime.assert_not_called()
             self.assertEqual(window._lifecycle_tasks, set())
             window.controller.selected_character.return_value = None

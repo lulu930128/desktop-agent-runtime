@@ -361,7 +361,8 @@ class QtLauncherController:
         if spec and (spec.local_only or spec.model) and normalized == (spec.model or self.llm_model):
             self.llm_model = normalized
             return
-        if normalized not in self.cfg.openai_models:
+        from .local_chat_models import CONTEXT
+        if normalized not in self.cfg.openai_models and normalized not in CONTEXT:
             raise ValueError("選取的模型不在本機允許清單中。")
         self.llm_model = normalized
 
@@ -2239,9 +2240,13 @@ class QtLauncherController:
             raise PetShellIdentityError("Kuro Pet control instance ID is missing.")
         return status
 
-    def _read_pet_shell_status(self, *, timeout: float = 0.8) -> dict:
-        status = http_get_json(self.pet_control_endpoint("/status"), timeout=timeout)
+    def _read_pet_shell_status(self, *, timeout: float = 0.8, actor: str = "") -> dict:
+        from urllib.parse import urlencode
+        path = "/status?" + urlencode({"agent_id": actor}) if actor else "/status"
+        status = http_get_json(self.pet_control_endpoint(path), timeout=timeout)
         self._validate_pet_shell_status(status)
+        if actor and (status.get("agentId") != actor or not status.get("presentationInstance")):
+            raise PetShellIdentityError("Pet actor or presentation mismatch.")
         if not status.get("sourceRoot") or Path(str(status["sourceRoot"])).resolve() != self.cfg.root.resolve():
             raise PetShellIdentityError("Pet shell source root does not match this Launcher.")
         if os.name == "nt":

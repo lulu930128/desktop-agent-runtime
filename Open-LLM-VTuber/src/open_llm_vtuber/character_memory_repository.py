@@ -5,7 +5,8 @@ import os
 import hashlib
 import tempfile
 from contextlib import contextmanager
-from datetime import datetime
+from dataclasses import dataclass, field
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +86,78 @@ def memory_namespaces(character_id: str, project_id: str = ""):
     return namespaces
 
 
+def scope_visible(namespace, level, owner, project_id, history_uid):
+    """Match a canonical store and its declared owner before retrieval or display."""
+    if namespace == "shared/user":
+        return level == "global_user" and owner == "local-user"
+    if str(namespace).startswith("shared/"):
+        return bool(level == "project" and project_id and owner == project_id and
+                    namespace == memory_namespaces("", project_id)[-1])
+    if level == "project":
+        # Older role stores used the character ID when the project was unknown.
+        return bool(project_id and owner == project_id and owner != namespace)
+    if level == "thread":
+        return bool(history_uid and owner == history_uid)
+    if level == "global_user":
+        return owner == "local-user"
+    return bool(namespace and level in ("character", "", None) and owner in (None, "", namespace))
+
+
+def _instant(value):
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Invalid memory timestamp")
+    # The original local store used wall-clock ISO strings without an offset.
+    # Keep the recorded local date for inclusive as-of day comparisons.
+    when = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+    return when if when.tzinfo else when.astimezone()
+
+
+@dataclass(frozen=True)
+class MemoryVisibility:
+    """One read boundary shared by the initial lookup and any linked facts."""
+
+    project_id: str = ""
+    history_uid: str = ""
+    allowed_scope: str | None = None
+    cutoff: str = ""
+    historical: bool = False
+    now: datetime = field(default_factory=lambda: datetime.now().astimezone())
+
+    def namespaces(self, actor):
+        # Older character stores may contain scoped facts. Only shared
+        # namespaces are homogeneous and can be skipped as a whole.
+        for namespace in memory_namespaces(actor, self.project_id):
+            if isinstance(namespace, SharedNamespace) and self.allowed_scope is not None:
+                if self.allowed_scope != ("global_user" if namespace == "shared/user" else "project"):
+                    continue
+            yield namespace
+
+    def scope(self, namespace, level, owner):
+        if self.allowed_scope is not None and self.allowed_scope != (level or "character"):
+            return False
+        return scope_visible(namespace, level, owner, self.project_id, self.history_uid)
+
+    def time(self, valid_from, created_at, valid_to):
+        try:
+            start = _instant(created_at if valid_from in (None, "") else valid_from)
+            end = _instant(valid_to)
+            if self.cutoff:
+                day = date.fromisoformat(self.cutoff)
+                return start is not None and start.date() <= day and (end is None or day < end.date())
+            # A pre-existing, undated manual fact can still appear in an
+            # unbounded read. A dated fact must have become effective.
+            return ((start is None or start <= self.now)
+                    and (self.historical or end is None or self.now < end))
+        except (ValueError, OverflowError, OSError, TypeError):
+            return False
+
+    def visible(self, namespace, entry):
+        return self.scope(namespace, entry.get("scope_level"), entry.get("scope_id")) and self.time(
+            entry.get("valid_from"), entry.get("created_at"), entry.get("valid_to"))
+
+
 class CharacterMemoryRepository:
     """Filesystem-backed store for character long-term memories.
 
@@ -145,7 +218,7 @@ class CharacterMemoryRepository:
         try:
             raw = path.read_bytes()
             data = json.loads(raw.decode("utf-8"))
-        except Exception as exc:
+        except Exception:
             logger.error("Failed to load character memory store; raw error omitted.")
             raise ValueError("Memory store could not be read; refusing an empty replacement.") from None
 

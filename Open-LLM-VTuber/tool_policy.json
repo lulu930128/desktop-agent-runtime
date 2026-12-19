@@ -68,6 +68,15 @@
       "mode": "read_only",
       "category": "memory"
     },
+    "kuro-filesystem::list_my_plans": {"mode": "read_only", "category": "personal_files"},
+    "kuro-filesystem::create_my_plan": {"mode": "actor_space", "category": "personal_files"},
+    "kuro-filesystem::reschedule_my_plan": {"mode": "actor_space", "category": "personal_files"},
+    "kuro-filesystem::cancel_my_plan": {"mode": "actor_space", "category": "personal_files"},
+    "kuro-filesystem::list_personal_files": {"mode": "read_only", "category": "personal_files"},
+    "kuro-filesystem::read_personal_file": {"mode": "read_only", "category": "personal_files"},
+    "kuro-filesystem::create_personal_folder": {"mode": "actor_space", "category": "personal_files"},
+    "kuro-filesystem::save_personal_file": {"mode": "actor_space", "category": "personal_files"},
+    "kuro-filesystem::move_personal_file": {"mode": "actor_space", "category": "personal_files"},
     "kuro-mail::mail.auth_status": {
       "mode": "read_only",
       "category": "mail"

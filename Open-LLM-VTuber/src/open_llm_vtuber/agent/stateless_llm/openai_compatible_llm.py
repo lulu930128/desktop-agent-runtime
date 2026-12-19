@@ -125,6 +125,11 @@ def _report_responses_failure(category: str, source: Any = None, *,
             f"param={fields['param']}, reason={fields['reason']}）。請查看 Log。", category)
 
 
+def _model_rejection(exc):
+    return (getattr(exc, "status_code", None) in (400, 403, 404)
+            and getattr(exc, "code", None) in ("model_not_found", "model_not_available", "model_access_denied"))
+
+
 class AsyncLLM(StatelessLLMInterface):
     def __init__(
         self,
@@ -313,11 +318,19 @@ class AsyncLLM(StatelessLLMInterface):
                 row["arguments"] = item.arguments
 
         try:
+            activity = getattr(turn, "public_activity", None)
+            if activity:
+                activity("provider_wait", "")
+            if guard := getattr(turn,"before_submit",None):
+                guard()
             stream = await _metered_create(self.client.responses.create, params, row)
             row["sent"] = row["mapped"]
             async for event in stream:
                 kind = getattr(event, "type", "")
-                if kind == "response.output_text.delta":
+                if kind == "response.reasoning_summary_text.done":
+                    if activity and isinstance(getattr(event, "text", None), str):
+                        activity("provider_summary", event.text)
+                elif kind == "response.output_text.delta":
                     if getattr(event, "delta", None):
                         yield event.delta
                 elif kind == "response.completed":
@@ -379,9 +392,11 @@ class AsyncLLM(StatelessLLMInterface):
             # Never downgrade the selected model or silently suppress tool support.
             category = ("connection" if isinstance(exc, APIConnectionError) else
                         "rate_limit" if isinstance(exc, RateLimitError) else "api_error")
-            yield _report_responses_failure(
+            failure = _report_responses_failure(
                 category, exc, status=getattr(exc, "status_code", None),
                 request_id=getattr(exc, "request_id", None))
+            failure.model_rejected = stream is None and _model_rejection(exc)
+            yield failure
         finally:
             if stream is not None:
                 await stream.close()
@@ -403,7 +418,7 @@ class AsyncLLM(StatelessLLMInterface):
             self._legacy_pending.set(())
         start = time.monotonic()
         cap = self.reasoning_capability
-        if turn.requested is not None and hasattr(self, "discover_reasoning"):
+        if (turn.requested is not None or hasattr(self, "desktop_context")) and hasattr(self, "discover_reasoning"):
             cap = await self.discover_reasoning()
         row = turn.begin(cap, messages, tools)
         host = urlsplit(str(getattr(self, "base_url", "") or "")).hostname
@@ -466,10 +481,12 @@ class AsyncLLM(StatelessLLMInterface):
                 return
             self.local_evidence = dict(state="ollama_catalog", digest=digest)
             if getattr(self, "response_schema", None) and hasattr(self, "_ollama_work"):
+                if guard := getattr(turn,"before_submit",None):
+                    guard()
                 yield await self._ollama_work(messages, system, row)
                 return
         if row["route"] == "ollama" or self._uses_responses:
-            source = (self._ollama_stream(messages, system, tools, row) if row["route"] == "ollama"
+            source = (self._ollama_stream(messages, system, tools, row, turn) if row["route"] == "ollama"
                       else self._responses_completion(messages, system, tools, turn, row))
             async with aclosing(source):
                 async for event in source:
@@ -499,6 +516,11 @@ class AsyncLLM(StatelessLLMInterface):
                 params["stream_options"] = {"include_usage": True}
             if row["capability"] != "supported":
                 params["temperature"] = self.temperature
+            activity = getattr(turn, "public_activity", None)
+            if activity:
+                activity("provider_wait", "")
+            if guard := getattr(turn,"before_submit",None):
+                guard()
             stream = await _metered_create(self.client.chat.completions.create, params, row)
             row["sent"] = row["mapped"]
             finish = None
@@ -583,7 +605,9 @@ class AsyncLLM(StatelessLLMInterface):
                 return
             category = ("connection" if isinstance(exc, APIConnectionError) else
                         "rate_limit" if isinstance(exc, RateLimitError) else "api_error")
-            yield _report_responses_failure(category, exc, status=getattr(exc, "status_code", None))
+            failure = _report_responses_failure(category, exc, status=getattr(exc, "status_code", None))
+            failure.model_rejected = stream is None and _model_rejection(exc)
+            yield failure
 
         finally:
             # make sure the stream is properly closed

@@ -20,8 +20,10 @@ function onPetCommand(listener) {
   return () => ipcRenderer.removeListener("pet-command", wrapped);
 }
 
+let firstConfig;
 const bridge = {
   getInitialConfig() {
+    if (firstConfig) return firstConfig;
     let bootstrapConfig = null;
     try {
       bootstrapConfig = ipcRenderer.sendSync("get-bootstrap-config");
@@ -29,11 +31,21 @@ const bridge = {
       console.warn("[pet-electron] Failed to read bootstrap config:", error);
     }
 
-    return {
+    firstConfig = {
       baseUrl: normalizeConfigValue(DEFAULT_BACKEND_BASE_URL, "http://127.0.0.1:23456"),
       wsUrl: normalizeConfigValue(DEFAULT_BACKEND_WS_URL, "ws://127.0.0.1:23456/client-ws"),
       ...(bootstrapConfig && typeof bootstrapConfig === "object" ? bootstrapConfig : {})
     };
+    return firstConfig;
+  },
+  getAvatarBytes(ticket) {
+    return ipcRenderer.invoke("avatar-bytes", ticket);
+  },
+  reportAvatarLost() {
+    ipcRenderer.send("avatar-lost");
+  },
+  reportAvatarResult(ticket, ok, reason) {
+    ipcRenderer.send("avatar-result", ticket, ok === true, reason);
   },
   reportFrontendState(payload) {
     ipcRenderer.send("pet-frontend-state", payload);

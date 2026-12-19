@@ -5,6 +5,8 @@ import "./owner-presentation.css";
 import { installAgentDesk } from "./agent-desk";
 import "./agent-desk.css";
 import "./history-reader.css";
+import { installWorkspace } from "./workspace";
+import "./workspace.css";
 
 // No import of preview-bridge / synthetic / qt.ts. No renderer until handshake.
 async function boot(): Promise<void> {
@@ -33,6 +35,7 @@ async function boot(): Promise<void> {
   installPresentationPreferences(window);
   await import("./work-panel/main");
   installAgentDesk(transport);
+  installWorkspace(transport);
 }
 
 void boot().catch(() => {

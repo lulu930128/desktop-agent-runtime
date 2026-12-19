@@ -1,0 +1,237 @@
+import "./life-panel.css";
+
+type Data = Record<string, unknown>;
+type Config = { zone:string;start:string;end:string;allDay:boolean;bases:string[];model:string;thinking:string;
+  tokens:number;minutes:number;limitTokens:boolean;limitTime:boolean };
+type Plan = {id:string;version:number;title:string;at:number;wake:boolean;cancelled:boolean;consumed?:string};
+type Job = {id:string;topic:string;outcome:string;state:string;updated:number;due:number;repeatDays:number;reason:string;address:string;planned:number};
+type Snapshot = {
+  actor:string;job?:string;config:Config;version:number;enabled:boolean;paused:boolean;globalPaused:boolean;reason:string;unknown?:string;
+  history:Job[];missed?:{job:string;stamp:number}[];current?:Job;locked?:{version:number;config:Config};plans:Record<string,Plan>;errors:string[];
+  models:{id:string;name:string;provider:string;levels:string[];selectable:boolean;reason?:string}[];
+  usage:{tokens:number;spent?:number;activeMs:number;externalMs:number;unknown:number;date:string;
+    recent:{model:string;reported?:string;phase:string;id:string;tokens?:number;rejected?:boolean;start:number;version:number}[]};
+};
+type Port = (actor:string,action:string,body:Data,write:boolean)=>Promise<Data>;
+const names:Record<string,string>={kuro_01:"Kuro",yumi_01:"Yuki"};
+const labels:Record<string,string>={handoff:"等待原工作完成",first:"首次活動",base:"基礎時間",event:"行事曆回訪",revisit:"自主預約",rest_until:"休息結束",
+  paused:"已暫停",rest:"休息",saved:"完成作品",source_unavailable:"來源暫不可用",context_exceeded:"輸入超限，本期未產生作品",shelve:"擱置",abandon:"放棄",cancelled:"取消",
+  tokens:"今日額度已用完",time:"今日時間已用完",window:"等候開窗",catch_up:"合併錯過的時段",chat:"等候聊天結束",
+  model_unavailable:"模型不可用，等待重新檢查",activity_space_unavailable:"等候角色磁碟",activity_revision_unavailable:"等候原稿",
+  choose:"選擇",write:"寫作",resume:"恢復",queued:"已排程",running:"活動中",blocked:"待處理",finishing:"收尾中",
+  invalid_preferences:"請確認模型、時間與額度",base_outside_window:"基礎時間必須在活動窗內",invalid_timezone:"請確認時區名稱",
+  life_version_changed:"設定已變動，請更新後再試",finish_receipt_first:"請等目前工作完成回執後再交接",MODEL_UNAVAILABLE:"模型不可用",
+  REJECTED:"未儲存，請確認工作進度、時間及模型權限",CONFLICT:"資料已變動，請更新後重試",INVALID:"請確認輸入格式",
+  OFFLINE:"主機離線",UNKNOWN:"結果未確認，請核對原操作回執",account_unavailable:"帳戶清單無法取得",not_authorized:"帳戶未開放",
+  unknown_capability:"能力未確認",invalid_time:"時間請使用 HH:mm",invalid_plan:"請輸入未來的時間與計畫名稱"};
+const label=(key:string)=>labels[key]||key;
+const time=(at:number,zone:string)=>new Date(at).toLocaleString("zh-TW",{timeZone:zone,month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+function node<K extends keyof HTMLElementTagNameMap>(tag:K,text="",cls=""){
+  const e=document.createElement(tag);e.className=cls;e.textContent=text;return e;
+}
+function btn(text:string,click:()=>unknown,cls=""){
+  const e=node("button",text,cls);e.type="button";e.onclick=()=>void click();return e;
+}
+function row(...items:(HTMLElement|string)[]){
+  const e=node("div","","lf-row");e.append(...items);return e;
+}
+function field(text:string,input:HTMLElement){
+  const e=node("label",text);e.append(input);return e;
+}
+function input(type:string,value:string|boolean|number){
+  const e=node("input");e.type=type;
+  if(typeof value==="boolean")e.checked=value;else e.value=String(value);
+  return e;
+}
+function select(items:string[][],value:string){
+  const e=node("select");for(const [id,title] of items)e.add(new Option(title,id));e.value=value;return e;
+}
+function dial(c:Config){
+  const box=node("div","","lf-day");
+  const pos=(t:string)=>Number(t.slice(0,2))*60+Number(t.slice(3));
+  const start=pos(c.start),end=pos(c.end);
+  for(let i=0;i<96;i++){
+    const minute=i*15;
+    const inside=c.allDay||(start<end?minute>=start&&minute<end:minute>=start||minute<end);
+    const mark=node("i","",inside?"lf-lit":"");
+    const ticks=c.bases.filter(t=>Math.floor(pos(t)/15)===i);
+    if(ticks.length){mark.className="lf-tick";mark.title=ticks.join(" · ");}
+    box.append(mark);
+  }
+  const scale=node("div","","lf-scale");
+  for(const h of ["00","06","12","18","24"])scale.append(node("span",h));
+  const wrap=node("div");wrap.append(box,scale);return wrap;
+}
+
+export function lifePanel(host:HTMLElement,call:Port,visit:(actor:string,id?:string)=>void){
+  const root=node("section","","lf"),message=node("div","","lf-status"),body=node("div","","lf-body");
+  message.setAttribute("role","status");
+  host.replaceChildren(root);
+  let data:Snapshot[]=[],busy=false,revision=0,filter="",period=7,anchor=new Date();
+  const tabs=row(btn("自主生活",overview),btn("角色行事曆",calendar),btn("原有工作",()=>original()),btn("更新",()=>load()));
+  root.append(tabs,message,body);
+  function original(){
+    body.replaceChildren(node("h3","原有工作"),node("p","管理單次、每日或每週自主活動，以及固定研究和討論。"));
+    for(const s of data)body.append(row(btn(names[s.actor]+" · 工作清單",()=>visit(s.actor)),node("small",s.enabled?"自主生活已啟用，請先停用再新增自主活動。":"可沿用原有工作")));
+  }
+  function error(e:unknown){message.textContent=label(e instanceof Error?e.message:"UNKNOWN");}
+  async function request(actor:string,action:string,args:Data={},write=false){
+    const r=await call(actor,action,args,write);
+    if(!r?.ok||r.actor&&r.actor!==actor)throw Error(String(r?.error||"UNKNOWN"));
+    return r;
+  }
+  async function load(after=overview,notice=""){
+    const version=++revision;
+    message.textContent="正在讀取角色排程…";
+    const rows:Snapshot[]=[],errors:string[]=[];
+    for(const actor of Object.keys(names)){
+      try{const result=await request(actor,"life");
+        if(result.actor!==actor)throw Error("IDENTITY");
+        rows.push(result as unknown as Snapshot);
+      }catch(e){errors.push(names[actor]+" · "+label(e instanceof Error?e.message:"UNKNOWN"));}
+      if(version!==revision||!root.parentNode)return;
+    }
+    data=rows;message.textContent=[notice,...errors].filter(Boolean).join("　");after();
+  }
+  async function write(s:Snapshot,action:string,args:Data,after=overview){
+    if(busy)return;
+    busy=true;body.inert=true;tabs.inert=true;message.textContent="等待主機回執…";
+    try{
+      await request(s.actor,action,args,true);
+      await load(after,action==="lifeExport"?"已匯出至角色 Calendar 目錄":"已儲存，已重新讀取排程");
+    }catch(e){error(e);}
+    finally{busy=false;body.inert=false;tabs.inert=false;}
+  }
+  function confirmAction(text:string,act:()=>unknown){
+    const box=row(node("strong",text),btn("確認",act,"lf-primary"),btn("返回",overview));
+    body.replaceChildren(box);
+  }
+  function overview(){
+    const grid=node("div","","lf-grid"),sum=data.reduce((v,s)=>v+s.usage.tokens,0);
+    body.replaceChildren(row(node("h3","今日節奏"),node("small",data.length+" 位角色 · 已知用量 "+sum.toLocaleString()+" tokens")),grid);
+    for(const s of data){
+      const c=s.config,u=s.usage,j=s.current,latest=s.history[0],card=node("section","","lf-card");
+      card.dataset.actor=s.actor;
+      const status=s.globalPaused?"角色已暫停":s.paused?"生活已暫停":!s.enabled?(s.job?"收尾中":j?"原排程":"未啟用"):s.unknown?"用量待核對":label(j?.state||"");
+      const control=(control:string)=>write(s,"lifeControl",{expected:s.version,control,...(control==="acknowledge"?{request:s.unknown}:{})});
+      const heading=row(node("h2",names[s.actor]),node("strong",status,"lf-tag"),btn("設定",()=>settings(s),"lf-settings"));
+      card.append(heading,node("small",c.zone+"　"+(c.allDay?"全天":c.start+" – "+c.end)),dial(c),node("div",c.bases.join("　"),"lf-bases"));
+      if(j)card.append(btn((s.enabled?label(s.reason):"原工作")+"　"+time(j.due,c.zone)+"  ›",()=>visit(s.actor,j.id),"lf-next"));
+      else card.append(node("p","尚未安排下一次活動"));
+      if(latest)card.append(node("div","上次 · "+time(latest.updated,c.zone)+"　"+label(latest.outcome||latest.state)));
+      const work=s.history.find(r=>r.address);
+      if(work)card.append(btn("最近作品 · "+work.topic,()=>visit(s.actor,work.id)));
+      const bar=node("progress");bar.max=c.tokens;bar.value=u.tokens;bar.setAttribute("aria-label","今日已知用量");
+      card.append(row(node("b",u.tokens.toLocaleString()+" / "+c.tokens.toLocaleString()),node("small",c.limitTokens?"軟額度":"僅觀察")),bar,
+        node("small","執行 "+(u.activeMs/1000).toFixed(1)+" 秒 · 來源等待 "+(u.externalMs/1000).toFixed(1)+" 秒 · 規劃 "+c.minutes+" 分"),
+        node("small","已選　"+(c.model||"尚未選擇")+"　· v"+s.version),
+        node("small","實際使用　"+(u.recent[0]?.reported||u.recent[0]?.model||"今日尚無請求")),
+        node("small","下次生效　"+(s.enabled?(s.locked?s.locked.config.model+"（本期鎖定）":c.model):"未啟用")));
+      if(s.enabled&&!s.models.some(m=>m.id===c.model&&m.selectable)){
+        const reason=s.models.find(m=>m.id===c.model)?.reason;
+        card.append(node("strong",reason?label(reason):"找不到已選模型，請核對供應商與本機服務。"));
+      }
+      if(s.errors.length)card.append(node("strong",s.errors.map(label).join(" · ")));
+      if(u.unknown)card.append(node("strong",u.unknown+" 筆用量不明，合計未包含這些請求"));
+      if(s.unknown)card.append(btn("核對用量",()=>confirmAction("請先核對 "+s.unknown+"。允許繼續後，此筆仍標為未知，可能超額。",()=>control("acknowledge"))));
+      const actions=row(btn("活動回執",()=>history(s)));
+      if(s.enabled)actions.append(btn(s.paused?"恢復":"暫停",()=>control(s.paused?"resume":"pause")),btn("停用",()=>confirmAction("停用 "+names[s.actor]+" 的後續活動，保留作品與紀錄。",()=>control("disable"))));
+      if(s.enabled)actions.append(btn("重設額度",()=>confirmAction("從現在重新計算今日可用時間與 tokens，保留原用量。這會增加今天可能使用的額度。",()=>control("reset"))));
+      if(u.spent!==undefined&&u.spent!==u.tokens)card.append(node("small","重設後用量 "+u.spent.toLocaleString()+" tokens"));
+      card.append(actions);grid.append(card);
+    }
+  }
+  function history(s:Snapshot){
+    body.replaceChildren(row(node("h3",names[s.actor]+" · 活動時間軸"),btn("返回",overview)));
+    for(const j of s.history)body.append(row(btn(time(j.updated,s.config.zone)+"　"+label(j.outcome||j.state),()=>visit(s.actor,j.id)),
+      node("span",j.topic||j.reason||""),node("small",j.address||""),node("small",j.planned?j.planned+" 分鐘計畫":"")));
+    body.append(node("h3","今日模型請求"));
+    for(const u of s.usage.recent)body.append(row(node("b",time(u.start,s.config.zone)+"　"+label(u.phase)),node("span",u.model+" · v"+u.version+"　"+(u.rejected?"請求遭拒":(u.tokens??"未知")+" tokens")),node("small",u.id)));
+  }
+  function settings(s:Snapshot){
+    const c=s.config,form=node("form","","lf-card"),legacy=!s.enabled&&s.current;
+    const model=select([["","請選擇模型"],...s.models.map(m=>[m.id,m.provider+" / "+m.name+(m.selectable?"":" · "+label(m.reason||"不可用"))])],c.model);
+    for(const [i,m] of s.models.entries())model.options[i+1].disabled=!m.selectable;
+    const effort=node("select"),zone=input("text",c.zone),start=input("time",c.start),end=input("time",c.end),all=input("checkbox",c.allDay),
+      bases=input("text",c.bases.join(", ")),minutes=input("number",c.minutes),tokens=input("number",c.tokens),
+      limitTime=input("checkbox",c.limitTime),limitTokens=input("checkbox",c.limitTokens),first=input("checkbox",false);
+    const preview=node("output"),save=btn(legacy?"轉入自主生活":s.enabled?"儲存設定":"儲存並啟用",()=>form.requestSubmit(),"lf-primary");
+    const labNote=node("small");
+    function levels(){
+      const local=model.value.startsWith("ollama:");
+      labNote.textContent=local
+        ?"地端自主探索 · 推理只用本機 Ollama，離線時等待。可查公開資料，檔案限自己的空間。搜尋詞會送往外部網站。"
+        :"選擇 Ollama 可使用地端自主探索。進行中的工作仍沿用原設定。";
+      effort.replaceChildren(new Option("模型預設","default"));
+      for(const l of s.models.find(m=>m.id===model.value)?.levels||[])effort.add(new Option(l,l));
+      if(model.value!==c.model&&model.value.startsWith("ollama:")&&[...effort.options].some(o=>o.value==="off"))effort.value="off";
+      if(model.value===c.model&&[...effort.options].some(o=>o.value===c.thinking))effort.value=c.thinking;
+    }
+    if(!c.model&&s.models.some(m=>m.selectable&&m.id==="ollama:qwen3.5:9b-q4_K_M")){
+      model.value="ollama:qwen3.5:9b-q4_K_M";
+    }
+    levels();model.onchange=levels;
+    function config():Config{return {model:model.value,thinking:effort.value,zone:zone.value.trim(),start:start.value,end:end.value,
+      allDay:all.checked,bases:bases.value.trim().split(/[,，、\s]+/),minutes:Number(minutes.value),tokens:Number(tokens.value),
+      limitTokens:limitTokens.checked,limitTime:limitTime.checked};}
+    let count=0;
+    async function update(){
+      clearTimeout(timer);const gen=++count;save.disabled=true;
+      if(!model.value){preview.textContent=s.models.some(m=>m.selectable)?"請先選擇可用模型":"無可用模型，請核對角色權限及提供服務的連線。";return;}
+      try{
+        const r=await request(s.actor,"lifePreview",{config:config(),first:first.checked});
+        if(gen===count){preview.textContent=(s.locked?"目前工作維持原模型 · 新時段參考 ":"下次 ")+time(Number(r.due),zone.value.trim())+" · "+label(String(r.reason));save.disabled=false;}
+      }catch(e){if(gen===count)preview.textContent=label(e instanceof Error?e.message:"UNKNOWN");}
+    }
+    form.onchange=()=>void update();
+    let timer=0;
+    form.oninput=()=>{save.disabled=true;count++;clearTimeout(timer);timer=window.setTimeout(()=>void update(),300);};
+    form.onsubmit=e=>{e.preventDefault();if(!save.disabled)void write(s,"lifeSave",{config:config(),expected:s.version,first:first.checked,...(legacy?{transfer:legacy.id}:{})});};
+    form.append(row(node("h3",names[s.actor]+" · 自主生活設定"),btn("返回",overview)),
+      node("small","已選 "+(c.model||"尚無")+"　·　"+(s.reason==="model_unavailable"?"更換後從未送出的步驟續接。":"進行中的工作沿用原版本。")),
+      row(field("模型",model),field("推理強度",effort)),labNote,node("h4","每日活動窗"),
+      row(field("時區",zone),field("開始",start),field("結束（不含）",end),field("全天",all)),
+      field("基礎喚醒時間，以逗號分隔",bases),node("h4","時間與用量"),
+      row(field("每日規劃（分鐘）",minutes),field("限制實際執行時間",limitTime)),
+      row(field("每日 tokens",tokens),field("啟用軟額度",limitTokens)),
+      node("small","單段可規劃 15–30 分鐘。軟額度達標後停止新請求，最後一筆可能超額。這不是金額上限。"));
+    if(!s.enabled)form.append(field("現在首次活動（窗外等到開窗）",first));
+    if(legacy)form.append(node("strong","轉入後將停止原追蹤 · "+time(legacy.due,c.zone)+"　"+(legacy.repeatDays?"每 "+legacy.repeatDays+" 天":"一次")));
+    form.append(preview,row(save,btn(legacy?"沿用原排程":"取消",overview)));body.replaceChildren(form);void update();
+  }
+  function calendar(){
+    const zone=Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const from=new Date(anchor);from.setHours(0,0,0,0);
+    if(period===7)from.setDate(from.getDate()-(from.getDay()+6)%7);
+    if(period===30)from.setDate(1);
+    const shift=(v:number)=>{const d=new Date(from);if(period===30)d.setMonth(d.getMonth()+v);else d.setDate(d.getDate()+period*v);return d;};
+    const until=shift(1),list:{at:number;el:HTMLElement}[]=[];
+    const who=select([["","合併檢視"],...data.map(s=>[s.actor,names[s.actor]])],filter);
+    who.onchange=()=>{filter=who.value;calendar();};
+    body.replaceChildren(row(who,...[1,7,30].map((v,i)=>btn(["日","週","月"][i],()=>{period=v;calendar();},period===v?"lf-primary":""))),
+      row(btn("上一期",()=>{anchor=shift(-1);calendar();}),btn("今天",()=>{anchor=new Date();calendar();}),btn("下一期",()=>{anchor=until;calendar();}),
+        node("small",from.toLocaleDateString()+" – "+new Date(+until-1).toLocaleDateString()+" · "+zone)));
+    for(const s of data.filter(s=>!filter||s.actor===filter)){
+      const add=(at:number,text:string,...buttons:HTMLElement[])=>{if(at>=+from&&at<+until)list.push({at,el:row(node("b",time(at,zone)),node("strong",names[s.actor]),node("span",text),...buttons)});};
+      const edit=(p?:Plan)=>{
+        const title=input("text",p?.title||""),when=input("datetime-local",""),wake=input("checkbox",p?.wake||false);
+        if(p){const d=new Date(p.at);when.value=new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16);}
+        const save=()=>{if(!when.value||!title.value.trim()){message.textContent="請輸入計畫及時間";return;}
+          void write(s,"lifePlan",{plan:{title:title.value,when:new Date(when.value).toISOString(),wake:wake.checked,...(p?{id:p.id,expected:p.version}:{})}},calendar);};
+        body.replaceChildren(node("h3",names[s.actor]+" · 個人計畫"),field("名稱",title),field(zone,when),field("需要喚醒回訪",wake),row(btn("儲存計畫",save,"lf-primary"),btn("返回",calendar)));
+      };
+      body.append(row(btn("＋ "+names[s.actor]+" 計畫",()=>edit()),btn("匯出 .ics",()=>write(s,"lifeExport",{},calendar))));
+      for(const p of Object.values(s.plans)){
+        if(p.cancelled){add(p.at,"已取消 · "+p.title);continue;}
+        add(p.at,(p.wake?"回訪":"計畫")+" · "+p.title,btn("改期",()=>edit(p)),btn("取消計畫",()=>confirmAction("取消「"+p.title+"」？",()=>write(s,"lifePlan",{plan:{id:p.id,expected:p.version,cancel:true}},calendar))));
+      }
+      for(const m of s.missed||[])add(m.stamp,"錯過時段 · 合併喚醒",btn("詳情",()=>visit(s.actor,m.job)));
+      if(s.current)add(s.current.due,"喚醒 · "+label(s.reason||s.current.state));
+      for(const j of s.history)add(j.updated,"實際 · "+label(j.outcome||j.state)+" "+j.topic,btn("詳情",()=>visit(s.actor,j.id)));
+    }
+    if(!list.length)body.append(node("p","這段時間沒有計畫或活動。"));
+    for(const r of list.sort((a,b)=>a.at-b.at))body.append(r.el);
+  }
+  void load();
+}
+

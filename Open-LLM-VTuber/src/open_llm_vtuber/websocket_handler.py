@@ -245,6 +245,8 @@ class WebSocketHandler:
                 if not uid:
                     raise RuntimeError("history_create_failed")
                 self._load_history_into_context(context, uid)
+                if self.desktop.gateway and identity["active_project_id"]:
+                    self.desktop.gateway.store.bind(identity["conf_uid"], uid, identity["active_project_id"])
                 self.pending_history_bootstrap.pop(client_uid, None)
                 response.update(type="new-history-created", history_uid=uid, messages=[], events=[])
             elif operation == "delete-history":
@@ -306,6 +308,12 @@ class WebSocketHandler:
 
     def _is_client_idle_for_switch(self, client_uid: str) -> tuple[bool, str]:
         self._prune_finished_tasks()
+        gateway = self.desktop.gateway
+        context = self.client_contexts.get(client_uid)
+        if gateway and context:
+            actor = context.character_config.conf_uid
+            if actor in gateway.active or actor in gateway.refreshing:
+                return False, "Actor is processing a workspace request."
 
         group = self.chat_group_manager.get_client_group(client_uid)
         if group and len(group.members) > 1:
@@ -1171,7 +1179,19 @@ class WebSocketHandler:
         self.pending_history_bootstrap.pop(client_uid, None)
         if client_uid in self.current_conversation_tasks:
             task = self.current_conversation_tasks[client_uid]
-            if task and not task.done():
+            gateway = self.desktop.gateway
+            if task and not task.done() and gateway and any(item[0] is task for item in gateway.active.values()):
+                # The old transport can go away. Keep the executor leased until
+                # its original operation settles, even if Qt reconnects first.
+                async def retire(owner):
+                    await asyncio.gather(task, return_exceptions=True)
+                    await owner.close()
+                    self.primary_outputs.pop(client_uid, None)
+                waiter = asyncio.create_task(retire(context))
+                gateway.detached.add(waiter)
+                waiter.add_done_callback(gateway.detached.discard)
+                context = None
+            elif task and not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
             self.current_conversation_tasks.pop(client_uid, None)
@@ -1267,6 +1287,8 @@ class WebSocketHandler:
                 )
                 return
             if not task or task.done() or data.get("speech_request_id", output.request_id) != output.request_id:
+                return
+            if output.identity and output.identity.get("history_uid") != context.history_uid:
                 return
             # A primary interrupt carries no spoken transcript. Never trust a
             # client-supplied string as an answer or save it to agent memory.
@@ -1396,6 +1418,13 @@ class WebSocketHandler:
                 # Only drain the closing task, never queue over an active turn.
                 await asyncio.gather(task, return_exceptions=True)
                 task = self.current_conversation_tasks.get(client_uid)
+            gateway = self.desktop.gateway
+            if not gateway and os.environ.get("KURO_PROJECTS_DIR"):
+                await websocket.send_text(json.dumps({"type": "error", "message": "workspace_unavailable"}))
+                return
+            if gateway and data.get("type") in ("text-input", "mic-audio-end"):
+                await gateway.qt(client_uid, data)
+                return
             if task and not task.done():
                 await websocket.send_text(json.dumps({"type": "error", "message": "Conversation turn is already active."}))
                 return
@@ -1428,6 +1457,10 @@ class WebSocketHandler:
                                 history_uid=context.history_uid or "")
                 executor.reviews = ToolReviews.paired(
                     executor.reviews, data.get("review_verifier"), identity, websocket.send_text)
+            if self.desktop.gateway:
+                from .agent_workspace.voice import bind_turn
+                bind_turn(self.desktop, output, actor=actor, history=context.history_uid,
+                          request=output.request_id, source="proactive", kind="proactive")
             output.speech_lock = self.desktop.speech
             output.playback_lock = self.desktop.playback
             self.primary_outputs[client_uid] = output

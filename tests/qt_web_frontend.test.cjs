@@ -251,7 +251,8 @@ test('every WorkPanelBridge method is explicitly bound', () => {
   const names=Array.from(declared.matchAll(/^  (\w+)\(/gm),m=>m[1]);
   const bridge=load('owner-bridge').makeOwnerBridge({call(){},on(){}});
   // The pinned original WorkPanelBridge is extended by HistoryBridge in the owner.
-  assert.deepEqual(Object.keys(bridge).sort(),[...names,'historyProjects'].sort());
+  assert.deepEqual(Object.keys(bridge).sort(),[...names,'historyProjects','onWorkspaceHistory','readAloud'].sort());
+  for (const method of ['onWorkspaceHistory','readAloud']) assert.equal(typeof bridge[method], 'function');
   assert.equal(typeof bridge.historyProjects, 'function');
 });
 

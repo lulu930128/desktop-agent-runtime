@@ -26,7 +26,7 @@ MODEL = ROOT / "Open-LLM-VTuber/cache/companion-e8f8c211"
 
 class Companion(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(dir=ROOT)
+        directory = tempfile.TemporaryDirectory(dir=os.environ.get('PROJECT_TEST_TEMP'))
         self.addCleanup(directory.cleanup)
         self.scratch = Path(directory.name)
         self.state = self.scratch / "source"

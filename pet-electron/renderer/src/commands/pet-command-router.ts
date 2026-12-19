@@ -41,7 +41,21 @@ export function bindPetCommands({
       return;
     }
 
-    if (payload.type === 'local-model-set') {
+    if (payload.type === "pet-native") {
+      renderer.previewNative(payload.id || "");
+    } else if (payload.type === "pet-preview") {
+      renderer.previewBeat(payload.beat || "");
+    } else if (payload.type === "pet-idle") {
+      renderer.idleEnabled = payload.enabled === true;
+    } else if (payload.type === "pet-effects") {
+      renderer.effectsEnabled = payload.enabled === true;
+    } else if (payload.type === "peer-speaking") {
+      renderer.peerSpeaking(payload.direction || 0);
+    } else if (payload.type === "avatar-home") {
+      renderer.resetAvatarView();
+    } else if (payload.type === "avatar-select" && payload.avatar) {
+      void renderer.selectAvatar(payload.avatar);
+    } else if (payload.type === 'local-model-set') {
       client.setPresentationModel(payload.presentation || null);
     } else if (payload.type === "stop-playback") {
       client.stopPlayback();

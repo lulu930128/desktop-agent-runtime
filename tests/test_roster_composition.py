@@ -66,6 +66,20 @@ class FileProfiles(unittest.TestCase):
         c.reload_profiles()
         self.project = NS(path=None, display_name="synthetic")
 
+    def test_persona_inputs_belong_only_to_the_selected_role(self):
+        from kuro_launcher.runtime_conf import _merge_character
+
+        base = dict(character_config=dict(persona_prompt="old", persona_prompt_path="old.txt",
+                                          persona_package_path="other.yaml", avatar="a.png"))
+        for own, expected in (
+            (dict(persona_package_path="research.yaml", persona_prompt="ignored"),
+             dict(persona_package_path="research.yaml")),
+            (dict(persona_prompt="local"), dict(persona_prompt="local")),
+            ({}, {}),
+        ):
+            role = _merge_character(base, dict(character_config=own))["character_config"]
+            self.assertEqual(role, dict(expected, avatar="a.png"))
+
     def test_disk_configuration_is_complete_and_partial_failure_is_visible(self):
         c = self.c
         runtime, _ = c._prepare_runtime_profile(c.selected_character(), self.project)

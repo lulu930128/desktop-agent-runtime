@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import time
 
 from loguru import logger
 from copy import deepcopy
@@ -125,29 +126,42 @@ class ToolSelection:
             bootstrap = {"type": "function", "function": {**descriptor, "parameters": schema, "strict": False}}
         return [bootstrap, *visible.values()]
 
+    def services(self, service=None):
+        return [name for name in self.manager.enabled_servers
+                if (not service or service == name)
+                and (not self.scope.project_tools or name in self.scope.project_tools
+                     or any(k.startswith(name + "::") for k in self.scope.project_tools))
+                and (not self.scope.omi_only or name == "omi-search")
+                and (not self.scope.local_only or name in (
+                    "project-workspace", "kuro-filesystem", "kuro-web", "document-parser", "media-parser"))]
+
     async def discover(self, arguments, policy):
         validate_arguments(DISCOVERY_SCHEMA, arguments)
-        services = [name for name in self.manager.enabled_servers
-                        if (not arguments.get("service") or arguments["service"] == name)
-                        and (not self.scope.omi_only or name == "omi-search")
-                        and (not self.scope.local_only or name in ("project-workspace", "kuro-filesystem", "kuro-web",
-                                                           "document-parser", "media-parser"))]
+        services = self.services(arguments.get("service"))
         if arguments.get("refresh"):
             await self.manager.refresh(services)
             self.refreshed = services
         else:
             await self.manager.refresh_changed(services)
         inventory = self.manager.inventory(policy)
+        if self.scope.project_tools:
+            inventory["tools"] = [r for r in inventory["tools"] if r["service"] in self.scope.project_tools
+                                  or r["name"] in self.scope.project_tools]
+            inventory["services"] = {s: v for s, v in inventory["services"].items() if s in services}
         rows = [r if self.scope.allows(r["name"], {}) else
                 dict(r, allowed=False, reason_code="turn_source_restricted") for r in inventory["tools"]]
         allowed = {r["name"] for r in rows if r["allowed"] or
                    (r["reason_code"] == "confirmation_required" and r["name"] in self.manager.tools)}
         self.names = [n for n in self.names if n in allowed]
+        service = arguments.get("service")
+        if service and service in services and self.manager.adapter:
+            peer = self.manager.adapter.discovery_results.get(service)
+            if getattr(peer, "retry_after", None) is not None:
+                return {"status": "unavailable", "services": {service: inventory["services"][service]},
+                        "loaded": list(self.names)}
         unavailable = []
         if "load" in arguments:
             requested = []
-            unavailable = []
-            service = arguments.get("service")
             for name in arguments["load"]:
                 # An owner-scoped wire name identifies the same tool as its canonical ID.
                 canonical = canonical_id(service, name) if service and name and "::" not in name else name
@@ -163,7 +177,6 @@ class ToolSelection:
                     retained = self.names
                 self.names = list(dict.fromkeys([*retained, *requested]))
         query = arguments.get("query", "").casefold().split()
-        service = arguments.get("service")
         detail = arguments.get("detail")
         compact = detail is not None
         available_only = arguments.get("available_only", compact)
@@ -361,21 +374,26 @@ class ToolManager:
             self.invalidate(service)
 
     async def refresh_changed(self, services=None):
-        changed = [s for s in self._dirty if services is None or s in services]
-        if changed:
-            await self.refresh(changed)
+        await self.refresh(services, changed_only=True)
 
-    async def refresh(self, services=None):
+    async def refresh(self, services=None, *, changed_only=False):
         if self.adapter is None:
             return
         async with self._refresh_lock:
+            services = self.enabled_servers if services is None else services
+            if changed_only:
+                # Recheck after taking the lock so concurrent inventory and
+                # chat requests share one recovery attempt for each owner.
+                now = time.monotonic()
+                due = {name for name, peer in self.adapter.discovery_results.items()
+                       if getattr(peer, "retry_after", None) is not None and peer.retry_after <= now}
+                services = [name for name in services if name in self._dirty or name in due]
+            if not services:
+                return
             # Build in isolation so readers never see a half-refreshed index.
             from .tool_adapter import ToolAdapter
             adapter = ToolAdapter(self.adapter.server_registery)
             adapter.schema_profile = self.adapter.schema_profile
-            services = self.enabled_servers if services is None else services
-            if not services:
-                return
             pending = dict(self._dirty)
             _, updated = await adapter.get_server_and_tool_info(services)
             # Keep other owners' snapshots when refreshing a single service.

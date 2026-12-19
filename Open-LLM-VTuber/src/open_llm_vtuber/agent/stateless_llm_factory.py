@@ -22,6 +22,11 @@ class LLMFactory:
             from kuro_launcher.agent_profiles import validate_local_provider
             validate_local_provider(llm_provider, kwargs)
         llm = LLMFactory._create_llm(llm_provider, **kwargs)
+        if llm_provider == "ollama_llm" and not local_only:
+            from kuro_launcher.local_chat_models import CONTEXT, ORIGIN
+            if llm.model in CONTEXT and llm.base_url.rstrip("/") == ORIGIN + "/v1":
+                llm.require_local(llm_provider)
+                llm.desktop_context = CONTEXT[llm.model]
         if local_only:
             if llm_provider == "llama_cpp_llm":
                 llm.local_evidence = {"state": "in_process"}

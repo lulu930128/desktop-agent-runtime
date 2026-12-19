@@ -4,7 +4,7 @@ const { withTimeout } = require("./pet-status");
 const PET_ACTIONS = new Set([
   "set-playback", "preview-voice", "preview-controls", "stop-preview",
   "show-pet", "hide-pet", "move-next-display", "reset-pet-position", "arrange-pet", "restore-placement",
-  "set-game-mode", "toggle-game-mode", "set-force-ignore-mouse",
+  "set-game-mode", "toggle-game-mode", "set-force-ignore-mouse", "set-appearance",
   "set-outfit", "set-expression", "play-motion", "set-presentation",
   "set-live2d-inspector", "set-live2d-debug-overlay", "toggle-live2d-inspector",
   "toggle-live2d-debug-overlay", "reload-frontend", "stop-playback",
@@ -62,9 +62,11 @@ function startControlServer({
 }) {
   const legacy = { readRendererStatus, readLive2DInspectorSnapshot, captureLive2DPreview, getShellStatus,
     handleControlAction, applyRendererBackendConfig };
-  async function readControlState({ readRendererStatus }) {
-    const renderer = await withTimeout(Promise.resolve().then(readRendererStatus), 350, { available: false });
-    return { renderer: renderer || { available: false } };
+  async function readControlState({ readRendererStatus, getShellStatus }, includeShell = false) {
+    const state = await withTimeout(Promise.resolve().then(() => readRendererStatus(includeShell)), 350, null);
+    // The inspector is local evidence, not part of the public renderer payload.
+    const { transform, ...renderer } = state || { available: false };
+    return { renderer, shell: includeShell ? getShellStatus(transform ?? null) : null };
   }
   if (!["127.0.0.1", "::1", "localhost"].includes(host)) throw new Error("Pet control requires loopback");
   const server = http.createServer(async (req, res) => {
@@ -82,12 +84,12 @@ function startControlServer({
       if (body.expectedPresentation && body.expectedPresentation !== getShellStatus().presentationInstance)
         return writeJson(res, 409, { ok: false, error: "stale-presentation" });
       if (req.method === "GET" && requestUrl.pathname === "/status") {
-        const state = await readControlState(pet);
+        const { renderer, shell } = await readControlState(pet, true);
         writeJson(res, 200, {
           ok: true,
-          ...getShellStatus(),
-          ...(agentSummary ? { agents: agentSummary() } : {}),
-          ...state
+          ...shell,
+          ...(agentSummary ? { agents: agentSummary(shell) } : {}),
+          renderer
         });
         return;
       }
@@ -150,14 +152,25 @@ function startControlServer({
           writeJson(res, 400, { ok: false, error: "pet-action-not-allowed" });
           return;
         }
+        if (action === "set-appearance") {
+          // Never authorize a write via the fleet's implicit first actor.
+          const shell = getShellStatus();
+          if (!payload.agentId || payload.agentId !== shell.agentId ||
+              !payload.expectedPresentation || payload.expectedPresentation !== shell.presentationInstance ||
+              !payload.expectedInstanceId || payload.expectedInstanceId !== shell.instanceId ||
+              requestUrl.searchParams.getAll("agent_id").some(value => value !== payload.agentId)) {
+            return writeJson(res, 409, { ok: false, error: "PET_IDENTITY_MISMATCH" });
+          }
+        }
         const result = await handleControlAction(action, payload);
-        const state = await readControlState(pet);
+        const { renderer, shell } = await readControlState(pet, action === "set-appearance");
         writeJson(res, 200, {
           ok: Boolean(result && result.ok),
           message: result && result.ok ? `command ${action} dispatched` : result?.error || "command failed",
           action,
           result,
-          ...state
+          ...(shell ? { actual: { appearance: shell.appearance } } : {}),
+          renderer
         });
         return;
       }

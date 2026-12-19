@@ -1,5 +1,4 @@
 """Isolated persistent work, signatures, evidence and recovery. No live grants."""
-import json
 from pathlib import Path
 from types import SimpleNamespace
 import tempfile
@@ -356,6 +355,14 @@ class WorkTests(WorkFixture):
         self.assertEqual(self.db.job(other)["parent"], first)
         self.finish(other, text="second-hand [P.S1.1]", priorCitations=["P.S1.1"])
         self.db.complete(self.db.job(other), [])
+        from open_llm_vtuber.agent_workspace import web_observation as archive
+        record = archive._revision(self.db, "b", other)
+        self.assertEqual(record["sources"][0]["by"], "a")
+        self.assertEqual(record["sources"][0]["label"], "P.S1.1")
+        self.assertEqual(record["sources"][0]["ref"], paper["ref"])
+        self.assertNotIn("result [S1.1]", str(record))
+        with self.assertRaises(WorkError):
+            archive._revision(self.db, "b", first)
         recent = self.create()
         self.finish(recent, text="newer")
         self.db.complete(self.db.job(recent), [])

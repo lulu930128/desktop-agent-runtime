@@ -15,6 +15,7 @@ function validIdentity(v: unknown): v is Identity {
 export class OwnerTransport {
   identity: Identity | null = null;
   effort = "";
+  workspaceRequest = "";
   private sequence = 0;
   private session = crypto.randomUUID();
   private pending = new Map<string, {expected: Identity | null; method: string; done(value: RecordValue): void; timer: ReturnType<typeof setTimeout>}>();
@@ -37,6 +38,7 @@ export class OwnerTransport {
     if (changed) {
       this.lastData = null;
       this.effort = "";
+      this.workspaceRequest = "";
       this.notify("onIdentityChange", identity);
     }
   }
@@ -99,7 +101,7 @@ export class OwnerTransport {
   private event(raw: string): void {
     let event: any;
     try { event = JSON.parse(raw); } catch { return; }
-    if (event?.contract !== contract || !validIdentity(event.identity) || !["onState", "onData", "onChatState", "onWindowState", "onAgentWork", "onAgentStatus"].includes(event.name)) return;
+    if (event?.contract !== contract || !validIdentity(event.identity) || !["onState", "onData", "onChatState", "onWindowState", "onAgentWork", "onAgentStatus", "onWorkspaceChange"].includes(event.name)) return;
     if (this.identity && event.identity.revision < this.identity.revision) return;
     this.adoptIdentity(event.identity);
     if (event.name === "onData") {
@@ -196,6 +198,8 @@ export function createHistoryListReader(t: OwnerTransport, readyTimeout = 30000)
 
 export type HistoryBridge = WorkPanelBridge & {
   historyProjects(expected: Identity, payload: RecordValue): Promise<any>;
+  onWorkspaceHistory(callback: (value: any) => void): void;
+  readAloud(messageId: string): void;
 };
 
 export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
@@ -205,6 +209,8 @@ export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
     const level = t.effort;
     const scope = t.identity;
     const result = await call(method, level ? {...payload, reasoning_effort:level} : payload);
+    if (result.ok && result.request && (same(scope,t.identity) || result.createdHistory))
+      t.notify("onWorkspaceSubmitted",result.request);
     if (level && (result.ok || result.unknownResult) && same(scope,t.identity) && level === t.effort) {
       t.effort = "";
       t.notify("onEffortReset", null);
@@ -235,17 +241,24 @@ export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
     getChatState: () => call("getChatState"), getChatHistory: () => call("getChatHistory"),
     getProfile: () => call("getProfile"), applyProfile: payload => call("applyProfile", payload),
     getHistories,
+    onWorkspaceHistory: cb => { t.on("onWorkspaceHistory", cb); },
+    readAloud: messageId => t.notify("onReadAloud", messageId),
     historyProjects: (expected, payload) => same(expected, t.identity)
       ? call("historyProjects", payload) : Promise.resolve(failure("stale_context")),
     createHistory: () => call("createHistory"), selectHistory: historyUid => call("selectHistory", {historyUid}),
     deleteHistory: (historyUid, historyTitle = "") => call("deleteHistory", {historyUid, historyTitle}),
     getMemories: () => call("getMemories"), memoryAction: (action, payload = {}) => call("memoryAction", {action, payload}),
     getTools: () => call("getTools"), sendText: (text, attachments) => {
+      if (t.workspaceRequest) return Promise.resolve(failure("這段對話仍有工作進行中，請等候回執。"));
       const rejected = attachmentError(attachments);
       return rejected ? Promise.resolve(failure(rejected)) : submit("sendText", {text, attachments});
     },
     refreshMail: () => call("refreshMail"), getMailMessage: messageId => call("getMailMessage", {messageId}),
     control: (action, payload = {}) => {
+      if (action==="interrupt" && t.workspaceRequest) {
+        return call("workspace",{op:"stop",id:crypto.randomUUID(),
+          args:{actor:t.identity.actor,request:t.workspaceRequest}});
+      }
       const prepared = presentationControl(action, payload);
       return prepared === null ? Promise.resolve(failure("presentation_payload_invalid")) : (action === "mic-submit" ? submit : call)("control", {action, payload: prepared});
     },

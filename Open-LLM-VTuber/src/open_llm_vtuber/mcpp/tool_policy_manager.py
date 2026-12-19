@@ -90,6 +90,19 @@ class ToolPolicy:
             return ToolPolicyDecision(False, "blocked", "Invalid policy configuration or arguments.", "invalid_policy_config")
         canonical = legacy_canonical(tool_name)
         server_id, wire_name = split_identity(canonical)
+        if server_id in ("project-workspace","kuro-filesystem","document-parser","media-parser"):
+            # Includes batched paths and SQLite inspection, regardless of slash convention.
+            def reserved(value):
+                if isinstance(value,dict):
+                    return any(reserved(v) for k,v in value.items() if k not in ("text","content"))
+                if isinstance(value,list):
+                    return any(map(reserved,value))
+                if isinstance(value,str):
+                    parts = value.replace("\\","/").casefold().split("/")
+                    return any(p.rstrip(" .")=="agent-work" or p.startswith(("workspace.sqlite3","workspace.workspace.sqlite3")) for p in parts)
+                return False
+            if reserved(args):
+                return ToolPolicyDecision(False,"blocked","Private workspace journal.","private_journal")
         if server_id in HTTP_READ_TOOLS:
             if wire_name not in HTTP_READ_TOOLS[server_id]:
                 return ToolPolicyDecision(False, "blocked", "HTTP tool is outside the public read-only subset.", "http_tool_denied")
@@ -122,6 +135,11 @@ class ToolPolicy:
             return ToolPolicyDecision(False, "blocked", "Disabled by user setting.", "tool_disabled")
         if tool_cfg.get("mode") == "owner" and server_id in self.owner_services:
             decision = ToolPolicyDecision(True, "allowed", "Authorized service; invocation subject to owner policy.", "owner_authorized")
+        elif (tool_cfg.get("mode") == "actor_space" and canonical in self.tools
+              and server_id == "kuro-filesystem"
+              and wire_name in {"create_personal_folder", "save_personal_file", "move_personal_file",
+                                 "create_my_plan", "reschedule_my_plan", "cancel_my_plan"}):
+            decision = ToolPolicyDecision(True, "allowed", "Scoped to the current actor's personal folder.", "actor_space")
         else:
             decision = mode_decision(tool_cfg.get("mode", self.default_mode))
         if decision.reason_code == "confirmation_required" and reviewed:

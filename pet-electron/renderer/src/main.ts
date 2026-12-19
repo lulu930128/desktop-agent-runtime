@@ -7,7 +7,7 @@ import { bindModelPointerControls } from "./interaction/model-pointer-controls";
 import { PetRenderSurfaceController } from "./live2d/pet-render-surface-controller";
 import { resolveInitialZoomScale } from "./model-zoom";
 
-const RENDERER_BUILD_TAG = "fixed-desktop-shell-v1";
+const RENDERER_BUILD_TAG = "pet-surface-3d-v1";
 const DEFAULT_OUTFIT_PARAMETER_ID = "Param10";
 console.info("[pet-renderer] boot", { build: RENDERER_BUILD_TAG });
 
@@ -94,8 +94,10 @@ const renderSurface = new PetRenderSurfaceController(surfaceElement, {
   anchorScreenPoint: initialConfig.petAnchor || null,
   transformRevision: Number(initialConfig.petTransformRevision) || 1
 });
-const renderer = new PetLive2DRenderer(canvas, RENDERER_BUILD_TAG);
+const renderer = new PetLive2DRenderer(canvas, RENDERER_BUILD_TAG, Boolean(initialConfig.avatar));
 live2dRenderer = renderer;
+renderer.effectsEnabled = initialConfig.petEffects !== false;
+renderer.idleEnabled = initialConfig.petIdle !== false;
 renderer.setBeforeFrameListener(() => {
   renderSurface.flushPending();
 });
@@ -158,6 +160,7 @@ const initialExpression = initialConfig.expression || {};
 const initialExpressionId = String(initialExpression.expressionId || "neutral");
 const initialExpressionLabel = String(initialExpression.expressionLabel || "一般");
 const initialExpressionParameters = initialExpression.parameters || {};
+if (initialExpressionId !== "neutral") renderer.setExpressionId(initialExpressionId);
 renderer.setExpressionParameters(initialExpressionParameters);
 const client = new BackendClient(
   {
@@ -213,6 +216,7 @@ reportState({
   live2dInspectorOverlayEnabled: renderer.isInspectorOverlayEnabled()
 });
 client.setPresentationModel(initialConfig.presentation || null);
+if (initialConfig.avatar) void renderer.selectAvatar(initialConfig.avatar);
 client.setPlaybackVolume(initialConfig.playback?.volume ?? 50, initialConfig.playback?.revision ?? 0);
 window.__kuroPetPlayback = command => {
   if (command?.action === "set-playback") {

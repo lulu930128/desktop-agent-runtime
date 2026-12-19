@@ -11,7 +11,7 @@ from open_llm_vtuber.mcpp.tool_catalog_manager import ToolCatalog
 from open_llm_vtuber.mcpp.tool_manager import ToolManager
 from open_llm_vtuber.mcpp.types import FormattedTool, ToolCallObject
 
-MODELS = ("gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna")
+MODELS = ("gpt-6.3-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna")
 QUESTION = ("應該不只吧，我是說像可以查我本機檔案的工具，還有看外網的工具，"
             "還有可以看我日文/英文學習狀況的工具")
 AVAILABLE = [
@@ -61,12 +61,14 @@ class ToolInventoryRegression(unittest.TestCase):
         self.assertIn("project-workspace::read_file", prompt)
         self.assertIn("multi_tool_use.parallel", prompt)
 
-    def test_launcher_four_real_model_ids_and_default(self):
+    def test_launcher_manual_random_bootstrap_and_work_models(self):
         settings = yaml.safe_load((Path(__file__).resolve().parents[2]
                                    / "kuro_launcher.settings.yaml").read_text(encoding="utf-8"))
         selection = settings["llm"]["openai"]
         self.assertEqual(tuple(selection["models"]), MODELS)
-        self.assertEqual(selection["default_model"], "gpt-6-luna")
+        self.assertEqual(selection["default_model"], "gpt-6.3-astra")
+        self.assertEqual(selection["work_default_model"], "gpt-6-luna")
+        self.assertEqual(tuple(selection["random_models"]), MODELS[:-1])
 
 
 class FakeStream:
@@ -139,8 +141,11 @@ class ResponsesAdapterRegression(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(stream.closed)
                 params = fake_create.call_args.kwargs
                 self.assertEqual(params["model"], model)
-                self.assertEqual(params["reasoning"]["effort"],
-                                 "low" if model in MODELS[:2] else "none")
+                if model == "gpt-6.3-astra":
+                    self.assertNotIn("reasoning", params)
+                else:
+                    self.assertEqual(params["reasoning"]["effort"],
+                                     "low" if model in MODELS[1:3] else "none")
                 self.assertFalse(params["store"])
                 self.assertNotIn("temperature", params)
                 self.assertEqual(params["tools"][0]["strict"], False)

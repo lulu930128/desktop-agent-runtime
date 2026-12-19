@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+from dataclasses import replace
 
 from .memory_profile import LocalProfile
 
@@ -71,17 +73,31 @@ def fuse(scores, dense):
 def ranked_excerpts(ranker, query, candidates):
     """Keep the best contextual matches, with a prior from first-stage retrieval."""
     import math
-    from dataclasses import replace
 
     if not candidates:
         return []
     logits = ranker.score(query, [hit.content for hit in candidates])
     # Use relative evidence, not a threshold that presumes calibrated logits
     # across languages. No model is allowed to invent a snippet or its scope.
-    # Keep a modest rank prior. The first-stage vector and lexical scores
-    # have already selected the candidates; counting their full influence
-    # again discarded useful second sources in multi-evidence queries.
-    weighted = [logit - 0.5 * math.log1p(i) for i, logit in enumerate(logits)]
+    # When multiple events are similarly relevant, a rank prior can hide
+    # the evidence needed for a second hop. Otherwise give a bounded boost
+    # to a conversation region supported by other eligible nearby turns.
+    best = max(logits)
+    competitive = sum(value > best - 2 for value in logits) >= 4
+    weighted = []
+    for i, (hit, value) in enumerate(zip(candidates, logits)):
+        if competitive:
+            weighted.append(value)
+            continue
+        neighbours = set()
+        for other, score in zip(candidates, logits):
+            if (other is not hit and _same_context(hit, other)
+                    and abs(other.message_index - hit.message_index) <= 12
+                    and score >= best - 6 and (not hit.turn_id or other.turn_id != hit.turn_id)):
+                neighbours.add(other.turn_id or other.message_index)
+                if len(neighbours) == 3:
+                    break
+        weighted.append(value - 0.5 * math.log1p(i) + math.log1p(len(neighbours)))
     strongest = max(weighted)
     result = [
         replace(hit, score=math.exp(value - strongest))
@@ -89,3 +105,46 @@ def ranked_excerpts(ranker, query, candidates):
         if value >= strongest - 6
     ]
     return sorted(result, key=lambda hit: hit.score, reverse=True)
+
+
+def _same_context(a, b):
+    return (a.conf_uid, a.history_uid, a.project_id) == (b.conf_uid, b.history_uid, b.project_id)
+
+
+def with_reply(ranked, candidates, originals, limit):
+    """Keep a highly ranked question with its immediately following self-report.
+
+    Only use a turn already in the authorized candidate pool. Never invent a
+    speaker by splitting a flattened excerpt or treating a model claim as a reply.
+    """
+    if not ranked or limit < 2:
+        return ranked
+    question = ranked[0]
+    if (question.role != "episode" or not question.turn_id or not question.source_span
+            or not re.search(r'[?？][\s”\]）)"」』]*$', question.content)):
+        return ranked
+    start = question.source_span[-1] + 1
+    for item in candidates:
+        if (not item.turn_id or item.turn_id == question.turn_id or not _same_context(item, question)
+                or (item.source_span[0] if item.source_span else item.message_index) != start):
+            continue
+        def same_turn(hit):
+            return _same_context(item, hit) and item.turn_id == hit.turn_id
+        if any(same_turn(hit) for hit in ranked[:limit]):
+            return ranked
+        if item.role == "episode":
+            # A four-message continuation has a different turn ID for the
+            # first pair. Do not attribute that pair to the last speaker.
+            if item.source_span != (start, start + 1):
+                continue
+            source = next((hit for hit in originals if same_turn(hit) and hit.role == "episode"
+                           and hit.source_span == item.source_span), None)
+            lines = source.content.splitlines() if source else []
+            if len(lines) != 2 or not lines[0].startswith("user: ") or not lines[1].startswith("assistant claim: "):
+                continue
+            item = replace(item, content=lines[0][6:], role="user", message_index=start, source_span=())
+        elif item.role not in ("user", "human"):
+            continue
+        return [question, replace(item, score=ranked[1].score if len(ranked) > 1 else question.score),
+                *(hit for hit in ranked[1:] if not same_turn(hit))]
+    return ranked

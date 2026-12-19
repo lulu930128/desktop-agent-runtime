@@ -1,8 +1,12 @@
+import type { AvatarSelection } from "../env";
+import type { AvatarStage } from "../avatar3d/stage";
 import { CubismFramework, Option } from "@framework/live2dcubismframework";
 import { CubismMatrix44 } from "@framework/math/cubismmatrix44";
 import { CubismWebGLOffscreenManager } from "@framework/rendering/cubismoffscreenmanager";
 import * as LAppDefine from "./lappdefine";
 import { LAppModel } from "./lappmodel";
+import { PetEffects } from "./pet-effects";
+import { kuroContact } from "./kuro-idle";
 import { LAppPal } from "./lapppal";
 import { LAppSubdelegate } from "./lappsubdelegate";
 import {
@@ -130,7 +134,18 @@ function clampDragPoint(value: number): number {
 export class PetLive2DRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly rendererBuild: string;
-  private readonly subdelegate: LAppSubdelegate;
+  // One actor owns the transform, input and frame clock across both surfaces.
+  // The second WebGL context is created only when a second format is selected.
+  private subdelegate: LAppSubdelegate | null = null;
+  private avatar: AvatarStage | null = null;
+  private selection = 0;
+  private speechEmotion: string | null = null;
+  private lipSync = 0;
+  public effectsEnabled = true;
+  public idleEnabled = true;
+  private effects?: PetEffects;
+  private lastDrag?: { x: number; y: number; at: number };
+  private dragImpulse = 0;
   private readonly hitTester: Live2DHitTester;
   private readonly debugOverlay: Live2DDebugOverlay;
   private model: LAppModel | null;
@@ -170,14 +185,9 @@ export class PetLive2DRenderer {
   private modelEnvelopeListener: ((update: PetModelEnvelopeUpdate) => void) | null;
   private beforeFrameListener: (() => void) | null;
 
-  public constructor(canvas: HTMLCanvasElement, rendererBuild = "unknown") {
-    ensureCubismReady();
+  public constructor(canvas: HTMLCanvasElement, rendererBuild = "unknown", private deferLive2D = false) {
     this.canvas = canvas;
     this.rendererBuild = String(rendererBuild || "unknown");
-    this.subdelegate = new LAppSubdelegate(canvas);
-    if (!this.subdelegate.initialize()) {
-      throw new Error("Unable to initialize Live2D WebGL context.");
-    }
 
     this.hitTester = new Live2DHitTester();
     this.debugOverlay = new Live2DDebugOverlay(canvas);
@@ -236,6 +246,79 @@ export class PetLive2DRenderer {
     this.start();
   }
 
+  public async selectAvatar(choice: AvatarSelection): Promise<void> {
+    const revision = ++this.selection;
+    let candidate: AvatarStage | null = null;
+    let reason = choice.kind === "live2d" ? "live2d" : "module";
+    try {
+      if (choice.kind === "live2d") {
+        this.resumeLive2D();
+        // Keep the current avatar responsive until the local Cubism model is ready.
+        const deadline = performance.now() + 20000;
+        while (!this.getReadyModel() && performance.now() < deadline) {
+          if (this.disposed || this.selection !== revision) return;
+          await new Promise(resolve => window.setTimeout(resolve, 60));
+        }
+        if (this.disposed || this.selection !== revision) return;
+        if (!this.getReadyModel()) {
+          // Discard a failed fetch/setup before a later explicit retry. The
+          // currently active 3D canvas remains mounted throughout.
+          if (this.avatar) this.releaseCurrentModel();
+          throw new Error("live2d-unavailable");
+        }
+      } else {
+        const { AvatarStage } = await import("../avatar3d/stage");
+        if (this.disposed || this.selection !== revision) return;
+        reason = "file";
+        const bytes = choice.kind === "demo" ? null : await window.kuroPetElectron.getAvatarBytes(choice.ticket);
+        if (choice.kind !== "demo" && !bytes) throw new Error("avatar-file");
+        if (this.disposed || this.selection !== revision) return;
+        reason = "format";
+        candidate = await AvatarStage.prepare(choice.kind, bytes);
+        reason = "render";
+      }
+      if (this.disposed || this.selection !== revision) return;
+      const previous = this.avatar;
+      if (candidate) {
+        const view = getActualCanvasViewportBounds(this.canvas);
+        if (!view) throw new Error("avatar-viewport");
+        this.frame3D(candidate, performance.now(), view);
+        this.canvas.insertAdjacentElement("afterend", candidate.canvas);
+      }
+      this.avatar = candidate;
+      candidate = null;
+      this.canvas.style.opacity = this.avatar ? "0" : "";
+      this.lastReportedModelScreenBounds = this.latestModelScreenBounds = null;
+      this.lastModelEnvelopeReportedAtMs = 0;
+      this.bumpActivity(1200);
+      previous?.dispose();
+      window.kuroPetElectron.reportAvatarResult(choice.ticket, true);
+    } catch (error) {
+      if (this.disposed || this.selection !== revision) return;
+      if (error instanceof Error && error.message === "avatar-gpu") reason = "gpu";
+      window.kuroPetElectron.reportAvatarResult(choice.ticket, false, reason);
+      if (!this.avatar) this.resumeLive2D();
+    } finally {
+      candidate?.dispose();
+    }
+  }
+
+  private resumeLive2D() {
+    this.deferLive2D = false;
+    const model = this.modelDescriptor;
+    if (!this.model && model) this.loadModel(model.modelUrl, model.sizeHint);
+    this.model?.performance.setActivity(this.aiState);
+    this.model?.setExternalLipSyncValue(this.lipSync);
+  }
+
+  private frame3D(stage: AvatarStage, time: number, viewport: CanvasViewportBounds) {
+    return stage.frame({
+      time, viewport, anchor: this.anchorScreenPoint, zoom: this.zoomScale,
+      expression: this.expressionId || "neutral", speech: this.speechEmotion,
+      activity: this.aiState, lip: this.lipSync
+    });
+  }
+
   public loadModel(modelUrl: string, scaleWidth: number): void {
     const normalizedScale = Number.isFinite(scaleWidth) && scaleWidth > 0 ? scaleWidth : 1.8;
     console.info("[pet-renderer] PetLive2DRenderer.loadModel()", {
@@ -249,6 +332,13 @@ export class PetLive2DRenderer {
       sizeHint: normalizedScale
     };
     this.modelDescriptor = descriptor;
+    if (this.deferLive2D) return;
+    if (!this.subdelegate) {
+      ensureCubismReady();
+      const delegate = new LAppSubdelegate(this.canvas);
+      if (!delegate.initialize()) throw new Error("Unable to initialize Live2D WebGL context.");
+      this.subdelegate = delegate;
+    }
     this.stablePlacementBounds = null;
     this.dynamicVisualBounds = null;
     this.dynamicVisualBoundsMeasuredAtMs = 0;
@@ -329,6 +419,8 @@ export class PetLive2DRenderer {
   }
 
   public beginAnchorDrag(screenX: number, screenY: number): void {
+    this.lastDrag = {x:screenX,y:screenY,at:performance.now()};
+    this.dragImpulse = 0;
     this.dragTelemetry.sessionId += 1;
     this.dragTelemetry.startedAt = Date.now();
     this.dragTelemetry.startTransformRevision = this.transformRevision;
@@ -346,6 +438,16 @@ export class PetLive2DRenderer {
       this.beginAnchorDrag(screenX, screenY);
     }
 
+    const last = this.lastDrag;
+    if (last && this.model?.kuroIdle && !this.avatar) {
+      const at = performance.now();
+      const dt = Math.max(8, at - last.at);
+      const dx = screenX - last.x;
+      const velocity = Math.hypot(dx, screenY - last.y) / dt;
+      const impulse = Math.min(1, velocity / 2.4) * (Math.sign(dx) || Math.sign(this.dragImpulse) || 1);
+      this.dragImpulse = Math.abs(impulse) > Math.abs(this.dragImpulse) ? impulse : this.dragImpulse * Math.exp(-dt/420);
+      this.lastDrag = {x:screenX,y:screenY,at};
+    }
     const drag = this.anchorDrag;
     if (!drag) {
       return this.getAnchorScreenPoint();
@@ -362,6 +464,11 @@ export class PetLive2DRenderer {
     if (!this.anchorDrag) {
       return;
     }
+    if (reason === "pointerup" && this.lastDrag && !this.avatar && this.idleEnabled) {
+      const force = this.dragImpulse * Math.exp(-(performance.now() - this.lastDrag.at)/420);
+      this.model?.kuroIdle?.landed(force);
+    }
+    this.lastDrag = undefined;
     this.dragTelemetry.lastFinishReason = reason;
     if (reason === "lostpointercapture") {
       this.dragTelemetry.lostPointerCaptureCount += 1;
@@ -452,6 +559,9 @@ export class PetLive2DRenderer {
       frameViewportBounds === undefined
         ? getActualCanvasViewportBounds(this.canvas)
         : frameViewportBounds;
+    const avatar = this.avatar?.snapshot();
+    if (avatar) readyModel = null;
+    const renderedCanvas = this.avatar?.canvas || this.canvas;
     const resolvedBounds =
       modelBounds === undefined && readyModel
         ? this.dynamicVisualBounds || this.measureDrawableBounds(readyModel)
@@ -461,7 +571,8 @@ export class PetLive2DRenderer {
       : null;
 
     return {
-      ready: Boolean(readyModel),
+      ready: avatar ? Boolean(this.latestModelScreenBounds) : Boolean(readyModel),
+      avatar,
       rendererBuild: this.rendererBuild,
       transformRevision: this.transformRevision,
       overlayEnabled: this.debugOverlay.isEnabled(),
@@ -486,8 +597,8 @@ export class PetLive2DRenderer {
         : null,
       anchorScreenPoint: { ...this.anchorScreenPoint },
       canvas: {
-        width: this.canvas.width,
-        height: this.canvas.height,
+        width: renderedCanvas.width,
+        height: renderedCanvas.height,
         clientWidth: Math.max(0, rect.width || this.canvas.clientWidth || 0),
         clientHeight: Math.max(0, rect.height || this.canvas.clientHeight || 0),
         devicePixelRatio: window.devicePixelRatio || 1
@@ -497,14 +608,14 @@ export class PetLive2DRenderer {
         measuredFps: Number(this.measuredRenderFps.toFixed(1))
       },
       modelBounds: resolvedBounds || null,
-      stablePlacementBounds: this.stablePlacementBounds
+      stablePlacementBounds: !avatar && this.stablePlacementBounds
         ? { ...this.stablePlacementBounds }
         : null,
       dynamicVisualBounds: resolvedBounds ? { ...resolvedBounds } : null,
       modelScreenBounds: this.latestModelScreenBounds
         ? { ...this.latestModelScreenBounds }
         : null,
-      hitTestMode: readyModel
+      hitTestMode: avatar ? "rendered-alpha" : readyModel
         ? readyModel.hasConfiguredHitAreas()
           ? "configured-hit-areas"
           : "drawable-mesh"
@@ -535,12 +646,14 @@ export class PetLive2DRenderer {
   }
 
   public setSpeechEmotion(emotion: string | null, requestId?: string): void {
+    this.speechEmotion = emotion;
     if (!this.automaticExpressionEnabled()) return;
     this.model?.performance.setEmotion(emotion, performance.now(), requestId);
     this.bumpActivity(750);
   }
 
   public setLipSyncValue(value: number): void {
+    this.lipSync = value;
     this.model?.setExternalLipSyncValue(value);
     if (Number(value) > 0.02) {
       this.bumpActivity(260);
@@ -553,6 +666,7 @@ export class PetLive2DRenderer {
       return;
     }
     this.aiState = normalized;
+    if (normalized === "offline" || normalized === "connecting") this.workActivity("idle");
     if (this.automaticExpressionEnabled()) this.model?.performance.setActivity(normalized);
     this.bumpActivity(
       normalized === "speaking" || normalized === "listening" ? 1200 : 600
@@ -604,7 +718,7 @@ export class PetLive2DRenderer {
   public async capturePreviewDataUrl(
     outfit?: Partial<OutfitParameterState> | null
   ): Promise<string | null> {
-    if (!this.getReadyModel()) {
+    if (this.avatar || !this.getReadyModel()) {
       return null;
     }
 
@@ -735,7 +849,7 @@ export class PetLive2DRenderer {
 
     for (const parameterId of Object.keys(this.expressionParameters)) {
       if (!(parameterId in nextParameters)) {
-        this.model?.setExternalParameterTarget(parameterId, 0, 0.35);
+        this.model?.releaseExpressionParameter(parameterId);
       }
     }
 
@@ -764,6 +878,11 @@ export class PetLive2DRenderer {
     priority = LAppDefine.PriorityNormal
   ): void {
     const normalizedGroup = String(group || "").trim();
+    if (this.avatar) {
+      this.avatar.gesture(normalizedGroup, motionIndex);
+      this.bumpActivity(1200);
+      return;
+    }
     if (!this.model || !normalizedGroup) {
       return;
     }
@@ -776,7 +895,52 @@ export class PetLive2DRenderer {
     this.bumpActivity(1200);
   }
 
+  public resetAvatarView(): void {
+    this.avatar?.home();
+    this.bumpActivity(600);
+  }
+
+  public orbitAvatar(delta: number): boolean {
+    if (!this.avatar || !Number.isFinite(delta) || !delta) return false;
+    this.avatar.orbit(delta);
+    this.bumpActivity(600);
+    return true;
+  }
+
+  public workActivity(activity: string) {
+    if (!this.avatar) this.model?.kuroIdle?.life?.activity(activity);
+  }
+
+  public peerSpeaking(direction: number) {
+    if (!this.avatar && this.aiState === "idle" && this.idleEnabled)
+      this.model?.kuroIdle?.life?.peer(direction);
+  }
+
+  public previewNative(id: string) {
+    if (this.avatar || !this.model || this.aiState !== "idle" || !this.automaticExpressionEnabled()) return;
+    if (this.model.native.play(id)) this.model.kuroIdle?.prepareNativePreview();
+  }
+
+  public previewBeat(beat: string) {
+    if (!this.avatar && this.aiState === "idle" && this.automaticExpressionEnabled())
+      this.model?.kuroIdle?.life?.preview(beat);
+  }
+
+  public contactAt(x: number, y: number) {
+    const idle = this.model?.kuroIdle;
+    if (this.avatar || !idle?.enabled || this.aiState !== "idle" ||
+        this.speechEmotion || !this.automaticExpressionEnabled()) return null;
+    const contact = kuroContact(x, y, this.latestModelScreenBounds, idle.life?.role === "kuro" && this.outfitValue > .5);
+    return contact && { ...contact, idle };
+  }
+
+  public trackAvatarPointer(screenX: number, screenY: number): void {
+    if (this.avatar) this.avatar.look(screenX, screenY, this.anchorScreenPoint);
+    else this.model?.kuroIdle?.pointer(screenX, screenY, this.latestModelScreenBounds);
+  }
+
   public setPointerScreenPoint(screenX: number, screenY: number): void {
+    if (this.avatar) return this.trackAvatarPointer(screenX, screenY);
     if (
       !this.model ||
       this.disposed ||
@@ -833,6 +997,11 @@ export class PetLive2DRenderer {
       return false;
     }
 
+    if (this.avatar) {
+      const rect = this.canvas.getBoundingClientRect();
+      const view = getActualCanvasViewportBounds(this.canvas);
+      return Boolean(view && this.avatar.hit(clientX - rect.left, clientY - rect.top, view));
+    }
     const readyModel = this.getReadyModel();
     if (!readyModel) {
       return false;
@@ -859,6 +1028,7 @@ export class PetLive2DRenderer {
     if (!viewportPoint) {
       return false;
     }
+    if (this.avatar) return this.avatar.hit(viewportPoint.x, viewportPoint.y, actualViewport);
     return this.hitTester.hitTestViewportPoint(
       this.canvas,
       this.getReadyModel(),
@@ -868,6 +1038,7 @@ export class PetLive2DRenderer {
   }
 
   public dispose(): void {
+    this.effects?.dispose();
     this.disposed = true;
     this.beforeFrameListener = null;
     if (this.rafId !== null) {
@@ -875,7 +1046,9 @@ export class PetLive2DRenderer {
       this.rafId = null;
     }
     this.releaseCurrentModel();
-    this.subdelegate.release();
+    this.avatar?.dispose();
+    this.avatar = null;
+    this.subdelegate?.release();
     this.debugOverlay.dispose();
   }
 
@@ -910,7 +1083,7 @@ export class PetLive2DRenderer {
   }
 
   private getReadyModel(): LAppModel | null {
-    return this.model &&
+    return this.model && !this.subdelegate?.getGlManager().getGl().isContextLost() &&
       typeof this.model.isReadyToRender === "function" &&
       this.model.isReadyToRender()
       ? this.model
@@ -1039,7 +1212,7 @@ export class PetLive2DRenderer {
     this.lastResizeWidth = width;
     this.lastResizeHeight = height;
     this.lastResizeDpr = dpr;
-    this.subdelegate.resize();
+    this.subdelegate?.resize();
   }
 
   private getDynamicVisualBounds(
@@ -1196,7 +1369,32 @@ export class PetLive2DRenderer {
     }
     this.beforeFrameListener?.();
     this.recordRenderedFrame(frameTimeMs);
+    if (this.avatar || !this.effectsEnabled || !this.getReadyModel()?.kuroIdle) this.effects?.update(null, null);
 
+    if (this.avatar) {
+      try {
+        const view = getActualCanvasViewportBounds(this.canvas);
+        if (view) {
+          const frame = this.frame3D(this.avatar, frameTimeMs, view);
+          this.latestModelScreenBounds = frame.visual;
+          this.maybeReportModelEnvelope(frame.visual, () => frame.placement, frameTimeMs);
+          if (this.debugOverlay.isEnabled()) this.debugOverlay.render(this.getInspectorSnapshot(), null);
+        }
+      } catch {
+        this.avatar.dispose();
+        this.avatar = null;
+        this.canvas.style.opacity = "";
+        this.lastReportedModelScreenBounds = this.latestModelScreenBounds = null;
+        window.kuroPetElectron.reportAvatarLost();
+        this.resumeLive2D();
+      }
+      this.scheduleNextFrame();
+      return;
+    }
+    if (!this.subdelegate) {
+      this.scheduleNextFrame();
+      return;
+    }
     LAppPal.updateTime();
     this.resizeIfNeeded();
 
@@ -1236,7 +1434,9 @@ export class PetLive2DRenderer {
         }
       }
 
-      readyModel.update();
+      if (readyModel.kuroIdle?.life) readyModel.kuroIdle.life.automatic = this.idleEnabled;
+      readyModel.update(this.aiState === "idle" && !this.speechEmotion && !this.pointerActive &&
+        !this.anchorDrag && this.automaticExpressionEnabled());
 
       let modelBounds: DrawableBounds | null = null;
       const matrix = readyModel.getModelMatrix();
@@ -1325,6 +1525,10 @@ export class PetLive2DRenderer {
           )
         : null;
       readyModel.draw(projection);
+      if (readyModel.kuroIdle && this.effectsEnabled) {
+        this.effects ??= new PetEffects(this.canvas);
+        this.effects.update(readyModel.kuroIdle.effect(), this.latestModelScreenBounds);
+      }
 
       CubismWebGLOffscreenManager.getInstance().endFrameProcess(gl);
       CubismWebGLOffscreenManager

@@ -48,6 +48,7 @@ class DesktopSessions:
         self.paused = set()
         from .agent_workspace.runtime import Workspace
         self.workspace = Workspace(self)
+        self.gateway = None
 
     @property
     def default(self):

@@ -28,10 +28,12 @@ node --check .\pet-electron\src\state.js
 node --check .\pet-electron\src\main-process\control-server.js
 ```
 
-Electron renderer：
+Electron renderer 在新的開發副本需分別安裝 Electron 工具與[3D 渲染相依套件](pet-3d.md)。已在使用的桌面請沿用既有工具，只執行檢查與建置。
 
 ```powershell
 Set-Location .\pet-electron
+npm.cmd ci
+npm.cmd --prefix renderer ci --ignore-scripts --no-audit --no-fund
 npm run check:renderer
 npm run build:renderer
 ```

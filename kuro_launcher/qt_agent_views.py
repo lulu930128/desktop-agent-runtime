@@ -25,6 +25,17 @@ class AgentViews:
         self.views[view.chat] = view
         view.agents = self
 
+    def invalidate_workspace(self, view, payload):
+        actor = view.chat.conf_uid
+        if not actor or payload.get("actor") != actor or not view.chat.history_ready:
+            return
+        if view is not self.port.adapter:
+            self.unread.add(actor)
+            self.port.publish("onAgentStatus", {})
+        # Invalidation only. Never append arbitrary event text to the transcript.
+        self.port.publish("onWorkspaceChange", {key: payload[key] for key in
+                          ("actor", "history", "request", "state") if isinstance(payload.get(key), str)})
+
     def route(self, view, name, value):
         if name == "onChatState":
             actor = view.chat.conf_uid

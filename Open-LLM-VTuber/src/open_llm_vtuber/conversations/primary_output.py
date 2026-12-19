@@ -40,6 +40,10 @@ class PrimaryConversationOutput:
         self.early_interrupts = set()
         self.disconnected_recipients = set()
         self.missing_segments = set()
+        self.voice_turn = None
+        self.interrupted_recipients = set()
+        self.ended_segments = {}
+        self.interrupt_ack = asyncio.Event()
 
     @staticmethod
     def presentation_payload(payload):
@@ -76,6 +80,8 @@ class PrimaryConversationOutput:
                         if self.identity else raw)
         payload = self.presentation_payload(original)
         if payload is None:
+            return
+        if self.voice_turn and not self.voice_turn.allow_pet(payload):
             return
         subscribers = dict(self.subscribers())
         payload["request_id"] = self.request_id
@@ -118,6 +124,8 @@ class PrimaryConversationOutput:
                 await asyncio.wait_for(socket.send_text(json.dumps(payload)), timeout=2)
                 if playing and uid not in self.disconnected_recipients:
                     self.delivered_audio[uid] = self.delivered_audio.get(uid, 0) + 1
+                    if self.voice_turn:
+                        self.voice_turn.sent(payload.get("segment_id"))
                     logger.info("speech_delivery request_id={} segment={} seconds={}",
                                 self.request_id, payload.get("segment_id"), original.get("audio_seconds"))
             except Exception:
@@ -135,6 +143,8 @@ class PrimaryConversationOutput:
         )
         if playing != self._playing:
             self._playing = playing
+            if playing and self.voice_turn:
+                self.voice_turn.mark("playing")
             if self._on_playback is not None:
                 self._on_playback(playing)
 
@@ -194,17 +204,23 @@ class PrimaryConversationOutput:
             return
         if not self.synth_complete and status != "interrupted":
             return
+        if status == "interrupted":
+            self.interrupted_recipients.add(uid)
+            self.interrupt_ack.set()
+        if isinstance(ended_segments, list):
+            self.ended_segments[uid] = {s for s in ended_segments if type(s) is int} & self.required_segments
         logger.info("speech_pet_receipt request_id={} status={}", request_id, status)
         if not self.synth_complete:
             if isinstance(ended_segments, list):
                 for segment in ended_segments:
                     self.observe_segment(uid, request_id, segment, "ended")
             self.early_interrupts.add(uid)
+            self.playback_progress.set()
             self._report_playback()
             return
         if uid in self.pending:
             if self.required_segments:
-                ended = {n for n in ended_segments if type(n) is int} if isinstance(ended_segments, list) else set()
+                ended = self.ended_segments.get(uid, set())
                 missing = self.required_segments - ended
                 self.missing_segments.update(missing)
                 if missing and status in {"completed", "failed"}:
@@ -227,15 +243,48 @@ class PrimaryConversationOutput:
             self.disconnected_recipients.add(uid)
         self.delivered_audio.pop(uid, None)
         self.pending.discard(uid)
+        self.playback_progress.set()
         if self.synth_complete and not self.pending:
             self.completed.set()
-            self.playback_progress.set()
         self._report_playback()
+
+    async def start_presentation(self):
+        """Start a delayed Pet presentation without restarting the Qt conversation."""
+        frame = json.dumps(dict(type="control", text="conversation-chain-start",
+                                request_id=self.request_id, actor=self.voice_turn.receipt["actor"]))
+        self.voice_turn.started = True
+        for uid, socket in self.subscribers().items():
+            try:
+                await asyncio.wait_for(socket.send_text(frame), timeout=2)
+            except Exception:
+                self.disconnect(uid)
+
+    async def stop_playback(self):
+        """Interrupt just this Pet request. Never route it through Qt's turn interrupt."""
+        listeners = set(self._listeners or ())
+        if not listeners:
+            return False
+        frame = json.dumps(dict(type="control", text="interrupt-signal", request_id=self.request_id))
+        async def stop():
+            await asyncio.gather(*(sock.send_text(frame) for uid, sock in self.subscribers().items()
+                                   if uid in listeners - self.interrupted_recipients))
+            while not listeners <= self.interrupted_recipients:
+                self.interrupt_ack.clear()
+                await self.interrupt_ack.wait()
+        try:
+            await asyncio.wait_for(stop(), timeout=1)
+        except Exception:
+            return False
+        return True
 
     async def wait_for_playback(self):
         # Existing Electron watchdog declares a stationary player failed after
         # 15s. Budget the still outstanding measured media plus that stall window.
         while not self.completed.is_set():
+            # A stop can race the final send. Python 3.10 wait_for may return
+            # that completed send despite cancellation, so check the intent too.
+            if self.voice_turn and self.voice_turn.stop_reason:
+                raise asyncio.CancelledError
             self.playback_progress.clear()
             remaining = max((sum(seconds for n, seconds in self.segment_seconds.items()
                                  if self.segment_progress.get(uid, {}).get(n) not in {"ended", "failed"})

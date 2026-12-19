@@ -103,6 +103,8 @@ class ToolExecutor:
             self._uncertain_writes.clear()
             self._completed_writes.clear()
         self.operations, self._actor = journal, actor
+        if isinstance(self._mcp_client,MCPClient):
+            self._mcp_client.plan_owner = (journal,actor) if journal else None
 
     def _restore_operations(self):
         # Operations with no owner key stay scoped to this executor. A reconnect
@@ -396,6 +398,17 @@ class ToolExecutor:
                     tool_results_for_llm.append(formatted_result)
                 continue  # Skip execution logic for this call
 
+            from .local_pages import PAGE
+            pages = getattr(selection, "local_pages", None)
+            if caller_mode == "OpenAI" and tool_name == PAGE and pages and pages.advertised:
+                data = pages.read(tool_input)
+                yield dict(type="tool_call_status", tool_name=PAGE, tool_id=tool_id,
+                           status="completed" if data else "error", stage="cached_page", read_only=True,
+                           result_received=bool(data), may_have_executed=False, content="")
+                tool_results_for_llm.append(self.format_tool_result(
+                    caller_mode, tool_id, data or "Invalid cached result or page.", not data))
+                continue
+
             self._sync_policy()
             if selection and tool_name in (DISCOVERY, "kuro::" + DISCOVERY):
                 try:
@@ -506,7 +519,8 @@ class ToolExecutor:
             oid = oid if isinstance(oid, str) else None
             if (selection and selection.turn_id and info and not info.read_only
                     and tool_name in {"kuro-filesystem::create_personal_folder", "kuro-filesystem::save_personal_file",
-                                      "kuro-filesystem::move_personal_file"}):
+                                      "kuro-filesystem::move_personal_file",
+                                      "kuro-filesystem::create_my_plan", "kuro-filesystem::reschedule_my_plan", "kuro-filesystem::cancel_my_plan"}):
                 from ..agent_workspace.personal_turn import mutation_key
                 operation = (tool_name, mutation_key(self._actor, tool_name, args))
                 oid = hashlib.sha256((selection.turn_id + operation[1]).encode()).hexdigest()
@@ -595,7 +609,20 @@ class ToolExecutor:
                         policy_decision = ToolPolicyDecision(False, "blocked", "Operation not approved.", decision)
             if policy_decision.reason_code == "confirmation_required":
                 stage = "confirmation"
-                policy_decision = ToolPolicyDecision(False, "blocked", "Reconnect through the original Qt Launcher or start a paired session.", "confirmation_unavailable")
+                message = "Reconnect through the original Qt Launcher or start a paired session."
+                offer = getattr(selection, "web_calendar_offer", None)
+                if (not reviews and offer and info and schedule_write and args.get("action") == "create"
+                        and operation not in self._uncertain_writes):
+                    # Validate defaults and schema without granting review or dispatching.
+                    try:
+                        validate_arguments(info.input_schema, args)
+                    except SchemaError:
+                        pass
+                    else:
+                        if not self._tool_policy.check_defaults(tool_name, args, info.input_schema) and offer(tool_name, args):
+                            message = ("Not created. Ask the owner to preview and confirm the calendar draft "
+                                       "in this Web reply. Do not retry or claim success.")
+                policy_decision = ToolPolicyDecision(False, "blocked", message, "confirmation_unavailable")
             if not policy_decision.allowed:
                 logger.warning("Tool call blocked by runtime policy: {}", policy_decision.reason_code)
                 status_update = {
@@ -738,6 +765,8 @@ class ToolExecutor:
                 else:
                     llm_formatted_content = prefix + llm_formatted_content
 
+            if "market" in metadata:
+                status_update["market"] = metadata["market"]
             if "practice_readback" in metadata:
                 status_update["practice_readback"] = metadata["practice_readback"]
 
@@ -923,6 +952,13 @@ class ToolExecutor:
                     result_dict.execution_id = tool_id
                     is_error = result_dict.is_error
                     secrets = secret_values(tool_input)
+                    quote_evidence = None
+                    if tool_info.related_server == "omi-search" and not is_error and result_dict.result_received:
+                        from ..agent_workspace.market import from_result
+                        try:
+                            quote_evidence = from_result(result_dict, wire_args, secrets)
+                        except (ValueError, TypeError, RecursionError):
+                            quote_evidence = {}
                     text_content = result_dict.model_text(
                         secrets=secrets, limit=128*1024,
                     )
@@ -941,6 +977,8 @@ class ToolExecutor:
                                 "execution_status": result_dict.status, "reason_code": result_dict.reason_code,
                                 "claude_content": ([{"type": "text", "text": text_content}] if file_ref else
                                                    result_dict.claude_content(secrets=secrets, limit=128*1024, projected_text=text_content))}
+                    if quote_evidence is not None:
+                        metadata["market"] = quote_evidence
                     if identity != "project-workspace::read_file":
                         metadata["source_fields"] = evidence_limits(
                             [result_dict.structured_content, *result_dict.text_blocks], secrets=secrets)

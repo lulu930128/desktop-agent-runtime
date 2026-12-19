@@ -2,6 +2,20 @@
 import re
 
 
+_ACTIVITY = re.compile(r"自主活動|(?:你|妳|雪雪|小黑|Kuro|Yuki)(?:自己|最近|昨天|平常)?.{0,5}(?:創作|作品|在忙什麼|在做什麼|做了什麼|在探索|有什麼興趣)|"
+                       r"你的近況|你的個人空間|私下在做|your (?:private activit|creative work)|最近の創作", re.I)
+
+
+def activity_requested(query):
+    return bool(_ACTIVITY.search(query) and not _user_subject(query) and not _SKIP_WORK.search(query)
+                and not re.search(r"(?:不要|不用|略過|排除).{0,8}(?:活動|作品|創作)", query))
+
+
+def addresses_other_actor(query, actor):
+    aliases = {"kuro_01": r"Kuro|小黑|クロ", "yumi_01": r"Yuki|雪雪"}
+    return any(uid != actor and re.search(pattern, query, re.I) for uid, pattern in aliases.items())
+
+
 SUBJECT = re.compile(
     r"研究(?!所|生)|工作室|調査報告|論文|論點|上次的工作|工作成果|你們的討論|你的報告|文獻|學術|共同討論|群聊|群組對話|一起聊|協作|合作|交接|進度|"
     r"\b(?:research|study|papers?|literature|collaboration|handoff)\b|(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])",
@@ -46,7 +60,7 @@ _SKIP_WORK = re.compile(
 
 
 def _has_work_subject(query):
-    return bool(SUBJECT.search(query) or SYNTHESIS.search(query) or
+    return bool(activity_requested(query) or SUBJECT.search(query) or SYNTHESIS.search(query) or
                 (team_review(query) and re.search(r"引用|分工|上次|上回|先前|之前|前次|最近|回顧", query)))
 
 
@@ -62,7 +76,7 @@ def requested(query):
 
 def work_only(query):
     """An agent's work is not a request to page the user's personal timeline."""
-    return (_has_work_subject(query) and not _user_subject(query)
+    return activity_requested(query) or (_has_work_subject(query) and not _user_subject(query)
             and not _SKIP_WORK.search(query)
             and bool(_AUTHOR.search(query) or team_review(query) or SYNTHESIS.search(query)
                      or re.search(r"工作室|研究|報告|論文|文獻|群聊|\b(?:papers?|research)\b", query, re.I)))

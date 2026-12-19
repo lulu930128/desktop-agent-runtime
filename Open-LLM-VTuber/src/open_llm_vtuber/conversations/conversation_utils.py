@@ -828,7 +828,7 @@ def _tts_pipeline_log_path() -> Path:
     base_dir = (
         Path(logs_root)
         if logs_root
-        else (Path.cwd().parent / "launcher_logs").resolve()
+        else Path(__file__).resolve().parents[4] / "launcher_logs"
     )
     base_dir.mkdir(parents=True, exist_ok=True)
     return base_dir / "tts_pipeline.jsonl"

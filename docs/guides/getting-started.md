@@ -13,7 +13,7 @@ Kuro 目前是 Windows 個人本機 runtime，沒有經本文件驗證的完整�
 - Windows 與 PowerShell。
 - `envs/kuro-llm310`：Launcher、Bridge 與 Open-LLM-VTuber 使用的 Python 3.10 環境。
 - `envs/kuro-tts310`：歷史 legacy 環境，中央模式不使用。
-- `pet-electron/node_modules` 與已安裝的 Electron/Vite dependencies。
+- `pet-electron/node_modules` 與 `pet-electron/renderer/node_modules`，分別提供 Electron／Vite 工具與 [3D 渲染套件](pet-3d.md)。
 - 對應角色的 Live2D model，以及已啟動且提供對應 voice ID 的中央 Voice Runtime。
 
 建立本機 env 檔：
@@ -29,11 +29,12 @@ notepad .env
 .\envs\kuro-llm310\python.exe -m pip install -r .\requirements-qt.txt
 ```
 
-安裝 Electron dependency：
+在新的開發副本安裝 Electron 和渲染套件。保留正在運作的桌面相依套件。
 
 ```powershell
 Set-Location .\pet-electron
-npm ci
+npm.cmd ci
+npm.cmd --prefix renderer ci --ignore-scripts --no-audit --no-fund
 npm run build:renderer
 Set-Location ..
 ```

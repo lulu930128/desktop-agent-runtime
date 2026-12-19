@@ -42,6 +42,12 @@ body {
   cursor: default;
 }
 
+.pet-surface .avatar-stage {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .pet-renderer .live2d-debug-overlay {
   position: absolute;
   inset: 0;

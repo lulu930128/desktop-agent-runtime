@@ -209,6 +209,20 @@ test('agent focus isolates drafts, files, context and two live transcripts', asy
   assert.deepEqual(panel.attachments,[]);
 });
 
+test('same actor history drafts and attachments follow the selected conversation', () => {
+  const {panel} = harness();
+  Object.assign(panel,{chat:{confUid:'a',currentHistoryUid:'h1',aiState:'idle'},draft:'one',
+    attachments:[{name:'A'}],contextItem:null,drafts:new Map(),draftOwner:panel.draftKey('a','h1'),
+    focusGeneration:0,setHistoryOpen(){},renderActiveView(){},readOwner(){}});
+  panel.onChatState({confUid:'a',currentHistoryUid:'h2',aiState:'idle'});
+  assert.deepEqual([panel.draft,panel.attachments],['',[]]);
+  panel.draft='two';
+  panel.onChatState({confUid:'a',currentHistoryUid:'h1',aiState:'idle'});
+  assert.deepEqual([panel.draft,panel.attachments],['one',[{name:'A'}]]);
+  panel.onChatState({confUid:'a',currentHistoryUid:'h2',aiState:'idle'});
+  assert.equal(panel.draft,'two');
+});
+
 test('a multi-file read remains bound to its initiating agent after focus changes', async () => {
   const {panel} = harness();
   const original = globalThis.FileReader;

@@ -1,5 +1,7 @@
 """A loopback owner unknown to production, reached via the character's real settings."""
+import asyncio
 import json
+import socket
 import os
 import tempfile
 import threading
@@ -129,7 +131,7 @@ class RegistryJourney(unittest.IsolatedAsyncioTestCase):
         async def respond(messages,system,tools):
             llm.calls.append(str(messages[-1]))
             if len(llm.calls)==1:
-                yield [ToolCallObject(id="a",function=ToolCallFunctionObject("kuro_discover",json.dumps({"load":[NAME]})))]
+                yield [ToolCallObject(id="a",function=ToolCallFunctionObject("kuro_discover",json.dumps({"load":[NAME], "detail":"full"})))]
             elif len(llm.calls)==2:
                 self.assertIn("Keep frost notes",llm.calls[-1])
                 self.assertIn("petals",llm.calls[-1])
@@ -177,6 +179,34 @@ class RegistryJourney(unittest.IsolatedAsyncioTestCase):
         self.peer = PEER
         await turn.discover(dict(refresh=True,service=OWNER,load=[NAME]),self.policy)
         self.assertEqual(turn.names,[NAME])
+
+    async def test_offline_http_owner_recovers_without_a_tool_replay(self):
+        registry = self.manager.adapter.server_registery
+        server = registry.get_server(OWNER)
+        with socket.socket() as closed:
+            closed.bind(("127.0.0.1", 0))
+            with patch.object(server, "url", f"http://127.0.0.1:{closed.getsockname()[1]}/{OWNER}"):
+                await self.manager.refresh([OWNER])
+        self.assertNotIn(NAME, self.manager.tools)
+        offline = self.manager.adapter.discovery_results[OWNER]
+        self.assertEqual(offline.reason, "transport_offline")
+        turn = ToolSelection(self.manager, "OpenAI")
+        event = (await self.run_call(turn, "kuro_discover", {"service": OWNER}))[-2]
+        self.assertEqual(event["reason_code"], "transport_offline")
+        self.assertFalse(event["may_have_executed"])
+        offline.retry_after = 0
+        await self.manager.refresh_changed(["neighbor"])
+        self.assertNotIn(NAME, self.manager.tools)
+        pages = len(self.pages)
+        await asyncio.gather(self.manager.refresh_changed(), self.manager.refresh_changed([OWNER]))
+        self.assertEqual(len(self.pages) - pages, 2)
+        self.assertIn(NAME, self.manager.tools)
+        self.assertFalse(self.calls)
+        await turn.discover({"service": OWNER, "load": [NAME]}, self.policy)
+        turn.descriptors()
+        async with self.client:
+            self.assertEqual((await self.run_call(turn, NAME, {}))[-2]["status"], "completed")
+        self.assertEqual(len(self.calls), 1)
 
     async def test_failed_call_invalidates_and_reopens_without_retry(self):
         turn = ToolSelection(self.manager, "OpenAI")

@@ -5,8 +5,15 @@ import re
 from datetime import datetime, timezone
 from uuid import UUID
 
-READS = {"overview", "detail", "profile", "receipt", "highlight"}
+READS = {"life", "lifePreview", "overview", "detail", "profile", "receipt", "highlight"}
+SPACE_ACTORS = {"kuro_01": "Kuro", "yumi_01": "Yuki"}
 COMMANDS = {
+    "life": ({"actor"}, set()),
+    "lifePreview": ({"actor","config","first"}, set()),
+    "lifeSave": ({"actor","config","expected","first"}, {"transfer"}),
+    "lifeControl": ({"actor","control","expected"}, {"request"}),
+    "lifePlan": ({"actor","plan"}, set()),
+    "lifeExport": ({"actor"}, set()),
     "overview": (set(), {"actor", "before", "query"}),
     "highlight": (set(), set()),
     "detail": ({"job"}, set()),
@@ -46,6 +53,14 @@ def check(body):
     require(start + body.get("repeatDays", 0) * 86400 < 253402300800)
     for field in fields & {"paused", "speak", "evolve", "retryUnknown"}:
         require(type(body[field]) is bool)
+    if action.startswith("life"):
+        require(body["actor"] in SPACE_ACTORS)
+        if "config" in fields:
+            require(isinstance(body["config"], dict) and type(body["first"]) is bool)
+        if "plan" in fields:
+            require(isinstance(body["plan"], dict))
+        if "control" in fields:
+            require(body["control"] in ("pause","resume","disable","reset","acknowledge"))
     if "actors" in fields:
         actors = body["actors"]
         require(isinstance(actors, list) and actors and all(isinstance(a, str) for a in actors))
@@ -60,7 +75,10 @@ def check(body):
             require(isinstance(overrides, dict) and set(overrides) <= set(actors))
             require(all(v in ("minimal", "none", "low", "medium", "high", "xhigh", "max", "on", "off", "auto")
                         for v in overrides.values()))
-        require(body["mode"] in ("research", "discuss", "group"))
+        require(body["mode"] in ("research", "discuss", "group", "explore"))
+        if body["mode"] == "explore":
+            require(len(actors) == 1 and actors[0] in SPACE_ACTORS and "parent" not in body)
+            require(not body.get("speak") and not body.get("evolve"))
         require(body.get("source", "auto") in ("auto", "arxiv", "openalex", "crossref"))
         require(isinstance(body["topic"], str) and "\x00" not in body["topic"])
         if body["mode"] in ("discuss", "group"):

@@ -46,6 +46,23 @@ def find_base_conf(open_llm_dir: Path) -> Path:
     )
 
 
+def _merge_character(base: dict, character_data: dict) -> dict:
+    """A role owns all its persona inputs, including the absence of a fallback."""
+    merged = deep_merge(base, character_data)
+    role = dict(merged.get("character_config") or {})
+    own = character_data.get("character_config") or {}
+    if (own.get("persona_package_path") or "").strip():
+        role.pop("persona_prompt_path", None)
+        role.pop("persona_prompt", None)
+    else:
+        role.pop("persona_package_path", None)
+        for key in ("persona_prompt_path", "persona_prompt"):
+            if key not in own:
+                role.pop(key, None)
+    merged["character_config"] = role
+    return merged
+
+
 def build_runtime_conf(
     open_llm_dir: Path,
     character_yaml: Path,
@@ -73,7 +90,7 @@ def build_runtime_conf(
     base_conf_path = find_base_conf(open_llm_dir)
     base = read_yaml_file(base_conf_path)
     character_data = read_yaml_file(character_yaml)
-    merged = deep_merge(base, character_data)
+    merged = _merge_character(base, character_data)
     repo_root = open_llm_dir.parent.resolve()
 
     merged.setdefault("system_config", {})
@@ -154,7 +171,14 @@ def build_runtime_conf(
             )
 
     char_provider = str(declared.get("llm_provider") or "").strip()
-    if local_only:
+    from .local_chat_models import CONTEXT, ORIGIN
+    if not local_only and openai_model_override in CONTEXT:
+        provider = "ollama_llm"
+        character_cfg.setdefault("agent_config", {})["llm_configs"] = {
+            provider: dict(model=openai_model_override, base_url=ORIGIN + "/v1",
+                           llm_api_key="local", unload_at_exit=False)
+        }
+    elif local_only:
         from .agent_profiles import validate_local_provider
         provider = char_provider
         configured = character_data["character_config"]["agent_config"].get("llm_configs", {}).get(provider, {})
@@ -259,6 +283,6 @@ def apply_character_to_active_conf(
     except Exception:
         pass
 
-    merged = deep_merge(base, character_data)
+    merged = _merge_character(base, character_data)
     write_yaml_file(conf_path, merged)
     return conf_path

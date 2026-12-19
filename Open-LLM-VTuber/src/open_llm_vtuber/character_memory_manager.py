@@ -3,16 +3,20 @@ from __future__ import annotations
 import re
 import sqlite3
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 from loguru import logger
 
-from .character_memory_repository import CharacterMemoryRepository, memory_namespaces, store_lock
+from .character_memory_repository import (
+    CharacterMemoryRepository, MemoryVisibility, memory_namespaces, scope_visible, store_lock,
+)
 from .memory_formation import read_policy, semantic_spans
-from .character_memory_retriever import CharacterMemoryRetriever, MemorySearchHit, query_cutoff, query_terms, suppressed_turn_ids
+from .character_memory_retriever import (
+    CharacterMemoryRetriever, MemorySearchHit, keyword_terms, query_cutoff, query_terms, suppressed_turn_ids,
+)
 from .character_memory_sql_index import SQLiteMemoryIndex
 from .mcpp.privacy import safe_text
 from .character_memory_lifecycle import (
@@ -864,14 +868,7 @@ def _suppress(store, entry):
 
 
 def _in_conversation_scope(entry, namespace, project_id, history_uid):
-    level = _entry_scope_level(entry)
-    scope = entry.get("scope_id")
-    if level == "project":
-        # Older role-local stores reused the character ID for an unknown project.
-        return bool(project_id and scope == project_id and scope != namespace)
-    if level == "thread":
-        return bool(history_uid and scope == history_uid)
-    return True
+    return scope_visible(namespace, entry.get("scope_level"), entry.get("scope_id"), project_id, history_uid)
 
 
 def _apply_memory_delete_plan(
@@ -1461,6 +1458,51 @@ def suppressed_sources(character_id, project_id="", history_uid=""):
                 if character == character_id and (not history_uid or history == history_uid)}
 
 
+def _visible_hits(namespace, plan, visibility):
+    try:
+        candidates = _MEMORY_INDEX.lookup(namespace, plan, visibility=visibility)
+        return [hit for hit in candidates if visibility.visible(namespace, hit.entry)]
+    except (ValueError, OSError, RuntimeError, sqlite3.Error):
+        logger.warning("Memory projection unavailable; using scoped canonical text")
+    terms = query_terms(plan.query_text)
+    hits = []
+    for entry in _load_store(namespace)["entries"]:
+        if not visibility.visible(namespace, entry):
+            continue
+        authorized_history = ((visibility.historical or visibility.cutoff)
+                              and _entry_status(entry) == "superseded" and has_save_authorization(entry))
+        if not (_is_active_memory(entry) or authorized_history):
+            continue
+        if terms.intersection(keyword_terms(entry["content"])):
+            hits.append(MemorySearchHit(entry, 1, ("canonical",)))
+    return sorted(hits, key=lambda h: h.entry["id"])[:max(plan.max_entries * 8, 1)]
+
+
+def _link_visible_memories(hits, namespaces, plan, visibility):
+    """A second, bounded lookup with the same owner, date, grant and scope checks."""
+    from .memory_links import references, matches, unambiguous
+    anchor = hits[0].entry
+    refs = references(plan.query_text, anchor["content"])
+    if not refs:
+        return hits
+    linked = []
+    follow = replace(plan, query_text=" ".join(refs))
+    for namespace in namespaces:
+        for hit in _visible_hits(namespace, follow, visibility):
+            entry = hit.entry
+            # Global/role facts are eligible background. A project or thread
+            # reference can only be resolved inside that same project or thread.
+            if any((entry.get("scope_level")==scope) != (anchor.get("scope_level")==scope)
+                   for scope in ("project", "thread")):
+                continue
+            if entry["id"] != anchor["id"] and matches(entry["content"], refs):
+                linked.append(hit)
+    answer = unambiguous(plan.query_text, linked, lambda h: h.entry["content"])
+    if answer is None:
+        return hits
+    return [hits[0], answer, *(h for h in hits[1:] if h.entry["id"] != answer.entry["id"])]
+
+
 def list_character_memories(
     conf_uid: str,
     *,
@@ -1468,51 +1510,36 @@ def list_character_memories(
     query_text: str = "",
     read_plan: MemoryReadPlan | None = None,
     project_id: str = "", history_uid: str = "", historical: bool = False,
+    allowed_scope: MemoryScopeLevel | None = None,
     max_entries: int | None = None,
     token_budget: int | None = None,
 ) -> list[dict[str, Any]]:
     if not conf_uid:
         return []
-    namespaces = memory_namespaces(conf_uid, project_id)
     plan = read_plan
     if plan is None and query_text:
         plan = infer_memory_read_plan(query_text, max_entries=max_entries or 12)
 
+    cutoff = ""
     if plan and enabled_only:
         # The query used to rank entries may be shorter than the original turn.
         cutoff = query_cutoff(plan.query_text) if plan.cutoff == "" else plan.cutoff
         if cutoff is None:
             return []
-        hits = []
-        for namespace in namespaces:
-            try:
-                hits.extend(_MEMORY_INDEX.lookup(namespace, plan, project_id=project_id,
-                                                 history_uid=history_uid, historical=historical or bool(cutoff), cutoff=cutoff))
-            except (ValueError, OSError, RuntimeError, sqlite3.Error):
-                logger.warning("Memory projection unavailable; using scoped canonical text")
-                entries = _load_store(namespace)["entries"]
-                terms = query_terms(plan.query_text)
-                for entry in entries:
-                    if cutoff and (not (entry.get("valid_from") or entry.get("created_at")) or
-                            (entry.get("valid_from") or entry["created_at"])[:10] > cutoff or
-                            (entry.get("valid_to") and entry["valid_to"][:10] <= cutoff)):
-                        continue
-                    if not historical and not cutoff:
-                        now = _now_iso()
-                        if ((entry.get("valid_from") and not _at_or_after(now,entry["valid_from"])) or
-                                (entry.get("valid_to") and _at_or_after(now,entry["valid_to"]))):
-                            continue
-                    authorized_history = (historical or bool(cutoff)) and _entry_status(entry)=="superseded" and has_save_authorization(entry)
-                    if (not (_is_active_memory(entry) or authorized_history) or not terms.intersection(_keyword_terms(entry["content"]))
-                            or not _in_conversation_scope(entry, namespace, project_id, history_uid)):
-                        continue
-                    hits.append(MemorySearchHit(entry, 1, ("canonical",)))
+    visibility = MemoryVisibility(project_id=project_id, history_uid=history_uid, allowed_scope=allowed_scope,
+                                  cutoff=cutoff, historical=historical)
+    namespaces = tuple(visibility.namespaces(conf_uid))
+    if plan and enabled_only:
+        hits = [hit for namespace in namespaces for hit in _visible_hits(namespace, plan, visibility)]
         hits.sort(key=lambda h: (-h.score, h.entry["id"]))
+        if hits and (max_entries or plan.max_entries) > 1:
+            hits = _link_visible_memories(hits, namespaces, plan, visibility)
         return _MEMORY_RETRIEVER._pack_entries([h.entry for h in hits], max_entries=max_entries or plan.max_entries,
                                                token_budget=token_budget or plan.token_budget)
     entries = [
         entry for namespace in namespaces for entry in _load_store(namespace)["entries"]
-        if not enabled_only or _in_conversation_scope(entry, namespace, project_id, history_uid)
+        if (visibility.visible(namespace, entry) if enabled_only else
+            allowed_scope is None or visibility.scope(namespace, entry.get("scope_level"), entry.get("scope_id")))
     ]
     entries = _MEMORY_RETRIEVER.retrieve(
         entries,

@@ -69,6 +69,85 @@ def _file_hash(path):
     return value
 
 
+# The workspace writer publishes only these files under its generated ID.
+# Leave legacy projects, unknown files and pronunciation under their owners.
+_WORKSPACE = re.compile(
+    r"(user-[0-9a-f]{32})/(?:project\.yaml|(?:pending|retired)-[0-9a-f]{32}\.yaml|"
+    r"revision-\d+-[0-9a-f]{32}/(?:project|tool|response_style)_prompt\.md)"
+)
+
+
+def _profile_yaml(path):
+    import yaml
+    try:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        return {}
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise ValueError("profile_inventory_unavailable") from exc
+    return raw if isinstance(raw, dict) else {}
+
+
+def _startup_project_files(root):
+    """The Launcher can also use a workspace project as a startup profile."""
+    from .project_manager import list_project_definitions, profile_key
+
+    llm = root / "Open-LLM-VTuber"
+    config = _profile_yaml(root / "kuro_launcher.settings.yaml")
+    startup = config.get("startup_profile") or {}
+    if not isinstance(startup, dict):
+        raise ValueError("startup_profile_invalid")
+    token = profile_key(str(startup.get("project") or ""))
+    definitions = list_project_definitions(root / "projects")
+    selected = next((d for d in definitions if token and token in {
+        profile_key(d.path.parent.name), profile_key(d.project_id), profile_key(d.display_name)}), None)
+    roles = list((llm / "characters").glob("*.yaml"))
+    ids = {profile_key(selected.project_id)} if selected else set()
+    available = {profile_key(d.project_id) for d in definitions}
+    needs_fallback = False
+    paths = set()
+    for file in [*roles, llm / "configs/conf.yaml", llm / "conf.yaml"]:
+        role = _profile_yaml(file).get("character_config") or {}
+        if not isinstance(role, dict):
+            raise ValueError("character_profile_invalid")
+        if file in roles and profile_key(str(role.get("default_project_id") or "")) not in available:
+            needs_fallback = True
+        for field in ("default_project_id", "active_project_id"):
+            if role.get(field):
+                ids.add(profile_key(str(role[field])))
+        for field in ("project_prompt_path", "tool_prompt_path", "response_style_prompt_path"):
+            if role.get(field):
+                if not isinstance(role[field], str):
+                    raise ValueError("profile_path_invalid")
+                path = Path(role[field])
+                paths.update((base / path).resolve() for base in (root, llm, file.parent))
+    if needs_fallback and not selected and definitions:
+        # Qt's last resort when there is no matching startup or role default.
+        ids.add(profile_key(definitions[0].project_id))
+    for definition in definitions:
+        prompts = {definition.project_prompt_path, definition.tool_prompt_path,
+                   definition.response_style_prompt_path}
+        if (profile_key(definition.project_id) in ids
+                or not re.fullmatch(r"user-[0-9a-f]{32}", definition.path.parent.name)):
+            paths.add(definition.path)
+            paths.update(path for path in prompts if path)
+    return paths
+
+
+def _project_inputs(root):
+    projects = root / "projects"
+    boot_files = None
+    for path in _files(projects, _TEXT):
+        if path.name == "tts_pronunciation.json":
+            continue
+        if _WORKSPACE.fullmatch(path.relative_to(projects).as_posix()):
+            if boot_files is None:
+                boot_files = _startup_project_files(root)
+            if path.resolve() not in boot_files:
+                continue
+        yield path
+
+
 def _inputs(root, owner):
     llm = root / "Open-LLM-VTuber"
     if owner == "launcher":
@@ -95,7 +174,8 @@ def _inputs(root, owner):
         yield from _files(llm / "src/open_llm_vtuber", {".py"})
         yield from _files(llm / "upgrade_codes", {".py"})
     elif owner == "profiles":
-        for path in (llm / "prompts", llm / "characters", root / "projects"):
+        yield from _project_inputs(root)
+        for path in (llm / "prompts", llm / "characters"):
             for item in _files(path, _TEXT):
                 if item.name != "tts_pronunciation.json":
                     yield item
@@ -151,7 +231,7 @@ def _group(root, owner, mcp_mode=None):
                    if path.parent != root / "Open-LLM-VTuber/local_mcp" or path.stem not in moved}
         # Only installed service source and entry points. Inbox, state, caches
         # and credentials are outside the fingerprint.
-        for project in split_services.PROJECTS.values():
+        for project in (*split_services.PROJECTS.values(), "personal_workspace"):
             directory = split_services.SERVICE_ROOT / project
             for path in (*directory.glob("*.py"), directory / "requirements.txt", directory / ".venv/Scripts/python.exe"):
                 if not path.name.startswith(("test_", "verify_")) and path.name != "smoke.py":

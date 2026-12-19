@@ -12,7 +12,7 @@ from uuid import uuid4
 from kuro_launcher.agent_work_contract import check
 from kuro_launcher.tool_review import encoded
 
-from . import group, records
+from . import exploration, group, records, life, life_budget, life_time
 from .records import WorkError, decode, expect
 from .recall import parent_publication
 from .schedule import next_slot, read_receipt
@@ -116,8 +116,8 @@ class Journal:
         """A remote completion or sound can be irrevocable after interruption."""
         with self.write():
             for step in self.db.execute("SELECT * FROM steps WHERE state='running'").fetchall():
-                if step["phase"] == "read":
-                    self._set_step(step, "queued", "read_interrupted")
+                if step["phase"] in ("read", "save"):
+                    self._set_step(step, "queued", step["phase"] + "_interrupted")
                 elif step["phase"] == "speak":
                     self._set_step(step, "done", "playback_unconfirmed")
                 else:
@@ -125,6 +125,7 @@ class Journal:
                     self.db.execute("UPDATE jobs SET state='blocked',updated=? WHERE id=? AND state='running'",
                                     (stamp(), step["job"]))
             self.db.execute("UPDATE jobs SET state='queued' WHERE state='running'")
+            life.repair(self, stamp())
             # A crash while the controller was reloading one actor never auto-repeats it.
             self.db.execute("UPDATE commands SET result=? WHERE result=?",
                             (pack(dict(ok=False, error="restart_result_unknown")), pack(dict(ok=True, pending=True))))
@@ -138,9 +139,36 @@ class Journal:
         row = self.db.execute("SELECT * FROM commands WHERE operation=?", (operation,)).fetchone()
         return dict(ok=True, found=bool(row), receipt=decode(row["result"]) if row else None)
 
-    def execute(self, body, known, baselines):
+    def reserve_personal(self, operation, *, experiment=None):
+        # A crash after dispatch leaves an ambiguous receipt. Never repeat the
+        # mutation just because a resumed model step asks for the same call.
+        with self.write():
+            self.db.execute("INSERT INTO commands VALUES(?,?,?,?)", (
+                operation, operation.partition(":")[2], pack(dict(ok=False, reason="personal_result_unknown")), stamp()))
+            if experiment is not None:
+                # Index only lab executions, atomically with their pending receipt.
+                # No command, credential or private MCP arguments enter this index.
+                digest = operation.partition(":")[2]
+                self.db.execute("INSERT INTO commands VALUES(?,?,?,?)", (
+                    "lab-run:" + digest, digest, pack(experiment), stamp()))
+
+    def finish_personal(self, operation, receipt):
+        with self.write():
+            self.db.execute("UPDATE commands SET result=? WHERE operation=?", (pack(receipt), operation))
+
+    def execute(self, body, known, baselines, *, catalog=()):
         changes = check(body)
         action = body["action"]
+        if action.startswith("life"):
+            actor = body["actor"]
+            expect(actor in known, "agent_unavailable")
+            if action == "life":
+                return dict(life.snapshot(self,actor,stamp()), models=catalog)
+            if action == "lifePreview":
+                s = life.state(self,actor)
+                s["config"] = life_time.validate(body["config"])
+                due, reason = life_time.candidates(s, stamp(), body["first"])
+                return dict(ok=True,due=due,reason=reason)
         if not changes:
             if action == "overview":
                 return self.overview(body.get("actor"), body.get("before"), body.get("query"))
@@ -161,11 +189,21 @@ class Journal:
             actor = body.get("actor")
             if actor:
                 expect(actor in known, "agent_unavailable")
-            if action == "create":
+            if action == "lifeExport":
+                result = dict(ok=True, actor=actor, pending=True)
+            elif action.startswith("life"):
+                result = life.configure(self, body, stamp(), catalog)
+            elif action == "create":
                 expect(set(body["actors"]) <= known, "agent_unavailable")
+                if body["mode"] == "explore":
+                    expect(not body["topic"].strip(), "activity_self_selects")
+                    prior = self.db.execute("""SELECT 1 FROM jobs WHERE mode='explore' AND actors=?
+                        AND state NOT IN ('completed','cancelled')""", (pack(body["actors"]),)).fetchone()
+                    expect(not prior, "activity_already_scheduled")
                 series = None
                 if "parent" in body:
                     parent = self.job(body["parent"])
+                    expect(parent["mode"] != "explore", "activity_private")
                     expect(parent["state"] == "completed", "handoff_not_ready")
                     if body["mode"] == "group":
                         expect(parent["mode"] == "group" and set(parent["actors"]) == set(body["actors"]),
@@ -182,12 +220,21 @@ class Journal:
                     self.db.execute("INSERT OR IGNORE INTO pauses VALUES(?)", (actor,))
                 else:
                     self.db.execute("DELETE FROM pauses WHERE actor=?", (actor,))
+                if actor in life.SPACE_ACTORS:
+                    life.refresh(self, life.state(self,actor),stamp(),changed=True)
                 result = dict(ok=True, actor=actor, paused=body["paused"])
             elif action == "restartAgent":
                 result = dict(ok=True, pending=True)
             elif action == "restore":
                 result = self.restore(actor, baselines[actor], body["version"], body["expected"])
             else:
+                if action == "cancel":
+                    row = self._row(body["job"])
+                    if row["mode"] == "explore":
+                        expect(not self.db.execute("SELECT 1 FROM commands WHERE operation=?",
+                               ("life:lock:"+row["id"],)).fetchone() and
+                               not any(row["id"] in (life.state(self,a)["job"],life.state(self,a).get("handoff")) for a in life.SPACE_ACTORS),
+                               "use_life_disable")
                 result = self._change(action, body)
             self.db.execute("INSERT INTO commands VALUES(?,?,?,?)", (op, digest, pack(result), stamp()))
             return result
@@ -235,6 +282,15 @@ class Journal:
         else:
             expect(state not in {"completed", "cancelled"}, "work_final")
             if action == "cancel":
+                if job["mode"] == "explore" and not job["outcome"]:
+                    saving = self.db.execute("""SELECT state FROM steps WHERE job=? AND phase='save'
+                        AND (state IN ('running','done') OR (state='queued' AND error='save_interrupted'))""",
+                        (key,)).fetchone()
+                    if saving:
+                        # A file may already exist. Finish its original receipt and stop this series.
+                        self.db.execute("UPDATE jobs SET state='running' WHERE id=?", (key,))
+                        self.log(key, "stop_after_save", reason=body["operation"])
+                        return dict(ok=True, job=key, state="running", finishingRevision=True)
                 state = "completed" if job["outcome"] else "cancelled"
                 if state == "cancelled" and job["mode"] == "group" and job["parent"]:
                     self.db.execute("UPDATE jobs SET nextJob=NULL WHERE id=? AND nextJob=?", (job["parent"],key))
@@ -243,6 +299,12 @@ class Journal:
                 state = "paused"
             elif action == "resume":
                 expect(state in {"paused", "blocked"}, "work_not_paused")
+                session = life.owner(self, job)
+                if session and not any(t["state"] == "running" for t in self.steps(key)):
+                    # Keep the original error/attempt until usage has been reconciled.
+                    expect(not session.get("unknown"), "finish_receipt_first")
+                    if life.close_rejected_period(self, job, session, stamp(), resuming=True):
+                        return dict(ok=True, job=key, state="completed")
                 unknown = self.db.execute("SELECT 1 FROM steps WHERE job=? AND state='unknown'", (key,)).fetchone()
                 expect(not unknown or body.get("retryUnknown"), "model_result_unknown")
                 self.db.execute("UPDATE steps SET state='queued',error=NULL WHERE job=? AND state IN ('failed','unknown')", (key,))
@@ -260,7 +322,7 @@ class Journal:
     def job(self, key):
         row = self._row(key)
         # The signed create command already has a durable idempotent receipt.
-        command = self.receipt(key)["receipt"] or {}
+        command = self.receipt(row["series"] if row["mode"] == "explore" else key)["receipt"] or {}
         return {**row, "actors": records.actors(row["actors"]),
                 "reasoning_effort": command.get("reasoning_effort", {}),
                 "parent": parent_publication(self.db, row["parent"])}
@@ -301,17 +363,23 @@ class Journal:
         events = [dict(r) for r in self.db.execute("SELECT * FROM events WHERE job=? ORDER BY rowid", (key,))]
         if job["state"] == "blocked" and any(e["kind"] == "work_data_invalid" for e in events):
             job["problem"] = "work_data_invalid"
+        if job["mode"] == "explore":
+            current = life.owner(self, job)
+            job["autonomous"] = bool(current or life.load(self, "lock:" + key))
+            job["usagePending"] = bool(current and current.get("unknown") and
+                                       not any(t["state"] == "running" for t in steps))
         return dict(job, steps=steps, events=events)
 
-    def highlight(self):
-        """Read the latest unread publication via the signed owner only."""
+    def highlight(self, actor=None):
+        """Latest unread publication for an authenticated role or the Qt overview."""
         rows = self.db.execute("""
             SELECT j.id,j.mode,j.topic,s.actor,s.phase,s.result,s.finished
             FROM jobs j JOIN steps s ON s.job=j.id
             WHERE j.unread=1 AND j.outcome='published'
+              AND (? IS NULL OR s.actor=?)
               AND s.phase IN ('write','synthesis') AND s.state='done'
             ORDER BY (SELECT max(e.stamp) FROM events e WHERE e.job=j.id AND e.kind='published') DESC,
-                     j.rowid DESC, s.seq DESC""")
+                     j.rowid DESC, s.seq DESC""", (actor, actor))
         for row in rows:
             try:
                 note = decode(row["result"])
@@ -429,14 +497,37 @@ class Journal:
             if step["phase"] == "speak":
                 self._set_step(step, "done", "playback_unconfirmed")
                 return
-            if step["phase"] == "read":
-                self._set_step(step, "failed", "read_interrupted")
+            if step["phase"] in ("read", "save"):
+                self._set_step(step, "failed", step["phase"] + "_interrupted")
             else:
                 self._set_step(step, "unknown", "model_result_unknown")
             self.db.execute("UPDATE jobs SET state='blocked' WHERE id=? AND state IN ('queued','running')", (key,))
 
+    def block_life(self,key,reason):
+        self.db.execute("UPDATE jobs SET state='blocked' WHERE id=?",(key,))
+        self.log(key,"life_blocked",reason=reason)
+
+    def wait_life(self, step, wait):
+        with self.write():
+            key = step["job"]
+            live = self.step(key,step["seq"])
+            if live["attempt"] != step["attempt"] or live["state"] != "running":
+                return
+            life_budget.interval(self,step,stamp())
+            s = life.state(self,step["actor"])
+            self._set_step(step,"queued",wait.reason)
+            if not s["enabled"]:
+                self._change("cancel",dict(job=key,operation="life_disabled"))
+                s.update(job=None,reason="disabled")
+                life.put(self,s["actor"],s)
+            elif wait.due is None:
+                self.block_life(key,wait.reason)
+            else:
+                life.defer(self,s,wait.due,wait.reason)
+
     def claim(self, key, step):
         with self.write():
+            life.lock(self,key,stamp())
             attempt = uuid4().hex
             actor, seq = step["actor"], step["seq"]
             version = self.current(actor)["version"]
@@ -471,8 +562,33 @@ class Journal:
             if live["state"] != "running" or live["attempt"] != step["attempt"]:
                 return False
             job = self.job(key)
+            session = life.owner(self,job)
+            if session:
+                life_budget.interval(self,step,stamp())
+                if not error:
+                    self.db.execute("DELETE FROM commands WHERE operation=?",(f"life:round:{key}:{seq}",))
+                if error in ("activity_space_unavailable","activity_revision_unavailable","model_unavailable"):
+                    self._set_step(step,"queued",error)
+                    life.defer(self,session,life_time.base(session["config"],stamp()),error)
+                    return True
             if step["phase"] == "read" and not unknown:
                 result = read_receipt(job, live["result"], result, error, stamp())
+                if job["mode"] == "explore" and (job["repeatDays"] or session) and error and result.get("attempts"):
+                    # Keep a short explicit reset in this period. An unavailable source cannot
+                    # occupy the next decision slot, including after repeated empty searches.
+                    boundary = life_time.base(session["config"],stamp()) if session else job["due"] + job["repeatDays"] * 86400000
+                    if not (stamp() < result.get("deferUntil", 0) < boundary):
+                        result.pop("deferUntil", None)
+                        self._set_step(step, "failed", error, result)
+                        self.db.execute("""UPDATE steps SET state='skipped',finished=? WHERE job=?
+                            AND phase IN ('write','save') AND state='queued'""", (stamp(), key))
+                        self.db.execute("UPDATE jobs SET state='completed',outcome='source_unavailable' WHERE id=?", (key,))
+                        self.log(key, "source_unavailable", actor, seq, step["attempt"], error)
+                        if session:
+                            life.advance(self,job,session,stamp())
+                        elif not life.handoff(self,job,stamp()):
+                            self._successor(job, None)
+                        return True
                 if result.get("deferUntil"):
                     self._set_step(step, "queued", error, result)
                     self.log(key, "read_deferred", actor, seq, step["attempt"], error)
@@ -486,6 +602,15 @@ class Journal:
             if failure:
                 if job["state"] != "paused":
                     self.db.execute("UPDATE jobs SET state='blocked' WHERE id=?", (key,))
+                    if session and not unknown and step["phase"] in ("choose", "write"):
+                        life.close_rejected_period(self, self.job(key), session, stamp())
+            elif step["phase"] == "choose":
+                self.db.execute("UPDATE jobs SET topic=? WHERE id=?", (result["title"], key))
+                if result["choice"] not in exploration.WORK or not result["publicQuery"]:
+                    phases = ("read",) if result["choice"] in exploration.WORK else ("read", "write", "save")
+                    for phase in phases:
+                        self.db.execute("""UPDATE steps SET state='skipped',finished=?
+                            WHERE job=? AND phase=? AND state='queued'""", (stamp(), key, phase))
             elif step["phase"] == "plan" and not job["topic"] and actor == job["actors"][0]:
                 self.db.execute("UPDATE jobs SET topic=? WHERE id=?", (result["question"], key))
             return True
@@ -521,20 +646,33 @@ class Journal:
                     else:
                         self.log(key, "growth_stale", actor, step["seq"])
             outcome = "unchanged" if quiet else "published"
+            activity = current["mode"] == "explore"
+            if activity:
+                choice = self.step(key, 0)["result"]["choice"]
+                outcome = "saved" if choice in exploration.WORK else choice
             self.db.executemany("INSERT OR IGNORE INTO evidence VALUES(?,?,?)",
                                 [(job["series"], r["ref"], key) for r in items])
             self.db.execute("UPDATE jobs SET state='completed',unread=?,outcome=? WHERE id=?",
-                            (int(not quiet), outcome, key))
+                            (int(not quiet and not activity), outcome, key))
             self.log(key, outcome, job["actors"][0])
-            if job["repeatDays"]:
-                # Resume at the next due date. Do not replay a backlog of missed days.
-                due = next_slot(current, stamp())
-                successor = uuid4().hex
-                # nextJob is the schedule chain. The handoff lineage connects
-                # publications only, including after consecutive silent cycles.
+            stop = activity and self.db.execute(
+                "SELECT 1 FROM events WHERE job=? AND kind='stop_after_save'", (key,)).fetchone()
+            session = life.owner(self,current)
+            if session:
+                life.advance(self,current,session,stamp())
+            elif not life.handoff(self,current,stamp()) and job["repeatDays"] and not stop:
                 parent = current["parent"] if quiet else key
-                self._create(successor, dict(current, parent=parent, speak=False), series=job["series"], due=due)
-                self.db.execute("UPDATE jobs SET nextJob=? WHERE id=?", (successor, key))
+                self._successor(current, parent)
+
+    def _successor(self, job, parent):
+        successor = uuid4().hex
+        following = dict(job, parent=parent, speak=False)
+        if job["mode"] == "explore":
+            following.update(parent=None, topic="")
+        self._create(successor, following, series=job["series"], due=next_slot(job, stamp()))
+        if job["state"] == "paused":
+            self.db.execute("UPDATE jobs SET state='paused' WHERE id=?", (successor,))
+        self.db.execute("UPDATE jobs SET nextJob=? WHERE id=?", (successor, job["id"]))
 
     def current(self, actor):
         row = self.db.execute("SELECT * FROM growth WHERE actor=? ORDER BY version DESC LIMIT 1", (actor,)).fetchone()

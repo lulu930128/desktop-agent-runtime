@@ -1,11 +1,17 @@
 import type { Live2DInspectorSnapshot } from "./live2d/live2d-inspector";
 
-export {};
+export type AvatarSelection = { kind: "live2d" | "glb" | "vrm" | "demo"; ticket: string };
 
 declare global {
   interface Window {
     kuroPetElectron: {
+      getAvatarBytes: (ticket: string) => Promise<Uint8Array | null>;
+      reportAvatarLost: () => void;
+      reportAvatarResult: (ticket: string, ok: boolean, reason?: string) => void;
       getInitialConfig: () => {
+        petIdle?: boolean;
+        petEffects?: boolean;
+        avatar?: AvatarSelection | null;
         baseUrl: string;
         playback?: { volume: number; revision: number };
         presentation?: { modelUrl: string; confUid: string; confName: string; scaleWidth: number } | null;
@@ -81,6 +87,10 @@ declare global {
       onCommand: (
         listener: (payload: {
           type: string;
+          beat?: string;
+          id?: string;
+          direction?: number;
+          avatar?: AvatarSelection;
           presentation?: { modelUrl: string; confUid: string; confName: string; scaleWidth: number };
           enabled?: boolean;
           outfitId?: string;

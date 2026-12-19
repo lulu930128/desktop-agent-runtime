@@ -111,9 +111,10 @@ function startFleet({ bindings, makePet, directory, area, sample, hasSample, log
   });
   return {
     resolve,
-    summary: () => [...actors].map(([agentId, pet]) => {
-      const state = pet.getShellStatus();
+    summary: (selected) => [...actors].map(([agentId, pet]) => {
+      const state = selected?.agentId === agentId ? selected : pet.getShellStatus();
       return { agentId, presentationInstance: state.presentationInstance,
+        appearance: state.appearance, avatar: state.avatar,
         visible: !!state.petWindowPolicy?.visible, capability: state.capabilities.pet,
         anchor: state.petAnchor, zoom: state.petZoomScale, bounds: state.petModelScreenBounds,
         placement: state.petPlacementBounds, placing: state.placing };

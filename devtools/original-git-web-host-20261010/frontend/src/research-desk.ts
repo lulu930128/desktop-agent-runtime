@@ -5,14 +5,23 @@ import { WorkCommands } from "./work-commands";
 import type { Actor } from "./agent-desk";
 import type { OwnerTransport } from "./owner-bridge";
 import "./research-desk.css";
+import { lifePanel } from "./life-panel";
 
 type Data = Record<string, any>;
 const state: Record<string, string> = {queued:"等待開始", running:"進行中", completed:"已完成", blocked:"待處理", paused:"已暫停", cancelled:"已取消",
   done:"完成", failed:"未完成", unknown:"結果不明", skipped:"無更新", interrupted:"已中斷", unavailable:"無法朗讀", partial:"部分播完"};
-const phases: Record<string,string> = {plan:"選題", read:"查詢論文", write:"個別意見", synthesis:"共同結論", speak:"朗讀"};
+const phases: Record<string,string> = {choose:"選擇活動", save:"保存作品", plan:"選題", read:"查詢論文", write:"個別意見", synthesis:"共同結論", speak:"朗讀"};
+const activities:Record<string,string> = {new:"開新題",continue:"續作",shelve:"擱置",abandon:"放棄",rest:"休息"};
+const outcomes:Record<string,string> = {saved:"作品已保存",source_unavailable:"來源查無資料或暫不可用，本期沒有作品",
+  context_exceeded:"本機模型輸入超限，本期沒有作品，保留下期排程",
+  rest:"本期休息",shelve:"題目已擱置",abandon:"已放棄此題"};
 const sources: Record<string,string> = {auto:"自動分配來源", arxiv:"arXiv", openalex:"OpenAlex", crossref:"Crossref"};
 const styles: Record<string,string> = {concise:"簡潔直接", reflective:"比較不同解釋", example:"用例子說明", conversational:"自然對話", analytical:"拆開證據與推論"};
 const problems: Record<string,string> = {
+  activity_space_unavailable:"個人空間無法讀取。接回原磁碟後可從原進度繼續。",
+  activity_space_conflict:"個人空間的角色標記或路徑不符。",
+  activity_already_scheduled:"這個角色已有自主活動。請開啟原工作調整。",
+  activity_revision_conflict:"作品版本與回執不符，請核對原檔。",
   workspace_offline:"對話服務還在連線，請稍候。", workspace_unavailable:"研究紀錄尚未就緒，請查看啟動狀態。",
   group_members_changed:"成員已變更，請另開群組。", group_continued:"這輪已有新的追問，請開啟下一輪。",
   agent_restart_failed:"該角色仍在使用中或無法載入，請查看角色狀態。", agent_unavailable:"角色尚未連線。",
@@ -21,6 +30,7 @@ const problems: Record<string,string> = {
   work_data_invalid:"部分工作紀錄無法核對。原始紀錄已保留，請從備份比對或還原。",
   read_interrupted:"查詢曾中斷，沒有收到完整資料。", playback_unconfirmed:"無法確認是否已播完，沒有自動重播。",
   model_local_unverified:"本機模型清單無法核對。請確認已安裝指定的本機模型，再繼續工作。",
+  model_local_input_too_long:"本機模型拒絕過長的輸入，本期未產生作品。",
   model_local_context:"研究資料超過本機模型可處理的長度。請核對模型支援範圍與角色的 work_num_ctx 設定，再繼續原工作。",
   model_local_response:"本機模型未回傳完整的結構化結果。請核對 Ollama 服務與模型狀態。",
   model_result_unknown:"模型的結果尚未收到。重新請求可能再次計入用量。",
@@ -32,9 +42,10 @@ const problems: Record<string,string> = {
 };
 
 function describe(error:string) { return problems[error] || "未完成（" + (error || "連線中斷") + "）"; }
-function titleOf(job:Data) { return job.topic || "由角色自選研究題目"; }
+function titleOf(job:Data) { return job.topic || (job.mode==="explore" ? "自主活動" : "由角色自選研究題目"); }
 function when(job:Data) {
   if (job.problem) return "紀錄待核對";
+  if (job.mode==="explore" && outcomes[job.outcome]) return outcomes[job.outcome];
   if (job.state==="queued" && job.due>Date.now()) return "預定 "+date(job.due);
   return job.outcome==="unchanged" ? "沒有新文獻" : state[job.state];
 }
@@ -118,7 +129,15 @@ export class ResearchDesk {
     document.querySelector(".rail-nav")?.append(this.rail);
     this.dialog.setAttribute("aria-label","研究室");
     const header = el("header");
-    header.append(el("h1","研究室"),button("角色與成長",()=>this.profiles()),button("關閉",()=>this.dialog.close(),"rd-close"));
+    header.append(el("h1","研究室"),button("自主生活",()=>{
+      this.selected=this.focusProfile="";
+      this.detailGeneration++;
+      delete this.main.dataset.job;
+      lifePanel(this.main,(actor,action,args,write)=>write?
+        this.commands.issue(action,{actor,...args}):this.get(action,{actor,...args}),
+        (actor,id)=>{this.actorFilter.value=this.filter=actor;this.cursors=[];
+          if(id)void this.select(id);else{this.newJob();void this.refresh();}});
+    }),button("角色與成長",()=>this.profiles()),button("關閉",()=>this.dialog.close(),"rd-close"));
     const columns = el("div","","rd-body");
     const sidebar = el("aside");
     const start = button("＋ 新工作",()=>this.newJob(),"rd-primary"); start.dataset.newWork="true";
@@ -329,7 +348,9 @@ export class ResearchDesk {
     const legend=el("h2",parent ? "接續這份工作" : "新的工作");
     form.append(legend);
     if (parent) form.append(el("p","將分享「"+titleOf(parent)+"」的具名成果與文獻，不帶入私人對話。"));
-    const kind=choice("工作方式",{research:"查詢公開論文",discuss:"討論與分工"},parent?"discuss":"research");
+    const modes:Record<string,string>={research:"查詢公開論文",discuss:"討論與分工"};
+    if (!parent) modes.explore="自主活動";
+    const kind=choice("工作方式",modes,parent?"discuss":"research");
     const source=choice("論文來源",sources,"auto");
     const opts=el("div","","rd-inline"); opts.append(kind,source); form.append(opts);
     const topic=el("textarea");
@@ -365,19 +386,34 @@ export class ResearchDesk {
     const action=button("開始研究",()=>undefined,"rd-primary"); action.type="submit"; action.dataset.startWork="true";
     const sync=()=>{
       const research=kind.value==="research";
-      if (!research) cadence.value="0";
+      const explore=kind.value==="explore";
+      if (!research && !explore) cadence.value="0";
+      for (const member of choices) {
+        member.input.disabled=explore && !["kuro_01","yumi_01"].includes(member.id);
+        if (member.input.disabled) member.input.checked=false;
+        member.input.type=explore?"radio":"checkbox";
+        member.input.name=explore?"activity-actor":"";
+      }
+      if (explore && !choices.some(a=>a.input.checked)) {
+        const first=choices.find(a=>!a.input.disabled);
+        if (first) first.input.checked=true;
+      }
+      arrange();
+      topic.hidden=explore;
       topic.placeholder=research?"想研究什麼？留白讓主責角色自己選題。":"要一起討論什麼？可以指定各自的分工。";
-      topic.required=!research;
-      source.hidden=cadence.hidden=!research;
+      topic.required=!research && !explore;
+      source.hidden=cadence.hidden=!research && !explore;
       dateInput.required=schedule.value==="later";
       dateInput.hidden=!dateInput.required;
-      speak.node.hidden=dateInput.required || cadence.value!=="0";
+      speak.node.hidden=explore || dateInput.required || cadence.value!=="0";
+      grow.node.hidden=explore;
+      if (explore) grow.input.checked=false;
       if (speak.node.hidden) speak.input.checked=false;
-      hint.textContent=research?"成員會將學術關鍵字送到公開論文來源，閱讀摘要並附上出處。多人研究由主責角色彙整。"
+      hint.textContent=explore?"每期由一位角色自選、續作或休息。選讀文獻時會送出公開關鍵詞。每次選擇與寫作會使用該角色的模型。":research?"成員會將學術關鍵字送到公開論文來源，閱讀摘要並附上出處。多人研究由主責角色彙整。"
         :"各自提出意見，主責角色會讀取同伴的發言後作結。本次不查詢外部來源。";
       grow.node.lastChild!.textContent=cadence.value==="0" ? "允許成員更新自己的興趣、觀點與表達偏好" :
         "允許成員在每次追蹤後更新自己的興趣、觀點與表達偏好";
-      action.textContent=dateInput.required?"安排工作":research?"開始研究":"開始討論";
+      action.textContent=dateInput.required?"安排工作":explore?"開始自主活動":research?"開始研究":"開始討論";
     };
     schedule.onchange=cadence.onchange=kind.onchange=sync; sync();
     form.append(speak.node,grow.node,action);
@@ -388,8 +424,8 @@ export class ResearchDesk {
       const startAt=dateInput.required?Math.floor(new Date(dateInput.value).getTime()/1000):0;
       if (dateInput.required && !(startAt>Date.now()/1000)) { this.note.textContent="請選未來的時間。"; return; }
       action.disabled=true;
-      const res=await this.change("create",{actors:[leader.value,...ids],reasoning_effort:efforts.values([leader.value,...ids]),topic:topic.value.trim(),mode:kind.value,
-        source:kind.value==="research"?source.value:"auto", speak:speak.input.checked, evolve:grow.input.checked,
+      const res=await this.change("create",{actors:[leader.value,...ids],reasoning_effort:efforts.values([leader.value,...ids]),topic:kind.value==="explore"?"":topic.value.trim(),mode:kind.value,
+        source:kind.value==="discuss"?"auto":source.value, speak:speak.input.checked, evolve:grow.input.checked,
         repeatDays:Number(cadence.value),startAt,...(parent ? {parent:parent.id}:{})});
       if (!res) action.disabled=false;
     };
@@ -452,7 +488,7 @@ export class ResearchDesk {
     const y=same?this.main.scrollTop:0;
     const open=same?Array.from(this.main.querySelectorAll<HTMLDetailsElement>("details[open]")).map(d=>d.dataset.section):[];
     const heading=el("header","","rd-heading");
-    const meta=[job.mode==="research"?"公開論文":"討論", date(job.created), when(job)];
+    const meta=[job.mode==="explore"?"自主活動":job.mode==="research"?"公開論文":"討論", date(job.created), when(job)];
     if (job.repeatDays) meta.push(job.repeatDays===1?"每天":"每週");
     if (job.evolve) meta.push("記錄成長");
     heading.append(el("small",meta.join("  ·  ")),el("h2",titleOf(job)));
@@ -461,17 +497,25 @@ export class ResearchDesk {
     if (job.parent) actions.append(button("上次成果",()=>this.select(job.parent)));
     if (job.nextJob) actions.append(button("下次追蹤",()=>this.select(job.nextJob)));
     if (job.state==="completed") {
-      actions.append(button("交接或繼續討論",()=>this.newJob(job),"rd-primary"));
+      if (job.mode!=="explore") actions.append(button("交接或繼續討論",()=>this.newJob(job),"rd-primary"));
     } else if (job.state!=="cancelled") {
       if (["paused","blocked"].includes(job.state)) {
         const unknown=job.steps.some((s:Data)=>s.state==="unknown");
         actions.append(button(unknown?"重新請求未收到的結果":"從上次進度繼續",()=>change("resume",{retryUnknown:unknown}),"rd-primary"));
       } else actions.append(button("暫停後續步驟",()=>change("pause")));
-      actions.append(button(job.repeatDays?"取消後續追蹤":"取消工作",()=>change("cancel"),"rd-danger"));
+      if(job.autonomous)actions.append(el("small","請到自主生活頁籤停用後續喚醒。"));
+      else actions.append(button(job.repeatDays?"取消後續追蹤":"取消工作",()=>change("cancel"),"rd-danger"));
     }
     heading.append(actions);
     this.main.dataset.job=id;
     this.main.replaceChildren(heading);
+    if (job.mode==="explore") {
+      const pick=job.steps.find((s:Data)=>s.phase==="choose" && s.state==="done")?.result;
+      if (pick) this.main.append(el("p",activities[pick.choice]+" · "+pick.reason));
+      if (pick?.question) this.main.append(el("p","待探索 · "+pick.question));
+      const saved=job.steps.find((s:Data)=>s.phase==="save" && s.state==="done")?.result;
+      if (saved) this.main.append(el("small","作品位置 · "+saved.address));
+    }
     if (job.outcome==="unchanged") this.main.append(el("p","這次沒有新的文獻，已保留查詢時間與來源。"));
     if (job.state==="paused") this.main.append(el("p","已在進行的請求會先保存結果。"));
     const waiting=job.actors.filter((id:string)=>this.roster().some(a=>a.id===id && a.paused));
@@ -534,6 +578,8 @@ export class ResearchDesk {
       const head=el("div","","rd-inline");
       const author=this.name(step.actor);
       head.append(el("h3",step.phase==="synthesis" ? "彙整 · "+author : author));
+      if (job.mode==="explore" && !job.steps.some((s:Data)=>s.phase==="save" && s.state==="done"))
+        head.append(el("small","草稿 · 尚未存入個人空間"));
       if (job.state==="completed" && step.result.speech) {
         const play=button("朗讀摘要",()=>change("readAloud",{step:step.seq}));
         play.setAttribute("aria-label","朗讀 "+author+" 的"+(step.phase==="synthesis"?"彙整":"個人")+"摘要");
@@ -556,14 +602,15 @@ export class ResearchDesk {
       this.main.append(block);
     }
     for (const step of records) {
-      const plan=job.steps.find((s:Data)=>s.phase==="plan" && s.actor===step.actor)?.result;
-      if (!plan?.question) continue;
+      const plan=job.steps.find((s:Data)=>["plan","choose"].includes(s.phase) && s.actor===step.actor)?.result;
+      const query=plan?.publicQuery || plan?.query;
+      if (!query) continue;
       const sourcesPanel=el("details");
       sourcesPanel.dataset.section="papers-"+step.actor;
       const data=step.result;
       sourcesPanel.open=open.includes(sourcesPanel.dataset.section);
       sourcesPanel.append(el("summary",this.name(step.actor)+" 的檢索紀錄  ·  "+(data.items||[]).length+" 筆"),
-        el("p",plan.question+"\n"+plan.angle),el("code",plan.query+(plan.focus ? "  ·  "+plan.focus : "")));
+        el("p",[plan.question,plan.angle].filter(Boolean).join("\n")),el("code",query+(plan.focus ? "  ·  "+plan.focus : "")));
       for (const attempt of data.attempts || []) {
         sourcesPanel.append(el("p",sources[attempt.source]+" · "+date(attempt.started)+" · "+
           (attempt.error?describe(attempt.error):attempt.count+" 筆")+

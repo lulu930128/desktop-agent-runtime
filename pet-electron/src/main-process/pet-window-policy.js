@@ -1,16 +1,16 @@
 const PET_ALWAYS_ON_TOP_LEVEL = "screen-saver";
 
-function resolvePetWindowPolicy({ mode }) {
+function resolvePetWindowPolicy({ mode, petAlwaysOnTop = true }) {
   if (mode === "pet") {
     return {
-      mode: "pet-topmost",
+      mode: petAlwaysOnTop ? "pet-topmost" : "pet-normal",
       focusable: false,
-      alwaysOnTop: true,
-      alwaysOnTopLevel: PET_ALWAYS_ON_TOP_LEVEL,
+      alwaysOnTop: petAlwaysOnTop,
+      alwaysOnTopLevel: petAlwaysOnTop ? PET_ALWAYS_ON_TOP_LEVEL : "normal",
       visibleOnAllWorkspaces: true,
       visibleOnFullScreen: true,
       skipTaskbar: true,
-      moveTopOnShow: true
+      moveTopOnShow: petAlwaysOnTop
     };
   }
 

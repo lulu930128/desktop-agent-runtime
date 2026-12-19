@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from .character_memory_repository import store_lock
+from .character_memory_repository import CharacterMemoryRepository, MemoryVisibility, store_lock
 from .memory_semantics import (
     local_encoder,
     vector_schema,
@@ -16,7 +16,6 @@ from functools import lru_cache
 from typing import Any
 
 
-from .character_memory_repository import CharacterMemoryRepository
 from .character_memory_lifecycle import is_active_memory, has_save_authorization
 from .character_memory_retriever import (
     KeywordMemoryIndex,
@@ -25,6 +24,7 @@ from .character_memory_retriever import (
     entry_scope_level,
     entry_status,
     keyword_terms,
+    query_cutoff,
     query_terms,
 )
 
@@ -200,9 +200,21 @@ class SQLiteMemoryIndex:
         historical=False,
         project_id="",
         cutoff="",
+        visibility=None,
     ):
         if not self._repository.store_path(namespace).is_file():
             return []
+        if visibility is None:
+            # The original date may be outside the shortened ranking text.
+            if cutoff == "":
+                cutoff = getattr(plan, "cutoff", "")
+            if cutoff == "":
+                cutoff = query_cutoff(plan.query_text)
+            if cutoff is None:
+                return []
+            visibility = MemoryVisibility(
+                project_id=project_id, history_uid=history_uid, historical=historical, cutoff=cutoff
+            )
         self.refresh(namespace)
         terms = sorted(
             query_terms(plan.query_text), key=lambda term: (-len(term), term)
@@ -211,22 +223,18 @@ class SQLiteMemoryIndex:
         if not terms and not encoder:
             return []
         expression = " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
+        # Apply owner, scope and time before the lexical and vector shortlists.
+        # Use the original fields even if an old projection normalized an
+        # unknown scope label to "character".
         where = """conf_uid=? AND (enabled=1 OR (? AND status='superseded'))
-          AND (scope_level!='thread' OR (scope_id=? AND ?!=''))
-          AND (scope_level!='project' OR (scope_id=? AND ?!='' AND scope_id!=conf_uid))"""
-        args = (namespace, historical, history_uid, history_uid, project_id, project_id)
-        if cutoff:
-            where += """ AND substr(coalesce(json_extract(entry_json,'$.valid_from'),
-                             json_extract(entry_json,'$.created_at')),1,10) <= ?
-                         AND coalesce(nullif(substr(json_extract(entry_json,'$.valid_to'),1,10),''),'9999-12-31') > ?"""
-            args += (cutoff, cutoff)
-        elif not historical:
-            where += """ AND (nullif(json_extract(entry_json,'$.valid_from'),'') IS NULL
-                              OR julianday(json_extract(entry_json,'$.valid_from')) <= julianday('now'))
-                         AND (nullif(json_extract(entry_json,'$.valid_to'),'') IS NULL
-                              OR julianday(json_extract(entry_json,'$.valid_to')) > julianday('now'))"""
+          AND scope_visible(json_extract(entry_json,'$.scope_level'),json_extract(entry_json,'$.scope_id'))
+          AND time_visible(json_extract(entry_json,'$.valid_from'),json_extract(entry_json,'$.created_at'),
+                           json_extract(entry_json,'$.valid_to'))"""
+        args = (namespace, visibility.historical or bool(visibility.cutoff))
         limit = max(plan.max_entries * 8, 1)
         with closing(self._connect()) as conn:
+            conn.create_function("scope_visible", 2, lambda level, owner: visibility.scope(namespace, level, owner))
+            conn.create_function("time_visible", 3, visibility.time)
             hits = {}
             if terms:
                 rows = conn.execute(

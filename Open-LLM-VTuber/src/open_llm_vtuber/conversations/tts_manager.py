@@ -25,6 +25,7 @@ class TTSTaskManager:
         self._playback_gate = None
         self._owns_playback = False
         self._on_dispatch = None
+        self.voice_turn = None
         # Queue to store ordered payloads
         self._payload_queue: asyncio.Queue[Dict] = asyncio.Queue()
         # Task to handle sending payloads in order
@@ -139,6 +140,8 @@ class TTSTaskManager:
 
         logger.debug("Queuing TTS segment={} characters={}", segment_id, len(tts_text))
         self.voice_task_count += 1
+        if self.voice_turn and segment_id is None:
+            segment_id = self.voice_task_count
 
         # Get current sequence number
         current_sequence = self._sequence_counter
@@ -187,6 +190,8 @@ class TTSTaskManager:
                                             self._next_sequence_to_send, time.monotonic(), self._request_tag())
                             await self._playback_gate.acquire()
                             self._owns_playback = True
+                        if next_payload.get("audio") and self.voice_turn and not await self.voice_turn.before_send():
+                            continue
                         await websocket_send(json.dumps(next_payload))
                         if next_payload.get("audio"):
                             logger.info("speech_timing event=websocket_audio_sent seq={} at={} request_id={}",
@@ -246,7 +251,7 @@ class TTSTaskManager:
                 # work already accepted, or hold the shared engine for audio
                 # that none of this turn's original listeners can receive.
                 lost = getattr(output, "audio_route_lost", False) is True
-                skipped = bool(groups & self._failed_speech_groups)
+                skipped = bool(groups & self._failed_speech_groups) or bool(self.voice_turn and self.voice_turn.stale())
                 if lost:
                     logger.info("speech_timing event=tts_skip_closed seq={} at={} request_id={}",
                                 sequence_number, time.monotonic(), self._request_tag())
@@ -280,6 +285,8 @@ class TTSTaskManager:
                 if not audio_file_path:
                     self.failed_segments.add(segment_id)
             if audio_file_path:
+                if self.voice_turn:
+                    self.voice_turn.synthesized(segment_id)
                 self.audio_seconds += payload.get("audio_seconds", 0)
                 self.audio_output_count += 1
             await self._payload_queue.put((payload, sequence_number))

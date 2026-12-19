@@ -18,6 +18,7 @@ class Config(I18nMixin, BaseModel):
     desktop_aliases: Dict[str, str] = Field(default_factory=dict)
     desktop_agent_failures: Dict[str, str] = Field(default_factory=dict)
     local_only: bool = False
+    work_default_model: str = ""
     headless: bool = False
     silent: bool = False
     system_config: SystemConfig = Field(default=None, alias="system_config")

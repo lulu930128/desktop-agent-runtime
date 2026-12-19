@@ -30,7 +30,7 @@ def _debug_dump_paths() -> tuple[Path, Path]:
     if logs_root:
         base_dir = Path(logs_root)
     else:
-        base_dir = (Path.cwd().parent / "launcher_logs").resolve()
+        base_dir = Path(__file__).resolve().parents[4] / "launcher_logs"
 
     base_dir.mkdir(parents=True, exist_ok=True)
     return (

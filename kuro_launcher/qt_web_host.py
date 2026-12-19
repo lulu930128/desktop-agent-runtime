@@ -202,6 +202,8 @@ def _create_host(owner, bundle, *, fixture):
             self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kuro-web-owner")
             self.delivered.connect(self.finish_worker, Qt.ConnectionType.QueuedConnection)
             from .qt_agent_views import AgentViews
+            from .qt_workspace_device import DeviceInbox
+            self.devices = DeviceInbox(self, owner.chat_client, owner.controller)
             self.agents = AgentViews(self, owner.controller, owner.chat_client)
             for chat in (owner.chat_client, *getattr(owner.chat_client, "peers", {}).values()):
                 view = QtOwnerAdapter(owner.controller, chat, self.run_worker,
@@ -235,6 +237,22 @@ def _create_host(owner, bundle, *, fixture):
             if self.broker.closed:
                 return
             view = self.agents.views.get(self.sender(), self.agents.views[owner.chat_client])
+            if payload.get("type") == "workspace-device":
+                if (self.sender() is owner.chat_client and payload.get("request")
+                        and isinstance(payload.get("desired"), dict)):
+                    self.devices.enqueue(payload.get("actor"), payload["request"], payload["desired"])
+                return
+            if payload.get("type") == "workspace-changed":
+                self.agents.invalidate_workspace(view, payload)
+                return
+            if payload.get("type") == "error" and view is self.adapter:
+                code = payload.get("message")
+                if isinstance(code, str) and code.isascii() and code.isupper() and len(code) <= 80:
+                    self.publish("onWorkspaceChange", dict(actor=view.chat.conf_uid,
+                                 history=view.chat.current_history_uid, error=code))
+            if (payload.get("type") == "set-model-and-conf" and view.chat.history_ready
+                    and payload.get("conf_uid") == view.chat.conf_uid):
+                self.devices.enqueue(view.chat.conf_uid)
             if payload.get("type") in {"agent-work-result", "agent-work-status"}:
                 if view.chat is owner.chat_client:
                     self.agents.workspace_event(payload)
@@ -289,6 +307,8 @@ def _create_host(owner, bundle, *, fixture):
                     result = error("stale_context")
                 lifecycle = getattr(owner, "_apply_lifecycle_status", None)
                 if result.get("ok") is True and callable(lifecycle): lifecycle(result["status"])
+                if result.get("ok") is True:
+                    self.devices.observe(self.agents.views)
                 for waiter in waiters: waiter(result)
             self.run_worker(view.read_status, complete)
 

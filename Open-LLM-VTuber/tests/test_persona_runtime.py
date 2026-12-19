@@ -1,3 +1,4 @@
+from dataclasses import replace
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +10,7 @@ from kuro_launcher.runtime_conf import build_runtime_conf
 from open_llm_vtuber.config_manager import Config
 from open_llm_vtuber.websocket_handler import WebSocketHandler
 from open_llm_vtuber.agent.input_types import BatchInput, TextData, TextSource
-from open_llm_vtuber.persona import resolve
+from open_llm_vtuber.persona import Example, Exchange, resolve
 from test_no_tool_query_truth import FixtureLLM
 
 from open_llm_vtuber.service_context import ServiceContext
@@ -80,7 +81,12 @@ def config(key="yumi"):
             "F",
             voice_id="yuki" if key == "yumi" else "kuro",
         )
-    role.update(persona_prompt="", persona_prompt_path="", active_project_id="fixture")
+    role.update(active_project_id="fixture")
+    # Exercise a tool-free peer regardless of the local desktop's actual grants.
+    if key == "yumi":
+        role["agent_config"]["agent_settings"]["basic_memory_agent"].update(
+            use_mcpp=False, mcp_enabled_servers=[]
+        )
     return Config.model_validate(data)
 
 
@@ -130,6 +136,7 @@ class AdoptionTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(role.tts_config.gpt_sovits_tts.voice_id, name)
             self.assertTrue(role.character_name.startswith(name.title()))
             self.assertEqual(resolve(role).persona_id, name)
+            self.assertFalse(role.persona_prompt or role.persona_prompt_path)
             self.assertEqual(
                 role.agent_config.agent_settings.basic_memory_agent.use_mcpp, enabled
             )
@@ -216,8 +223,9 @@ class AdoptionTests(unittest.IsolatedAsyncioTestCase):
             first, second = agent._llm.calls
             self.assertIn("OLD_PROJECT", first[1])
             self.assertIn("NEW_PROJECT", second[1])
-            self.assertIn("留一句給明天", second[1])
-            self.assertNotIn("留一句給明天", str(agent._memory))
+            style = self.a.persona.expression("zh-TW")
+            self.assertIn(style, second[1])
+            self.assertNotIn(style, str(agent._memory))
 
     async def test_prompt_mode_keeps_first_system_through_tool_reply(self):
         agent = self.a.agent_engine
@@ -251,7 +259,7 @@ class AdoptionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("done", events)
         self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0], calls[1])
-        self.assertIn("雪雪", calls[1])
+        self.assertIn(self.a.persona.static_text, calls[1])
         self.assertIn("PROMPT_MODE", calls[1])
         self.assertNotIn("NEXT_VERSION", calls[1])
 
@@ -267,7 +275,9 @@ class AdoptionTests(unittest.IsolatedAsyncioTestCase):
         for mode in ("native", "Claude", "prompt"):
             with self.subTest(mode=mode):
                 agent = self.a.agent_engine
-                persona = self.a.persona
+                example = Example(id="fixture", locale="zh-TW", scene="support", source="test",
+                                  turns=(Exchange(user="u", assistant="FROZEN_EXAMPLE"),))
+                persona = replace(self.a.persona, examples=(example,))
                 turn = PersonaTurnContext(
                     "FROZEN_SYSTEM",
                     persona,
@@ -338,7 +348,7 @@ class AdoptionTests(unittest.IsolatedAsyncioTestCase):
                     for marker in (
                         "FROZEN_SYSTEM",
                         "FROZEN_SPEECH",
-                        "留一句給明天",
+                        "FROZEN_EXAMPLE",
                         persona.expression("zh-TW"),
                     ):
                         self.assertIn(marker, system)

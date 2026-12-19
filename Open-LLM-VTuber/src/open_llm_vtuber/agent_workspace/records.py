@@ -41,6 +41,8 @@ def actors(raw):
 
 
 def plan(mode, names, speak):
+    if mode == "explore":
+        return [(names[0], phase) for phase in ("choose", "read", "write", "save")]
     phases = (["plan", "read"] if mode == "research" else []) + ["write"]
     if mode == "group":
         # A later reply hears the preceding text before playback finishes.
@@ -87,6 +89,7 @@ def validate(job, steps):
                 require(steps[source]["state"] == "done" and steps[source]["result"].get("speech"))
         if job["state"] in {"queued", "running"}:
             require(status in {"queued", "running", "done"} or
+                    (job["mode"] == "explore" and status == "skipped" and phase != "choose") or
                     (status == "cancelled" and job["outcome"] and phase == "speak"))
         if phase == "read":
             until = result.get("deferUntil", 0)
@@ -101,6 +104,9 @@ def validate(job, steps):
         elif status == "done" and phase in {"plan", "write", "synthesis"}:
             body = result.get("query" if phase == "plan" else "text")
             require(isinstance(body, str) and body.strip())
+    if job["mode"] == "explore":
+        from .exploration import validate_steps
+        validate_steps(job, steps)
 
 
 def citation_counts(text, sources):
@@ -126,7 +132,8 @@ def annotate_citations(steps, previous=()):
                         by_label[prefix + item["label"]] = item["ref"]
     for step in steps:
         if step["phase"] in ("write", "synthesis") and step["state"] == "done":
-            counts = citation_counts(step["result"]["text"], by_label)
+            inherited = {r["label"]: r["ref"] for r in step["result"].get("priorSources", [])}
+            counts = citation_counts(step["result"]["text"], {**inherited, **by_label})
             if counts:
                 step["citationCounts"] = counts
 

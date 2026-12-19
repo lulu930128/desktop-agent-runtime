@@ -226,27 +226,38 @@ class ConversationTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(original.expression("ja-JP"), call["system"])
             self.assertNotIn(next_role.expression("ja-JP"), call["system"])
         self.assertIn("STATIC_ORIGINAL", llm.calls[0]["system"])
-        self.assertIn("留一句給明天", llm.calls[0]["system"])
+        self.assertIn(original.expression("zh-TW"), llm.calls[0]["system"])
         persisted = repr((self.stores.call_args_list, self.memories.call_args_list, context.agent_engine._memory))
-        for sentinel in ("留一句給明天", "STATIC_ORIGINAL", "月ヶ咲", "PersonaTurnContext"):
+        for sentinel in (original.expression("zh-TW"), "STATIC_ORIGINAL", original.expression("ja-JP"), "PersonaTurnContext"):
             self.assertNotIn(sentinel, persisted)
         self.assertEqual(self.memories.call_args.args[3]["assistant_text"], "尚未確認。")
 
     async def test_japanese_display_is_independent_of_traditional_speech(self):
-        from open_llm_vtuber.persona import resolve
+        from dataclasses import replace
+        from open_llm_vtuber.persona import Example, Exchange, resolve
         context, llm, _ = self.context([["まだ確認していません。"], ["還沒確認。"]])
-        context.persona = resolve(dict(persona_package_path="prompts/persona/yuki/manifest.yaml"))
+        persona = resolve(dict(persona_package_path="prompts/persona/yuki/manifest.yaml"))
+        examples = tuple(
+            Example(id=lang, locale=lang, scene="study", source="test",
+                    turns=(Exchange(user="u", assistant=f"EXAMPLE_{lang}"),))
+            for lang in ("ja-JP", "zh-TW")
+        )
+        context.persona = replace(persona, examples=examples)
         settings = dict(CHAT_SPEECH_DEFAULTS, locale="zh-Hant")
         with patch("kuro_launcher.config.read_chat_speech_settings", return_value={"settings": settings}):
             await self.run_turn(context, "先用中文。不要用中文，請用日文回答這題文法。")
             await self.run_turn(context, "不要用日文回答，請用中文解釋日文文法。")
         first, second = [call["system"] for call in llm.calls]
-        self.assertIn("結果を決めつけずに", first)
+        self.assertIn("EXAMPLE_ja-JP", first)
+        self.assertNotIn("EXAMPLE_zh-TW", first)
+        self.assertIn("EXAMPLE_zh-TW", second)
+        self.assertNotIn("EXAMPLE_ja-JP", second)
         self.assertIn(context.persona.expression("ja-JP"), first)
         self.assertIn("Speech style only (zh-Hant)", first)
         self.assertIn(context.persona.expression("zh-TW"), first)
-        self.assertNotIn("結果を決めつけずに", second)
-        self.assertIn("只說還沒確認", second)
+        self.assertNotIn(context.persona.expression("ja-JP"), second)
+        self.assertIn(context.persona.expression("zh-TW"), second)
+        self.assertNotRegex(first + second, "魯魯|ルル")
 
     async def test_failed_history_write_preserves_completed_display(self):
         self.stores.side_effect=[{},OSError("fixture unavailable")]
@@ -462,8 +473,9 @@ class RollbackTests(unittest.TestCase):
 
     def test_formal_start_llm_environment_imports_launcher_in_child_cwd(self):
         from kuro_launcher.services import start_llm
-        cfg = SimpleNamespace(env_llm=ROOT / "envs/kuro-llm310", config_path=ROOT / "kuro_launcher.settings.yaml",
+        cfg = SimpleNamespace(core_enabled=False, env_llm=ROOT / "envs/kuro-llm310", config_path=ROOT / "kuro_launcher.settings.yaml",
                               agent_work_file=ROOT / ".tmp/unused-work.sqlite3",
+                              projects_dir=ROOT / ".tmp/unused-projects",
                               runtime_conf_path=ROOT / ".tmp/unused-fixture.yaml", open_llm_dir=ROOT / "Open-LLM-VTuber", root=ROOT)
         def probe(name, command, cwd, logs_root, **kwargs):
             self.assertEqual(name, "llm")
@@ -471,6 +483,7 @@ class RollbackTests(unittest.TestCase):
             env = kwargs["env"]
             self.assertEqual(env["KURO_LAUNCHER_SETTINGS_FILE"], str(cfg.config_path.resolve()))
             self.assertEqual(env["KURO_AGENT_WORK_FILE"], str(cfg.agent_work_file.resolve()))
+            self.assertEqual(env["KURO_PROJECTS_DIR"], str(cfg.projects_dir.resolve()))
             code = "import json,os; import kuro_launcher.config as c; print(json.dumps({'module':c.__file__,'cwd':os.getcwd()}))"
             process = subprocess.run([command[0], "-B", "-c", code], cwd=cwd, env=env,
                                      capture_output=True, text=True, encoding="utf-8", timeout=20)

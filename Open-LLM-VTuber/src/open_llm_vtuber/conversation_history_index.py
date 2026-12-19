@@ -2,15 +2,14 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import sqlite3
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from itertools import chain
 from .memory_episode import episode_messages, excerpt_episode, history_title, owner_only
-from .memory_rerank import fuse, local_reranker, ranked_excerpts
+from .memory_rerank import fuse, local_reranker, ranked_excerpts, with_reply
 from .memory_semantics import local_encoder, vector_schema, put_vector, remove_vector, vector_hits
 
 from loguru import logger
@@ -35,6 +34,8 @@ class ConversationSearchHit:
     score: float
     turn_id: str = ""
     source_span: tuple[int, ...] = ()
+    # Internal evidence boundary. Project IDs are not part of the public snippet.
+    project_id: str = field(default="", repr=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -116,26 +117,40 @@ class ConversationHistoryIndex:
         # lookup uses the same scope, time and suppression predicates as the first.
         related = set()
         anchor_key = None
-        if rows and re.search(r"how much|how many|which|where|cost|price|金額|多少|幾|どれ|いくら|いくつ", query_text,re.I):
-            anchor = max(rows,key=lambda row:scores[row["message_id"]])
-            references = [code for code in re.findall(r"\b(?=[A-Z0-9-]*[A-Z])(?=[A-Z0-9-]*\d)[A-Z0-9][A-Z0-9-]{2,}\b",anchor["content"])
-                          if code.casefold() not in query_text.casefold()]
-            if references:
+        from .memory_links import references, matches, unambiguous
+        if rows and max_snippets > 1:
+            # A reference must occur in an eligible user utterance. Do not promote
+            # a code invented by a previous assistant or an unrelated vector hit.
+            seeds = sorted((r for r in rows if r["role"] in ("user", "human", "episode")),
+                           key=lambda r: scores[r["message_id"]], reverse=True)
+            for anchor in seeds[:3]:
+                refs = references(query_text, anchor["content"])
+                if not refs:
+                    continue
                 anchor_key = anchor["history_uid"], anchor["turn_id"] or anchor["message_index"]
-                lookup = " ".join(dict.fromkeys(references))
-                linked = self._query_scores(conf_uid,lookup,exclude_history_uid if not include_current_history else "",
-                                            project_id,current_turn_id,blocked,cutoff=cutoff)
-                joined = self._load_hit_rows(conf_uid,linked,exclude_history_uid=exclude_history_uid,
+                linked = self._query_scores(conf_uid, " ".join(refs),
+                    exclude_history_uid if not include_current_history else "", project_id,
+                    current_turn_id, blocked, cutoff=cutoff)
+                joined = self._load_hit_rows(conf_uid, linked, exclude_history_uid=exclude_history_uid,
                                              include_current_history=include_current_history)
-                known = set(scores)
+                best = max(scores.values())
+                matches_by_turn = {}
                 for row in joined:
-                    identity = row["message_id"]
-                    if (row["history_uid"] != anchor["history_uid"] and
-                            any(code in row["content"] for code in references)):
-                        scores[identity] = max(scores.get(identity,0), scores[anchor["message_id"]]*0.99)
-                        related.add((row["history_uid"], row["turn_id"] or row["message_index"]))
-                        if identity not in known:
-                            rows.append(row)
+                    source = row["history_uid"], row["turn_id"] or row["message_index"]
+                    if (row["role"] not in ("user", "human") or source == anchor_key
+                            or row["project_id"] != anchor["project_id"]
+                            or not matches(row["content"], refs)):
+                        continue
+                    matches_by_turn[source] = row
+                resolved = unambiguous(query_text, list(matches_by_turn.items()), lambda pair: pair[1]["content"])
+                if resolved:
+                    source, match = resolved
+                    related.add(source)
+                    if match["message_id"] not in scores:
+                        rows.append(match)
+                    scores[anchor["message_id"]] = best + 0.02
+                    scores[match["message_id"]] = best + 0.01
+                break
         hits = [
             ConversationSearchHit(
                 conf_uid=str(row["conf_uid"]),
@@ -144,6 +159,7 @@ class ConversationHistoryIndex:
                 role=str(row["role"] or ""),
                 turn_id=str(row["turn_id"] or ""),
                 source_span=tuple(json.loads(row["span"] or "[]")),
+                project_id=row["project_id"],
                 timestamp=str(row["timestamp"] or ""),
                 title="" if blocked or project_id else str(row["title"] or ""),
                 content=str(row["content"] or ""),
@@ -184,6 +200,8 @@ class ConversationHistoryIndex:
                             replace(primary, score=1.0), replace(linked, score=0.99),
                             *(h for h in ranked if source(h) not in (anchor_key, source(linked))),
                         ]
+                elif max_snippets > 1:
+                    ranked = with_reply(ranked, candidates, hits, max_snippets)
                 hits = ranked
             except Exception as exc:
                 logger.warning("History relevance scoring unavailable ({})", type(exc).__name__)
@@ -450,10 +468,16 @@ class ConversationHistoryIndex:
             if cutoff:
                 # A reply or the second half of a continuation may be later
                 # than its first message. Require evidence for every date.
-                eligible += """ AND date(substr(m.timestamp,1,10)) <= ?
+                # SQLite accepts numeric Julian days and can silently move
+                # 30 February into March. Require a canonical calendar day.
+                def valid_day(column):
+                    day = f"substr({column},1,10)"
+                    return f"({day} BETWEEN '0001-01-01' AND ? AND date({day}, '+0 days')={day})"
+
+                eligible += f""" AND {valid_day('m.timestamp')}
                     AND NOT EXISTS (
                         SELECT 1 FROM json_each(m.message_json, '$.source_times') t
-                        WHERE date(substr(t.value,1,10)) IS NULL OR date(substr(t.value,1,10)) > ?
+                        WHERE {valid_day('t.value')} IS NOT TRUE
                     )"""
                 params += (cutoff, cutoff)
             if self._fts_available():
@@ -521,7 +545,8 @@ class ConversationHistoryIndex:
                     f"""
                     SELECT message_id, conf_uid, history_uid, message_index, role,
                            timestamp, title, content, json_extract(message_json,'$.turn_id') AS turn_id,
-                           json_extract(message_json,'$.source_span') AS span
+                           json_extract(message_json,'$.source_span') AS span,
+                           coalesce(json_extract(message_json,'$.project_id'),'') AS project_id
                     FROM conversation_messages
                     WHERE conf_uid = ?
                       AND message_id IN ({placeholders})
@@ -571,7 +596,7 @@ class ConversationHistoryIndex:
                     timestamp=hit.timestamp,
                     title=hit.title,
                     content=content,
-                    score=hit.score, turn_id=hit.turn_id, source_span=hit.source_span,
+                    score=hit.score, turn_id=hit.turn_id, source_span=hit.source_span, project_id=hit.project_id,
                 )
             )
             seen_turns.add((hit.history_uid,hit.turn_id))

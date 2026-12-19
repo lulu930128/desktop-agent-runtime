@@ -7,6 +7,15 @@ from open_llm_vtuber.persona import resolve
 
 
 class PackageTests(unittest.TestCase):
+    def test_desktop_research_packages(self):
+        for name in ("kuro", "yuki"):
+            with self.subTest(name=name):
+                persona = resolve(dict(persona_package_path=f"prompts/persona/{name}/manifest.yaml"))
+                self.assertEqual(persona.persona_id, name)
+                self.assertGreaterEqual(persona.revision, 2)
+                self.assertNotRegex(persona.static_text + repr(persona.expressions) + repr(persona.examples),
+                                    "魯魯|鲁鲁|ルル")
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

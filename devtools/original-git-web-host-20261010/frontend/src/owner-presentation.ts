@@ -154,12 +154,20 @@ export function installPresentationGuards(transport: OwnerTransport): void {
     const toolKey = JSON.stringify(timeline);
     if (previous && previous.dataset.key !== toolKey) previous.remove();
     if (list && timeline.length && !list.querySelector("[data-owner-tools]")) {
-      const box = document.createElement("div"); box.className = "message"; box.dataset.ownerTools = "true"; box.dataset.key = toolKey;
+      const box = document.createElement("details"); box.className = "message"; box.dataset.ownerTools = "true"; box.dataset.key = toolKey;
+      const title = document.createElement("summary");
+      title.textContent = "工具紀錄 · " + timeline.length;
+      box.appendChild(title);
       box.setAttribute("role", "log"); box.setAttribute("aria-label", "工具執行事件");
       for (const row of timeline) {
         const entry = document.createElement("p");
         entry.textContent = `工具事件 · ${String(row.tool_name || "")} · ${String(row.status || "")} · ${String(row.reason_code || row.execution_status || "")}`;
         box.appendChild(entry);
+        if (row.content || row.call_summary) {
+          const detail = document.createElement("pre");
+          detail.textContent = JSON.stringify(row.content ?? row.call_summary, null, 2);
+          box.appendChild(detail);
+        }
       }
       list.appendChild(box);
     }

@@ -29,6 +29,8 @@ gsv-tts/
 
 # Logs, caches, generated state
 local_state/
+projects/user-*/
+projects/.workspace.lock
 *.log
 *.jsonl
 *.bak

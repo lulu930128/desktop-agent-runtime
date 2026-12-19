@@ -7,6 +7,9 @@
 
 import { CubismDefaultParameterId } from '@framework/cubismdefaultparameterid';
 import { ModelPerformance } from './performance';
+import { PetLife } from './pet-life';
+import { NativePerformance } from './native-performance';
+import { KuroIdle } from './kuro-idle';
 import type { CubismModel } from '@framework/model/cubismmodel';
 import { ICubismUpdater, CubismUpdateOrder } from '@framework/motion/icubismupdater';
 import { CubismModelSettingJson } from '@framework/cubismmodelsettingjson';
@@ -217,11 +220,12 @@ enum LoadStep {
 }
 
 class GestureUpdater extends ICubismUpdater {
-  constructor(private readonly controller: ModelPerformance) {
+  constructor(private readonly controller: ModelPerformance, private readonly idle?: KuroIdle) {
     super(CubismUpdateOrder.CubismUpdateOrder_Physics - 1);
   }
 
-  onLateUpdate(model: CubismModel): void {
+  onLateUpdate(model: CubismModel, dt: number): void {
+    this.idle?.apply(model, dt);
     this.controller.applyGesture(model);
   }
 }
@@ -286,6 +290,7 @@ type IdleWaveParameter = {
 };
 
 type ExternalParameterTarget = {
+  releaseWeight?: number;
   id: CubismIdHandle | null;
   parameterIndex: number | null;
   currentValue: number;
@@ -397,6 +402,8 @@ export class LAppModel extends CubismUserModel {
   private _rendererBootFinalized: boolean;
   private _externalParameterTargets: Map<string, ExternalParameterTarget>;
   readonly performance = new ModelPerformance();
+  kuroIdle?: KuroIdle;
+  readonly native = new NativePerformance();
   private _assetCacheBust: string;
 
   private resolveAssetPath(assetPath: string): string {
@@ -451,6 +458,16 @@ export class LAppModel extends CubismUserModel {
    * @param setting ICubismModelSettingのインスタンス
    */
   private setupModel(setting: ICubismModelSetting, modelUrl: string): void {
+    const path = decodeURIComponent(new URL(modelUrl).pathname);
+    const role = path.endsWith('/kuro/小黑01.model3.json') ? 'kuro' :
+      path.endsWith('/yumi/yumi.model3.json') ? 'yumi' : null;
+    this.kuroIdle = undefined;
+    if (role && !setting.getMotionCount(LAppDefine.MotionGroupIdle)) {
+      this.kuroIdle = new KuroIdle();
+      let storage: Storage | undefined;
+      try { storage = window.localStorage; } catch { /* Session only. */ }
+      this.kuroIdle.life = new PetLife(role, undefined, undefined, undefined, storage);
+    }
     this._updating = true;
     this._initialized = false;
     this._expressionCount = 0;
@@ -833,7 +850,8 @@ export class LAppModel extends CubismUserModel {
         )
       ];
 
-      this._breath.setParameters(breathParameters);
+      // Kuro's head and torso are driven by the idle performance, not a second oscillator.
+      this._breath.setParameters(this.kuroIdle?.life?.role === 'kuro' ? breathParameters.slice(-1) : breathParameters);
 
       const breathUpdater = new CubismBreathUpdater(this._breath);
       this._updateScheduler.addUpdatableList(breathUpdater);
@@ -945,7 +963,9 @@ export class LAppModel extends CubismUserModel {
       void this.performance.load(modelUrl, this._model,
         new Set(this._externalLipSyncIds.map(cubismIdToString)),
         new Set(this._eyeBlinkIds.map(cubismIdToString)));
-      this._updateScheduler.addUpdatableList(new GestureUpdater(this.performance));
+      this.kuroIdle?.bind(this._model);
+      void this.native.load(this._model, modelUrl);
+      this._updateScheduler.addUpdatableList(new GestureUpdater(this.performance, this.kuroIdle));
 
       // LipSync Updaterの追加
       if (LIVE2D_FEATURES.lipSync && this._lipSyncIds.length > 0) {
@@ -1165,7 +1185,7 @@ export class LAppModel extends CubismUserModel {
   /**
    * 更新
    */
-  public update(): void {
+  public update(allowIdle = false): void {
     if (this._state != LoadStep.CompleteSetup) return;
 
     const deltaTimeSeconds: number = LAppPal.getDeltaTime();
@@ -1196,7 +1216,13 @@ export class LAppModel extends CubismUserModel {
     //--------------------------------------------------------------------------
 
     // UpdateSchedulerによる一括エフェクト更新
+    if (this.kuroIdle) this.kuroIdle.enabled = allowIdle && !this._motionUpdated && !this._externalLipSyncActive;
+    this.native.update(this._model, deltaTimeSeconds,
+      allowIdle && !this._motionUpdated && !this._externalLipSyncActive,
+      this.kuroIdle?.life?.automatic ?? true, this.kuroIdle?.snapshot() ?? 'quiet');
+    if (this.kuroIdle) this.kuroIdle.nativePreview = this.native.previewing;
     this._updateScheduler.onLateUpdate(this._model, deltaTimeSeconds);
+    this.kuroIdle?.afterPhysics(this._model);
     this.applyFallbackIdle();
     this.applyIdleBlink(deltaTimeSeconds);
     this.applyExternalLookTarget(deltaTimeSeconds);
@@ -1258,6 +1284,12 @@ export class LAppModel extends CubismUserModel {
       targetValue: nextTargetValue,
       durationSeconds: immediate ? 0 : Math.max(0.08, durationSeconds)
     });
+  }
+
+  public releaseExpressionParameter(id: string): void {
+    const target = this._externalParameterTargets.get(id);
+    if (target && this.kuroIdle) target.releaseWeight = 1;
+    else this.setExternalParameterTarget(id, 0, .35);
   }
 
   public isReadyToRender(): boolean {
@@ -1779,9 +1811,12 @@ export class LAppModel extends CubismUserModel {
         hasPoseFile: safeModelSettingString(this._modelSetting, 'getPoseFileName') !== "",
         hasUserDataFile: safeModelSettingString(this._modelSetting, 'getUserDataFile') !== ""
       },
-      loadedExpressionCount: expressions.filter(expression => expression.loaded).length,
+      loadedExpressionCount: expressions.filter(expression => expression.loaded).length + this.native.expressionCount,
       performance: this.performance.snapshot(),
-      loadedMotionCount: this._motionCount
+      idleBeat: this.kuroIdle?.snapshot(),
+      life: this.kuroIdle?.life?.snapshot(),
+      native: this.native.snapshot(),
+      loadedMotionCount: this._motionCount + this.native.motionCount
     };
   }
 
@@ -2241,7 +2276,15 @@ export class LAppModel extends CubismUserModel {
       return;
     }
 
-    for (const parameter of this._externalParameterTargets.values()) {
+    for (const [key, parameter] of this._externalParameterTargets) {
+      // Fade back to the current animated pose instead of pinning a cleared
+      // manual expression to zero on every subsequent frame.
+      if (parameter.releaseWeight !== undefined && parameter.id) {
+        parameter.releaseWeight *= Math.exp(-deltaTimeSeconds / .12);
+        if (parameter.releaseWeight < .005) this._externalParameterTargets.delete(key);
+        else this.setExistingParameterValue(parameter.id, parameter.currentValue, parameter.releaseWeight);
+        continue;
+      }
       if (parameter.durationSeconds <= 0) {
         parameter.currentValue = parameter.targetValue;
       } else {
@@ -2309,6 +2352,7 @@ export class LAppModel extends CubismUserModel {
    * デストラクタに相当する処理のオーバーライド
    */
   public release(): void {
+    this.native.release();
     if (this._look) {
       CubismLook.delete(this._look);
       this._look = null;

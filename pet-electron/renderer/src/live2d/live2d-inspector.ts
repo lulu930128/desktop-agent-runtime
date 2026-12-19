@@ -65,6 +65,9 @@ export type Live2DInspectorMotionGroup = {
 
 export type Live2DInspectorModelSnapshot = {
   performance: ReturnType<ModelPerformance["snapshot"]>;
+  idleBeat?: string;
+  native?: {loaded:string[]; motions:number; expressions:number; idle:string; active:string};
+  life?: ReturnType<import("./pet-life").PetLife["snapshot"]>;
   canvasWidth: number;
   canvasHeight: number;
   pixelsPerUnit: number;
@@ -82,6 +85,7 @@ export type Live2DInspectorModelSnapshot = {
 };
 
 export type Live2DInspectorSnapshot = {
+  avatar?: ReturnType<import("../avatar3d/stage").AvatarStage["snapshot"]>;
   ready: boolean;
   rendererBuild: string;
   transformRevision: number;
@@ -136,7 +140,7 @@ export type Live2DInspectorSnapshot = {
     width: number;
     height: number;
   } | null;
-  hitTestMode: "configured-hit-areas" | "drawable-mesh" | "none";
+  hitTestMode: "rendered-alpha" | "configured-hit-areas" | "drawable-mesh" | "none";
   interactionProfile: {
     id: string;
     active: boolean;
@@ -505,18 +509,22 @@ export class Live2DDebugOverlay {
     const motionCount =
       model?.motionGroups.reduce((count, group) => count + group.motions.length, 0) || 0;
     const lines = [
-      `Live2D Inspector: ${snapshot.ready ? "ready" : "loading"}`,
+      `${snapshot.avatar ? snapshot.avatar.kind.toUpperCase() : "Live2D"} Inspector: ${snapshot.ready ? "ready" : "loading"}`,
       `build: ${compactText(snapshot.rendererBuild, 42)}`,
       `model: ${compactText(snapshot.modelUrl || "-", 42)}`,
       `zoom: ${formatNumber(snapshot.zoomScale)} anchor: ${formatNumber(snapshot.anchorScreenPoint.x, 0)},${formatNumber(snapshot.anchorScreenPoint.y, 0)}`,
       snapshot.actualViewportBounds
         ? `viewport ${formatNumber(snapshot.actualViewportBounds.x, 0)},${formatNumber(snapshot.actualViewportBounds.y, 0)} err ${formatNumber(snapshot.viewportOriginError?.x || 0)},${formatNumber(snapshot.viewportOriginError?.y || 0)}`
         : "viewport unavailable",
-      model
+      snapshot.avatar
+        ? "vertices " + snapshot.avatar.vertices + " clips " + snapshot.avatar.features.clips
+        : model
         ? `params ${model.parameters.length} parts ${model.parts.length} drawables ${model.drawables.length}`
         : "params 0 parts 0 drawables 0",
-      model
-        ? `hit ${model.hitAreas.length} mode ${snapshot.hitTestMode} exp ${model.expressions.length} motion ${motionCount}`
+      snapshot.avatar
+        ? "hit rendered-alpha   " + snapshot.avatar.emotion + "   jaw " + snapshot.avatar.jaw.toFixed(2)
+        : model
+        ? `hit ${model.hitAreas.length} mode ${snapshot.hitTestMode} exp ${model.expressions.length + (model.native?.expressions ?? 0)} motion ${motionCount + (model.native?.motions ?? 0)}`
         : "hit 0 expressions 0 motions 0"
     ];
 

@@ -1,15 +1,14 @@
 schema_version: 1
 persona_id: yuki
-revision: 1
-research_status: baseline
+revision: 2
+research_status: r4_1_candidate_unvalidated
 reference:
   work_title: 星塵戀曲的白色永恆
   character_name: 雪雪
-  origin: user_specified
+  origin: user_specified / yuki-text-research-20261210 R3.1 R3.2 R4.1 v0.3.0
 components:
   core: core.md
   behavior: behavior.md
   expression:
     zh-TW: style_zh_TW.md
     ja-JP: style_ja.md
-  examples: examples.jsonl

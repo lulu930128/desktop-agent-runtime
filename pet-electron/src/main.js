@@ -7,8 +7,9 @@ const {
   screen,
   session
 } = require("electron");
-const { protocol, net } = require('electron');
-const { normalizePresentation, registerModelProtocol } = require('./main-process/local-model');
+const { protocol, net, dialog } = require('electron');
+const { createAvatarPicker } = require("./main-process/avatar-picker");
+const { nativeCatalog, normalizePresentation, registerModelProtocol } = require('./main-process/local-model');
 const { repairPlacement } = require('./main-process/pet-visibility');
 const { withTimeout, petCapability } = require('./main-process/pet-status');
 protocol.registerSchemesAsPrivileged([{ scheme: 'kuro-model', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
@@ -37,6 +38,7 @@ const {
 } = require("./main-process/pet-transform-state");
 const { resolvePetMousePolicy } = require("./main-process/pet-mouse-policy");
 const { resolvePetWindowPolicy } = require("./main-process/pet-window-policy");
+const { validAppearancePatch, readAppearance } = require("./main-process/pet-appearance");
 const {
   canMutateFixedPetShell,
   readNativeContentBounds,
@@ -120,6 +122,34 @@ async function refreshRuntimeCapabilities() {
 }
 
 let mainWindow = null;
+const avatars = binding.id ? createAvatarPicker({
+  directory: path.join(path.dirname(statePath), "avatars"),
+  send: avatar => broadcast("pet-command", { type: "avatar-select", avatar }),
+  chooseFile: async () => {
+    const choice = await dialog.showOpenDialog(mainWindow, {
+      title: "選擇這位角色的本機模型",
+      filters: [{ name: "單檔 3D 模型", extensions: ["glb", "vrm"] }],
+      properties: ["openFile", "dontAddToRecent"]
+    });
+    return choice.canceled ? null : choice.filePaths[0];
+  },
+  warn: reason => {
+    petLog("avatar-unavailable", { reason });
+    if (!mainWindow || mainWindow.isDestroyed() || appIsQuitting) return;
+    const messages = {
+      module: "找不到 3D 渲染模組。請安裝桌寵渲染相依套件並重新建置桌寵。",
+      gpu: "無法建立或維持 WebGL 2 畫面。請檢查圖形加速或顯示驅動程式，桌寵將嘗試保留可用的外觀。",
+      live2d: "這位角色的 Live2D 模型還沒準備好。請檢查本機角色模型，再從外觀選單重試。",
+      format: "3D 檔案無法解析或沒有可見網格。請使用完整內嵌貼圖、未壓縮的 GLB 2.0 或 VRM 模型。",
+      file: "請選擇 96 MiB 以內的本機 GLB 或 VRM 單檔。模型和貼圖需包在同一個檔案裡。",
+      render: "模型載入失敗。請檢查檔案、內嵌貼圖與 WebGL 2 支援，或從外觀選單換回 Live2D。",
+      save: "目前外觀只套用到這次開啟的視窗。下次啟動將使用上次成功儲存的外觀。"
+    };
+    void dialog.showMessageBox(mainWindow, {
+      type: "warning", title: "桌寵外觀", message: messages[reason] || messages.render, buttons: ["知道了"]
+    }).catch(() => {});
+  }
+}) : null;
 let hoveredComponents = new Map();
 let componentHoverLeaseAt = new Map();
 let activeWindowDrag = null;
@@ -177,6 +207,42 @@ let latestFrontendState = {
   live2dInspectorOverlayEnabled: false
 };
 let appIsQuitting = false;
+let menuOpen = false;
+let nextPeerLook = 0;
+const exploration = require("./main-process/pet-exploration").createExploration({
+  sample: () => {
+    if (!availableForGesture() || !appState.petExplore || !fleet || binding.firstPlacement ||
+        latestFrontendState.currentExpressionId !== "neutral") return null;
+    const { anchor, revision } = ensurePetTransformState();
+    const display = screen.getDisplayNearestPoint({ x: Math.round(anchor.x), y: Math.round(anchor.y) });
+    const peers = [];
+    fleet.each(pet => {
+      const peer = pet.visibleBounds();
+      if (peer && peer.id !== binding.id) peers.push(peer.bounds);
+    });
+    return { anchor, revision, area: display.workArea, peers, cursor: screen.getCursorScreenPoint(),
+      bounds: latestPetModelScreenBounds };
+  },
+  move: (x, y) => commitPetTransformValues({ anchor: { x, y } },
+    { deferSave: true, exploring: true }).revision
+});
+
+function availableForGesture() {
+  return !appIsQuitting && !menuOpen && !appState.hidden && !appState.petGameMode &&
+    appState.petIdle && appState.petOpacity > 0 && isPetNativeWindowVisible() &&
+    latestFrontendState.wsConnected && latestFrontendState.aiState === "idle" &&
+    !isPetInteractionActive() && !componentHoverLeaseAt.size && !live2dPreviewCaptureInFlight &&
+    !avatars?.status().pending && canPerform();
+}
+
+function observeSpeaker(sourceId, x) {
+  if (sourceId === binding.id || !availableForGesture() || !latestPetModelScreenBounds ||
+      Date.now() < nextPeerLook) return;
+  const delta = x - ensurePetTransformState().anchor.x;
+  if (Math.abs(delta) < 25) return;
+  nextPeerLook = Date.now() + 120_000;
+  broadcast("pet-command", { type: "peer-speaking", direction: Math.sign(delta) });
+}
 
 function normalizePetZoomScale(value) {
   const zoomScale = Number(value);
@@ -263,6 +329,8 @@ function resetPetBoundsToDefault() {
   };
   const defaultAnchor = getDefaultPetAnchor();
   resetPetHostEnvelope(defaultAnchor);
+  // Qt can recover a side-on or animated-away model without a pointer hit.
+  broadcast("pet-command", { type: "avatar-home" });
   setPetAnchor(defaultAnchor.x, defaultAnchor.y);
   showPetWindow();
   return { ...ensurePetTransformState().anchor };
@@ -482,6 +550,7 @@ function broadcastPetTransformState(sourceRequestId = null) {
 }
 
 function acceptPetTransformState(nextState, options = {}) {
+  if (!options.exploring && appState.petExplore) exploration.interrupt(true);
   petTransformState = createPetTransformState(
     nextState,
     {
@@ -491,15 +560,14 @@ function acceptPetTransformState(nextState, options = {}) {
   );
   appState.petAnchor = { ...petTransformState.anchor };
   appState.petZoomScale = petTransformState.zoomScale;
-  clearPetHostShrinkTimer();
-  latestPetModelScreenBounds = latestPlacementBounds = null;
-  latestPetEnvelopeRevision = 0;
-
   if (options.deferSave === true) {
     schedulePetAnchorSave();
   } else {
     flushPetAnchorSave();
   }
+  clearPetHostShrinkTimer();
+  latestPetModelScreenBounds = latestPlacementBounds = null;
+  latestPetEnvelopeRevision = 0;
   if (options.broadcast !== false) {
     broadcastPetTransformState(options.sourceRequestId);
   }
@@ -827,7 +895,7 @@ function applyIgnoreMouseState() {
     mode: appState.mode,
     petGameMode: appState.petGameMode,
     forceIgnoreMouse: appState.forceIgnoreMouse,
-    interactiveHover
+    interactiveHover: interactiveHover && appState.petOpacity !== 0
   });
   mainWindow.setIgnoreMouseEvents(lastPetMousePolicy.ignoreMouseEvents, {
     forward: lastPetMousePolicy.forwardMouseMoves
@@ -904,7 +972,7 @@ function applyPetFocusPolicy() {
     return;
   }
 
-  const policy = resolvePetWindowPolicy({ mode: appState.mode });
+  const policy = resolvePetWindowPolicy(appState);
   if (mainWindow.isFocusable() !== policy.focusable) {
     mainWindow.setFocusable(policy.focusable);
   }
@@ -916,7 +984,7 @@ function applyPetWindowLayerPolicy({ reason = "unspecified", moveTop = false } =
     return null;
   }
 
-  const policy = resolvePetWindowPolicy({ mode: appState.mode });
+  const policy = resolvePetWindowPolicy(appState);
 
   // Focusability can mutate native window styles on Windows. Apply it before
   // asserting the topmost band so the final operation owns the z-order.
@@ -1009,6 +1077,55 @@ function showPetWindow({ focus = true } = {}) {
   }
 }
 
+function setAppearance(payload) {
+  if (!binding.id || localPresentation?.confUid !== binding.id || payload.agentId !== binding.id ||
+      payload.expectedPresentation !== presentationInstance || payload.expectedInstanceId !== APP_INSTANCE_ID) {
+    return { ok: false, error: "PET_IDENTITY_MISMATCH" };
+  }
+  if (!validAppearancePatch(payload)) return { ok: false, error: "invalid-appearance" };
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: "pet-window-unavailable" };
+  const geometry = ["scale", "x", "y"].some(key => Object.hasOwn(payload, key));
+  if (geometry && isPetInteractionActive()) return { ok: false, error: "pet-interaction-active" };
+
+  const previous = ensurePetTransformState();
+  const { petOpacity, petAlwaysOnTop } = appState;
+  function applyNative(opacity, top) {
+    if (payload.opacity !== undefined) {
+      appState.petOpacity = opacity;
+      mainWindow.setOpacity(opacity / 100);
+      applyIgnoreMouseState();
+    }
+    if (payload.alwaysOnTop !== undefined) {
+      appState.petAlwaysOnTop = top;
+      applyPetWindowLayerPolicy({ reason: "set-appearance" });
+    }
+  }
+  try {
+    applyNative(payload.opacity, payload.alwaysOnTop);
+    // Absolute zoom keeps the anchor fixed. Publish one revision only after the
+    // actor's combined window and geometry state has been saved.
+    if (geometry) {
+      commitPetTransformValues({
+        anchor: { x: payload.x ?? previous.anchor.x, y: payload.y ?? previous.anchor.y },
+        zoomScale: payload.scale === undefined ? previous.zoomScale : payload.scale / 100
+      }, { broadcast: false });
+    }
+    if (petTransformState.revision === previous.revision) flushPetAnchorSave();
+  } catch (error) {
+    petTransformState = previous;
+    ensurePetTransformState();
+    applyNative(petOpacity, petAlwaysOnTop);
+    petLog("pet-appearance-failed", error.name);
+    return { ok: false, error: "pet-appearance-failed" };
+  }
+  if (geometry) {
+    binding.firstPlacement = false;
+    petPlacementRecoveryReason = "";
+    broadcastPetTransformState();
+  }
+  return { ok: true, revision: petTransformState.revision };
+}
+
 function setPetWindowZoom(zoomScale) {
   return setPetModelZoom(zoomScale);
 }
@@ -1095,10 +1212,16 @@ function adjustPetWindowScale(scaleRatio) {
 
 
 function updateFrontendState(patch = {}) {
+  const beganSpeaking = patch.aiState === "speaking" && latestFrontendState.aiState !== "speaking";
   latestFrontendState = {
     ...latestFrontendState,
     ...(patch || {})
   };
+  if (beganSpeaking && latestFrontendState.wsConnected && isPetNativeWindowVisible() &&
+      !appState.hidden && !appState.petGameMode && appState.petOpacity > 0 && latestPetModelScreenBounds) {
+    const x = ensurePetTransformState().anchor.x;
+    fleet?.each(pet => pet.observeSpeaker(binding.id, x));
+  }
 }
 
 function broadcast(channel, payload) {
@@ -1154,8 +1277,19 @@ async function executeRenderer(code) {
   }
 }
 
-async function readRendererStatus() {
-  const state = await executeRenderer("window.__kuroPetRendererState && ({...window.__kuroPetRendererState, playback:window.__kuroPetPlayback?.()})");
+async function readRendererStatus(includeAppearance = false) {
+  const state = await executeRenderer(`(() => {
+    if (!window.__kuroPetRendererState) return null;
+    let transform = null;
+    try {
+      const view = ${includeAppearance === true} && window.__kuroLive2DInspector?.getSnapshot();
+      if (view) {
+        const {ready, modelUrl, transformRevision, zoomScale, anchorScreenPoint} = view;
+        transform = {ready, modelUrl, transformRevision, zoomScale, anchorScreenPoint};
+      }
+    } catch { /* Inspector availability must not affect playback status. */ }
+    return {...window.__kuroPetRendererState, playback:window.__kuroPetPlayback?.(), transform};
+  })()`);
   if (!state || typeof state !== "object") return { available: false };
   // Status is pet-local. Never expose conversation text or history identifiers.
   const keys = ["wsConnected", "aiState", "confName", "baseUrl", "wsUrl", "currentOutfitId",
@@ -1163,6 +1297,7 @@ async function readRendererStatus() {
     "currentExpressionId", "currentExpressionLabel", "micEnabled", "micPaused",
     "cameraEnabled", "screenEnabled", "live2dInspectorOverlayEnabled"];
   return { available: true, petGameMode: appState.petGameMode, playback: await playback.reconcile(state.playback, binding.id),
+    transform: state.transform,
     ...Object.fromEntries(keys.filter(key => key in state).map(key => [key, state[key]])) };
 }
 
@@ -1286,6 +1421,7 @@ async function handleControlAction(action, payload = {}) {
       broadcast("pet-command", { type: "stop-playback" });
       return { ok: true, route: "ipc", action };
     case "set-outfit": {
+      if (avatars && avatars.status().kind !== "live2d") return { ok: false, error: "outfit-unsupported" };
       const outfitId = String(payload.outfitId || "normal");
       if (binding.controls) {
         if (!Object.hasOwn(binding.controls.outfits, outfitId)) return { ok: false, error: "outfit-unsupported" };
@@ -1425,6 +1561,8 @@ async function handleControlAction(action, payload = {}) {
     case "move-next-display":
       moveWindowToNextDisplay();
       return { ok: true, action };
+    case "set-appearance":
+      return setAppearance(payload);
     case "arrange-pet":
     case "restore-placement":
       return arrangePet(action === "restore-placement");
@@ -1461,6 +1599,7 @@ function applyPetWindow() {
   mainWindow.setResizable(false);
   mainWindow.setMinimumSize(1, 1);
   applyMainWindowBounds(resolveTargetBoundsForMode(), "pet-layout");
+  if (mainWindow.getOpacity() !== appState.petOpacity / 100) mainWindow.setOpacity(appState.petOpacity / 100);
   applyPetWindowLayerPolicy({ reason: "apply-pet-window" });
   broadcastPetHostState("pet-host-set");
   broadcastPetTransformState();
@@ -1469,6 +1608,7 @@ function applyPetWindow() {
 }
 
 function refreshLayoutForDisplayTopology(reason = "display-metrics-changed") {
+  if (appState.petExplore) exploration.interrupt(true);
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
   }
@@ -1570,11 +1710,36 @@ function reloadMainWindow() {
 }
 
 function getMenuState() {
-  return { forceIgnoreMouse: appState.forceIgnoreMouse, petGameMode: appState.petGameMode };
+  return { forceIgnoreMouse: appState.forceIgnoreMouse, petGameMode: appState.petGameMode,
+    native: localPresentation && avatars?.status().kind === 'live2d'
+      ? nativeCatalog(path.join(repoRoot, 'Open-LLM-VTuber'), localPresentation.modelUrl) : [],
+    canPerform: canPerform(), petEffects: appState.petEffects, petIdle: appState.petIdle,
+    petExplore: appState.petExplore };
+}
+
+function canPerform() {
+  return /\/(kuro|yumi)\//i.test(localPresentation?.modelUrl || "") &&
+    (!avatars || avatars.status().kind === "live2d");
+}
+
+function togglePerformance(key, type) {
+  appState[key] = !appState[key];
+  saveCurrentState();
+  broadcast("pet-command", { type, enabled: appState[key] });
 }
 
 function getMenuActions() {
   return {
+    toggleIdle: () => togglePerformance("petIdle", "pet-idle"),
+    toggleEffects: () => togglePerformance("petEffects", "pet-effects"),
+    native: id => broadcast("pet-command", { type: "pet-native", id }),
+    preview: beat => broadcast("pet-command", { type: "pet-preview", beat }),
+    toggleExplore: () => {
+      appState.petExplore = !appState.petExplore;
+      saveCurrentState();
+      exploration.configure(appState.petExplore);
+    },
+    avatars: avatars?.menu(),
     showPet: showMainWindow,
     toggleIgnoreMouse: toggleForceIgnoreMouse,
     toggleGameMode: togglePetGameMode,
@@ -1596,13 +1761,23 @@ function showPetContextMenu() {
     return;
   }
 
-  createPetContextMenu(getMenuState(), getMenuActions()).popup({ window: mainWindow });
+  menuOpen = true;
+  createPetContextMenu(getMenuState(), getMenuActions()).popup({
+    window: mainWindow, callback: () => { menuOpen = false; }
+  });
 }
 
-function getShellStatus() {
+function getShellStatus(inspector = Date.now() - latestPetCapabilityObservedAt <= 6000
+  ? latestPetCapabilityInspector : null) {
+  // Only fleet summaries use the last bounded probe. A targeted read needs a fresh observation.
   return {
       agentId: binding.id || localPresentation?.confUid || "",
       presentationInstance,
+      avatar: avatars?.status(),
+      appearance: readAppearance(mainWindow,
+        { agentId: binding.id, presentationInstance, instanceId: APP_INSTANCE_ID },
+        appState.petAlwaysOnTop, petTransformState?.revision,
+        inspector?.modelUrl === localPresentation?.modelUrl ? inspector : null),
       canRestorePlacement: Boolean(appState.previousPlacement),
       petPlacementBounds: latestPlacementBounds,
       placing: Boolean(binding.firstPlacement),
@@ -1710,7 +1885,8 @@ function createWindow() {
     resizable: false,
     skipTaskbar: true,
     focusable: false,
-    alwaysOnTop: appState.mode === "pet",
+    alwaysOnTop: appState.mode === "pet" && appState.petAlwaysOnTop !== false,
+    opacity: (appState.petOpacity ?? 100) / 100,
     fullscreenable: false,
     title: APP_NAME,
     icon: iconPath,
@@ -1735,7 +1911,7 @@ function createWindow() {
     backendWsUrl: process.env.KURO_BACKEND_WS_URL || null
   });
 
-  registerIpc(mainWindow.webContents.ipc);
+  registerIpc(mainWindow.webContents.ipc, avatars);
   mainWindow.setMenuBarVisibility(false);
   applyPetWindow();
   reconcilePetNativeShell("startup");
@@ -1746,13 +1922,13 @@ function createWindow() {
     schedulePetWindowLayerRefresh("pet-window-restore-event", { moveTop: appState.mode === "pet" });
   });
   mainWindow.on("always-on-top-changed", (_event, isAlwaysOnTop) => {
-    if (appState.mode !== "pet" || isAlwaysOnTop || petWindowLayerRepairScheduled) {
+    if (appState.mode !== "pet" || !appState.petAlwaysOnTop || isAlwaysOnTop || petWindowLayerRepairScheduled) {
       return;
     }
     petWindowLayerRepairScheduled = true;
     setTimeout(() => {
       petWindowLayerRepairScheduled = false;
-      if (mainWindow && !mainWindow.isDestroyed() && appState.mode === "pet") {
+      if (mainWindow && !mainWindow.isDestroyed() && appState.mode === "pet" && appState.petAlwaysOnTop) {
         schedulePetWindowLayerRefresh("always-on-top-lost", { moveTop: true });
       }
     }, 0);
@@ -1891,12 +2067,24 @@ function createWindow() {
   });
 }
 
-function registerIpc(ipcMain) {
+function registerIpc(ipcMain, avatars = null) {
+  // registerIpc receives this actor's webContents.ipc, never the global IPC bus.
+  if (avatars) {
+    ipcMain.handle("avatar-bytes", (event, ticket) =>
+      event.senderFrame === mainWindow.webContents.mainFrame ? avatars.bytes(ticket) : null);
+    ipcMain.on("avatar-lost", event => {
+      if (event.senderFrame === mainWindow.webContents.mainFrame) avatars.lost();
+    });
+    ipcMain.on("avatar-result", (event, ticket, ok, reason) => {
+      if (event.senderFrame === mainWindow.webContents.mainFrame) void avatars.finish(ticket, ok, reason);
+    });
+  }
   ipcMain.on("get-bootstrap-config", (event) => {
     const transform = ensurePetTransformState();
     event.returnValue = {
       baseUrl: process.env.KURO_BACKEND_BASE_URL || "http://127.0.0.1:23456",
       presentation: localPresentation,
+      avatar: avatars && event.senderFrame === mainWindow.webContents.mainFrame ? avatars.bootstrap() : null,
       playback: playback.bootstrap(),
       wsUrl: backendUrl(process.env.KURO_BACKEND_WS_URL),
       zoomScale: transform.zoomScale,
@@ -1907,6 +2095,8 @@ function registerIpc(ipcMain) {
       petHostBounds: getPetHostBounds(),
       petAnchor: transform.anchor,
       cursorScreenPoint: screen.getCursorScreenPoint(),
+      petEffects: appState.petEffects,
+      petIdle: appState.petIdle,
       outfit: appState.outfit,
       expression: appState.expression
     };
@@ -2097,8 +2287,12 @@ function registerIpc(ipcMain) {
     capabilityTimer.unref();
     startPetCursorTracking();
     startPetInteractionLeaseWatchdog();
+    if (appState.petExplore) exploration.configure(true, false);
 
     return {
+      observeSpeaker,
+      visibleBounds: () => isPetNativeWindowVisible() && !appState.hidden
+        ? { id: binding.id, bounds: latestPetModelScreenBounds } : null,
       readRendererStatus, readLive2DInspectorSnapshot, captureLive2DPreview, getShellStatus,
       handleControlAction, applyRendererBackendConfig, refreshLayoutForDisplayTopology,
       show: showPetWindow,
@@ -2106,6 +2300,7 @@ function registerIpc(ipcMain) {
       setSavedVolume: next => { appState.playback = next; },
       shutdown() {
         appIsQuitting = true;
+        exploration.configure(false);
         flushPetAnchorSave();
         clearPetHostShrinkTimer();
         clearPetInteractionTimer();

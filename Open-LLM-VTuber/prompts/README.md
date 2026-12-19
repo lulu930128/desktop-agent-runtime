@@ -10,18 +10,18 @@ This directory contains utility prompts used in the Open-LLM-VTuber project. It 
 
 ## Character Persona Prompts
 
-Kuro and Yuki use baseline packages under `persona/`. The character YAML binds
-`persona_package_path` relative to the Open-LLM-VTuber root (absolute paths also work).
-Manifest components are relative to the manifest. Reference metadata and fictional
-examples are not conversation history. Keep Yuki's storage key `yumi_01` and asset
-key `yumi`. Speech locale `zh-Hant` uses the `zh-TW` expression.
+桌面角色使用角色研究成果。角色 YAML 的 `persona_package_path` 相對於 Open-LLM-VTuber 根目錄，套件元件相對於 manifest。兩個角色的文字、語音及研究工作共用各自的人格套件。
 
-An explicit invalid package fails loading. Without a package, a nonblank legacy
-file wins over inline text. Blank or BOM-only files fall back to inline text.
-Reapply the profile, explicitly refresh or restart to load edits. Check the adopted
-default and active digests at `/launcher/status`. Editing files alone does not
-publish a version. For rollback restore the matching character YAML, model dictionary
-and runtime code together and restart through the Launcher. Keep History and Memory.
+| 角色 UID | 研究版本 | 人格套件 |
+| --- | --- | --- |
+| `kuro_01` | Kuro R7 | [kuro](persona/kuro/manifest.yaml) |
+| `yumi_01` | 雪々 R4.1 v0.3.0 研究候選 | [yuki](persona/yuki/manifest.yaml) |
+
+雪雪沿用資產鍵 `yumi`，稱呼依對方實際偏好。語音語系 `zh-Hant` 使用 `zh-TW` 表達。角色背景和虛構示例不能作為歷史或記憶。
+
+Launcher 只採用角色自己的提示詞設定。指定套件時，產生的設定不夾帶舊檔案或內嵌提示詞，套件無效會載入失敗。其他自訂角色仍可自行指定提示詞檔案或內嵌文字。檔案只有空白或 BOM 時才回到該角色的內嵌文字。
+
+更新後重新套用或刷新該角色，從 `/launcher/status` 的 `agents` 依 UID 比對 `persona.content_digest` 和磁碟版本。套件檔案使用 LF，換行會影響摘要及成長版本相容性。回退時還原相符的角色設定與套件，再次刷新並保留歷史與記憶。
 
 
 ## 行為治理與演進（2026-12-14）

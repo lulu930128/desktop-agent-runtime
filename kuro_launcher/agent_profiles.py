@@ -111,6 +111,11 @@ def compose_profile(cfg, character, project, binding, thinking, model, builder=N
     if role.get("conf_uid") != binding.uid:
         raise ValueError("agent_identity_changed")
     runtime["local_only"] = binding.local_only
+    # Chat's cold bootstrap is not a request to upgrade unattended work.
+    work = getattr(cfg, "openai_work_default", "")
+    if (work and work in cfg.openai_models and model == cfg.openai_default_model
+            and not binding.local_only and not binding.model):
+        runtime["work_default_model"] = work
     runtime["headless"] = binding.headless
     if binding.headless:
         role["live2d_model_name"] = ""

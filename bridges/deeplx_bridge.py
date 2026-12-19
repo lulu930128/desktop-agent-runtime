@@ -258,8 +258,8 @@ async def translate_ollama_to_ja(text: str) -> str:
         "Examples:\n"
         "Chinese: 你好，今天天氣如何？\n"
         "Japanese: こんにちは、今日の天気はどうですか？\n"
-        "Chinese: 魯魯，很開心見到你。今天想聊些什麼呢？\n"
-        "Japanese: ルル、会えてうれしいよ。今日は何を話そうか？\n"
+        "Chinese: 很開心見到你。今天想聊些什麼呢？\n"
+        "Japanese: 会えてうれしいよ。今日は何を話そうか？\n"
     )
     out = await _chat_ollama(instructions, text, max_tokens=2048, temperature=0.1)
     if out.strip() == text.strip() and not is_mostly_japanese(out):

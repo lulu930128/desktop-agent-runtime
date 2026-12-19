@@ -44,7 +44,11 @@ async def history_formation_lifespan(app):
         return
     loop = asyncio.get_running_loop()
     wake = asyncio.Event()
-    _wake_worker = lambda: loop.call_soon_threadsafe(wake.set)
+
+    def signal_worker():
+        return loop.call_soon_threadsafe(wake.set)
+
+    _wake_worker = signal_worker
     wake.set()
 
     async def recover():
@@ -348,6 +352,15 @@ def source_id(job):
     return str(uuid5(NAMESPACE_URL, "desktop-agent-runtime/" + job["character"] + "/" + job["turn"]))
 
 
+def grants_match(cfg, identity):
+    """Compare only this Host's existing capture grants, never user records."""
+    def grant_key(rule):
+        return (rule["character_id"], rule["project_id"], rule["grant_id"], rule["client_name"],
+                datetime.fromisoformat(rule["since"].replace("Z", "+00:00")),
+                tuple(sorted(rule["allowed_relations"])))
+    return sorted(map(grant_key, identity["grants"])) == sorted(map(grant_key, cfg.get("capture", [])))
+
+
 def probe_host_access():
     """Perform only authenticated reads, returning no credentials or record content."""
     cfg = settings()
@@ -357,11 +370,7 @@ def probe_host_access():
         status = api.get("experiences/status", params={"include_own_grants": True})
         status.raise_for_status()
         identity = status.json()
-        def grant_key(rule):
-            return (rule["character_id"], rule["project_id"], rule["grant_id"], rule["client_name"],
-                    datetime.fromisoformat(rule["since"].replace("Z", "+00:00")),
-                    tuple(sorted(rule["allowed_relations"])))
-        matches = sorted(map(grant_key, identity["grants"])) == sorted(map(grant_key, cfg["capture"]))
+        matches = grants_match(cfg, identity)
         reads = []
         for rule in cfg.get("read", []):
             probe = dict(role=rule["character_id"], project=rule["project_id"], limit=1)

@@ -245,7 +245,8 @@ class PersonaJourney(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(self.fact, str(calls[-1][0]))
             else:
                 self.assertNotIn(self.fact, str(calls))
-                self.assertIn("留一句給明天", calls[0][1])
+                self.assertIn(self.active.persona.expression("zh-TW"), calls[0][1])
+                self.assertNotRegex(calls[0][1], "魯魯|ルル")
                 self.assertEqual(answer, "今天先休息一下。")
         await self.switch("kuro")
         self.assertIs(agent, self.active.agent_engine)

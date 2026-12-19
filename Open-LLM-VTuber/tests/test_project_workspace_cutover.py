@@ -29,7 +29,10 @@ class WorkspaceCutoverTests(unittest.TestCase):
 
     def test_registry_exact_read_scope_and_roles(self):
         servers = self.config['mcp_servers']
-        self.assertEqual(servers['kuro-filesystem']['allowed_tools'], ['search_past_conversations'])
+        self.assertEqual(set(servers['kuro-filesystem']['allowed_tools']), {
+            'search_past_conversations', 'list_personal_files', 'read_personal_file',
+            'create_personal_folder', 'save_personal_file', 'move_personal_file',
+            "list_my_plans", "create_my_plan", "reschedule_my_plan", "cancel_my_plan"})
         workspace = servers['project-workspace']
         self.assertEqual(workspace['command'], 'node')
         self.assertEqual(workspace['args'], [r'C:\GPT_MCPtool\project_reading\dist\src\index.js'])
@@ -40,7 +43,12 @@ class WorkspaceCutoverTests(unittest.TestCase):
         agent = role['character_config']['agent_config']['agent_settings']['basic_memory_agent']
         self.assertTrue(set(servers).issubset(agent['mcp_enabled_servers']))
         self.assertIn('kuro-filesystem::search_past_conversations', CATALOG)
-        self.assertEqual(set(CATALOG), set(self.policy.tools))
+        # Owner-managed services have display labels but no permanent per-tool grants.
+        self.assertIn("project-workspace",self.policy.owner_services)
+        display_only={key for key in CATALOG if key.startswith("project-workspace::")}
+        self.assertEqual(set(CATALOG)-display_only, set(self.policy.tools))
+        self.assertFalse(self.policy.check("project-workspace::inspect_sqlite",
+            {"root":"desktop","path":"local_state/agent-work/workspace.sqlite3"}).allowed)
         self.assertTrue(set(servers).issubset(GROUPS))
         snapshot = ToolPolicySettings(RUNTIME / 'tool_policy.json').read()
         for row in snapshot['tools']:
@@ -98,11 +106,12 @@ class WorkspaceCutoverTests(unittest.TestCase):
         for name in OLD:
             self.assertNotIn('`' + name + '`', prompt)
 
-    def test_history_only_registration_and_exact_original_scope(self):
+    def test_scoped_registration_and_exact_original_history_scope(self):
         spec = importlib.util.spec_from_file_location('history_cutover_fixture', RUNTIME / 'local_mcp/filesystem_tools_server.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        self.assertEqual([tool.name for tool in asyncio.run(module.mcp.list_tools())], ['search_past_conversations'])
+        self.assertEqual({tool.name for tool in asyncio.run(module.mcp.list_tools())},
+                         set(self.config['mcp_servers']['kuro-filesystem']['allowed_tools']))
         search = Mock(return_value=[{'history_uid': 'past', 'message_index': 2, 'content': 'fixture result'}])
         with patch.object(module, '_search_past_conversations', search), patch.dict(
                 module.os.environ, KURO_HISTORY_ACTOR='character-A', KURO_HISTORY_PROJECT='project-A'):

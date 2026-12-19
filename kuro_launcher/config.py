@@ -441,6 +441,8 @@ class AppConfig:
     core_mail_ttl_seconds: int = 1800
     core_mail_max_bytes: int = _CORE_MAIL_DEFAULT_MAX_BYTES
     core_hubs: dict = field(default_factory=dict)
+    openai_random_models: tuple[str, ...] = ()
+    openai_work_default: str = ""
 
     @property
     def agent_work_file(self) -> Path:
@@ -470,6 +472,18 @@ class AppConfig:
     def pet_control_url(self) -> str:
         return f"http://{self.pet_control_host}:{self.pet_control_port}"
 
+
+
+def agent_spaces_root(config_path, root, environment) -> Path:
+    # Re-read on Host launch so a running Launcher can adopt a local edit.
+    paths = _read_yaml(config_path).get("paths") or {}
+    value = paths.get("agent_spaces_root") or environment.get("KURO_AGENT_SPACES_ROOT")
+    if not value:
+        return root.resolve().parent / "AgentSpaces"
+    path = _resolve_path(str(value), {"HERE": str(config_path.parent), "ROOT": str(root)})
+    if not path.is_absolute():
+        raise ValueError("agent_spaces_root_requires_absolute_path")
+    return path
 
 
 def load_config(config_path: Path) -> AppConfig:
@@ -633,6 +647,8 @@ def load_config(config_path: Path) -> AppConfig:
         llm_default_provider=str(llm.get("default_provider", "openai_llm")),
         openai_model_env=str(openai.get("model_env", "OPENAI_LLM_MODEL")),
         openai_default_model=str(openai.get("default_model", "gpt-5-mini")),
+        openai_random_models=_coerce_string_tuple(openai.get("random_models"), ()),
+        openai_work_default=str(openai.get("work_default_model") or ""),
         openai_models=_coerce_string_tuple(
             openai.get("models"),
             (str(openai.get("default_model", "gpt-5-mini")),),

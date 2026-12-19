@@ -1,0 +1,12 @@
+{
+  "name": "kuro-pet-renderer",
+  "private": true,
+  "version": "0.1.0",
+  "dependencies": {
+    "@pixiv/three-vrm": "3.6.1",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "0.187.0"
+  }
+}

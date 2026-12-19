@@ -154,7 +154,8 @@ class QtOwnerAdapter:
     def _model_options(self, actor, model, thinking):
         spec = self._binding(actor)
         fixed = spec and (spec.local_only or spec.model)
-        return ([model] if fixed else list(self.controller.cfg.openai_models),
+        from .local_chat_models import CONTEXT
+        return ([model] if fixed else [*self.controller.cfg.openai_models, *CONTEXT],
                 [thinking or "normal"] if spec and spec.local_only else ["fast", "normal", "deep"])
 
     def activity(self):
@@ -193,6 +194,9 @@ class QtOwnerAdapter:
         if idle and self.state not in {"idle", "interrupted", "offline"}: raise Rejected("turn_busy")
 
     def prepare(self, method, p):
+        if method == "workspace":
+            from .qt_workspace import check_scope
+            check_scope(p, self.identity())
         if method == "historyProjects":
             if not self.chat.history_ready or self.profile_wait:
                 raise Rejected("conversation_not_ready")
@@ -466,6 +470,9 @@ class QtOwnerAdapter:
         return result
 
     def _owned_call(self, method, p, context):
+        if method == "workspace":
+            from .qt_workspace import workspace_call
+            return workspace_call(self.controller, p)
         c = self.controller
         if method == "historyProjects":
             from .history_projects import history_projects
@@ -691,7 +698,8 @@ class QtOwnerAdapter:
             self.turn_id = ""
             self.model_usage = None
             self.latest_user = payload["text"]
-            done({"ok": True, "accepted": True, "completed": False})
+            done({"ok": True, "accepted": True, "completed": False,
+                  "request": getattr(self.chat, "workspace_request", "")})
             self.event("onChatState", self.chat_state())
 
     @staticmethod

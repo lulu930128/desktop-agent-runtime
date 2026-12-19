@@ -1,4 +1,6 @@
 paths:
+  # Optional absolute local path. Empty retains the environment/default root.
+  agent_spaces_root: 'E:\data\desktop-agent-runtime\AgentSpaces'
   ROOT: "${HERE}"
   open_llm_vtuber_dir: "${ROOT}\\Open-LLM-VTuber"
   characters_dir: "${open_llm_vtuber_dir}\\characters"
@@ -38,7 +40,7 @@ core:
   # One Core API host; Schedule and read-only integrations retain separate owners.
   enabled: true
   # Preserve the existing Launcher Schedule binding only for this MCP-enabled role.
-  schedule_mcp_agents: [kuro_01]
+  schedule_mcp_agents: [kuro_01, yumi_01]
   port: 23569
   timezone: "Asia/Taipei"
   db_path: "${ROOT}/local_state/core/work.sqlite3"
@@ -76,8 +78,11 @@ llm:
   default_provider: "openai_llm"
   openai:
     model_env: "OPENAI_LLM_MODEL"
-    default_model: "gpt-6-luna"
+    default_model: "gpt-6.3-astra"
+    work_default_model: "gpt-6-luna"
+    random_models: ["gpt-6.3-astra", "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra"]
     models:
+      - "gpt-6.3-astra"
       - "gpt-6-astra"
       - "gpt-6.1-sol"
       - "gpt-6.1-terra"

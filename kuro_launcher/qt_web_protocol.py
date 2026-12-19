@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from threading import Event
 
 CONTRACT = "kuro.qt.work.v1"
-METHODS = frozenset(("agentWork", "getAgents", "focusAgent", "presentAgent", "schedule", "getState", "getData", "getChatState", "getChatHistory",
+METHODS = frozenset(("workspace", "agentWork", "getAgents", "focusAgent", "presentAgent", "schedule", "getState", "getData", "getChatState", "getChatHistory",
     "getProfile", "applyProfile", "getHistories", "createHistory", "selectHistory", "historyProjects", "historyPage",
     "deleteHistory", "getMemories", "memoryAction", "getTools", "sendText",
     "refreshMail", "getMailMessage", "control", "closeWindow", "minimizeWindow",
@@ -77,6 +77,9 @@ def validate(method, p):
     """Return whether a command changes state (separate from native confirmation)."""
     if method not in METHODS:
         raise Rejected("unsupported_method")
+    if method == "workspace":
+        from .qt_workspace import validate_workspace
+        return validate_workspace(p)
     if method == "agentWork":
         from .agent_work_contract import check
         try:
@@ -382,7 +385,7 @@ class RequestBroker:
             # Pet serializes playback with instance/revision checks. Its result
             # can be read back without fencing unrelated chat mutations.
             # Workspace mutations have their own signed operation/receipt journal.
-            mutation = changes_state and request["method"] not in {"changePlayback", "previewVoiceControls", "agentWork"}
+            mutation = changes_state and request["method"] not in {"changePlayback", "previewVoiceControls", "agentWork", "workspace"}
             if mutation and (self.mutation_pending or self.uncertain): raise Rejected("busy_or_unknown_result")
             # Validate owner-specific scopes before displaying any confirmation.
             prepared = self.adapter.prepare(request["method"], copy.deepcopy(request["payload"]))

@@ -66,16 +66,20 @@ class ToolSettingsTests(unittest.TestCase):
     def test_all_registered_disable_restore_preserves_modes_constraints_and_reload_contract(self):
         original = json.loads(self.original)
         self.assertGreaterEqual(len(CATALOG), 24)
-        self.assertEqual(set(CATALOG), set(original['tools']))
+        # Labels can also exist for tools discovered from an authorized owner.
+        self.assertLessEqual(set(original['tools']), set(CATALOG))
+        for name in set(CATALOG) - set(original['tools']):
+            self.assertIn(name.split('::', 1)[0], original['owner_services'])
         with patch.dict(os.environ, KURO_TOOL_POLICY_PATH=str(self.path)):
             prior_runtime = ToolPolicy.load_default()
-            for name in CATALOG:
+            for name in original['tools']:
                 disabled = self.store.update(self.payload(False, name), confirmed=True)
                 self.assertFalse(ToolPolicy.load_default().check(name, {}).allowed)
                 self.assertEqual(ToolPolicy.load_default().check(name, {}).reason_code, 'tool_disabled')
                 restored = self.store.update(self.payload(True, name), confirmed=True)
                 decision = ToolPolicy.load_default().check(name, {})
-                self.assertEqual(decision.allowed, original['tools'][name]['mode'] == 'read_only')
+                self.assertEqual(decision, prior_runtime.check(name, {}))
+                self.assertEqual(decision.allowed, original['tools'][name]['mode'] in ('read_only', 'actor_space'))
                 if original['tools'][name]['mode'] == 'confirm':
                     self.assertEqual(decision.reason_code, 'confirmation_required')
                 self.assertEqual(restored['runtime_adoption'], 'UNVERIFIED')
@@ -179,7 +183,8 @@ class ToolSettingsTests(unittest.TestCase):
                                       'method':method,'payload':payload}))
             return responses[-1]['result']
         before=send('getTools',{})
-        self.assertTrue(before['ok']); self.assertEqual(len(before['tools']),len(CATALOG))
+        self.assertTrue(before['ok'])
+        self.assertCountEqual([row['name'] for row in before['tools']], json.loads(self.original)['tools'].keys())
         payload={'name':self.name,'enabled':False,'expectedDigest':before['digest']}
         self.assertTrue(requires_confirmation('updateToolPolicy',payload))
         self.assertTrue(send('updateToolPolicy',payload)['cancelled'])

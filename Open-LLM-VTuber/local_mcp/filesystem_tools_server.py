@@ -17,6 +17,8 @@ OPEN_LLM_ROOT = Path(__file__).resolve().parents[1]
 OPEN_LLM_SRC = OPEN_LLM_ROOT / "src"
 if str(OPEN_LLM_SRC) not in sys.path:
     sys.path.insert(0, str(OPEN_LLM_SRC))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 try:
     from open_llm_vtuber.conversation_history_index import (
@@ -343,6 +345,70 @@ def search_files(
     else:
         lines.append("No matches found.")
     return "\n".join(lines)
+
+
+def _personal(action, path, **kwargs):
+    from open_llm_vtuber.agent_workspace.space_files import operate
+    return operate(os.environ.get("KURO_HISTORY_ACTOR", ""), action, path, **kwargs)
+
+
+_read = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
+_change = ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=False)
+
+
+# Discovery contracts. Only the bound Conversation Host owns the Journal.
+@mcp.tool(annotations=_read)
+def list_my_plans() -> dict:
+    """Read your own plans with ids and versions. Never reads the user's calendar."""
+    raise ValueError("bound_host_required")
+
+
+@mcp.tool(annotations=_change)
+def create_my_plan(title: str, when: str, wake: bool) -> dict:
+    """Plan your own future activity. ISO time with offset. Only wake=true requests a revisit."""
+    raise ValueError("bound_host_required")
+
+
+@mcp.tool(annotations=_change)
+def reschedule_my_plan(id: str, expected: int, title: str, when: str, wake: bool) -> dict:
+    """Move your own plan. Use its current version for expected, ISO time with offset."""
+    raise ValueError("bound_host_required")
+
+
+@mcp.tool(annotations=_change)
+def cancel_my_plan(id: str, expected: int) -> dict:
+    """Cancel your own plan using its current version as expected."""
+    raise ValueError("bound_host_required")
+
+
+@mcp.tool(annotations=_read)
+def list_personal_files(path: str = "") -> dict:
+    """List your own files and folders. Use an empty path for your personal space."""
+    return _personal("list", path)
+
+
+@mcp.tool(annotations=_read)
+def read_personal_file(path: str) -> dict:
+    """Read UTF-8 text in your own space by relative path, including your activity revisions."""
+    return _personal("read", path)
+
+
+@mcp.tool(annotations=_change)
+def create_personal_folder(path: str) -> dict:
+    """Create one folder of your choice under an existing folder in your own space."""
+    return _personal("mkdir", path)
+
+
+@mcp.tool(annotations=_change)
+def save_personal_file(path: str, text: str) -> dict:
+    """Save new UTF-8 text under a relative filename of your choice. Existing files are preserved."""
+    return _personal("save", path, content=text)
+
+
+@mcp.tool(annotations=_change)
+def move_personal_file(path: str, destination: str) -> dict:
+    """Move or rename your own file or folder to an unused relative path. Calendar and activity revisions stay in place."""
+    return _personal("move", path, destination=destination)
 
 
 @mcp.tool(

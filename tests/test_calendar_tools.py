@@ -98,10 +98,11 @@ class Tools(Fixture, unittest.TestCase):
 
         from open_llm_vtuber.mcpp.turn_scope import turn_scope
 
-        async def call(name, args, text=""):
+        async def call(name, args, text="", offer=None):
             name = "kuro-schedule::" + name
             async with executor.turn_session():
                 sel = ToolSelection(manager, "OpenAI", scope=turn_scope(text))
+                sel.web_calendar_offer = offer
                 await sel.discover({"load": [name]}, executor._tool_policy)
                 sel.descriptors()
                 self.assertIn(name, sel.names)
@@ -336,6 +337,46 @@ class Tools(Fixture, unittest.TestCase):
                 next(x for x in self.view()["items"] if x["item"]["title"] == "tracked")["state"], state
             )
         self.assertEqual(len(self.writes), count)
+
+
+        # Web cannot borrow a Qt review. Only the signed preview + confirmation
+        # may submit a calendar command to this loopback fixture.
+        from open_llm_vtuber.agent_workspace import web_calendar as web
+        from open_llm_vtuber.agent_workspace.records import WorkError
+        executor.reviews = None
+        for actor in ("kuro_01", "yumi_01"):
+            receipt = dict(source="web")
+            body = create(summary="fixture " + actor)
+            body.pop("account")
+            body.pop("calendarId")
+            offer = lambda name, args: web.offer_create(receipt, name, args)
+            row = await call("google_write", body, offer=offer)
+            self.assertEqual(row["reason_code"], "confirmation_unavailable")
+            self.assertFalse(row["may_have_executed"])
+            self.assertNotIn("primary-test", json.dumps(receipt))
+            draft = receipt["calendarDraft"]
+            self.assertEqual(draft["operationId"], body["operationId"])
+            command, request = draft["command"], draft["operationId"]
+            preview = web._invoke(actor, "preview", dict(command=command), None, False)
+            apply = dict(command=command, previewId=preview["previewId"], confirmed=True)
+            for bad, payload in (("other", apply), (actor, dict(apply, confirmed=False)),
+                                 (actor, dict(apply, command=dict(command, changes=create()["changes"])))):
+                with self.assertRaises(WorkError):
+                    web._invoke(bad, "apply", payload, request, True)
+            self.assertEqual(len(self.writes), count)
+            for _ in range(2):
+                op = web._invoke(actor, "apply", apply, request, True)
+                self.assertEqual(op["calendar"]["operationId"], request)
+            count += 1
+            self.assertEqual(len(self.writes), count)
+            read = web._invoke(actor, "receipt", dict(operationId=request), None, False)
+            self.assertEqual(read["calendar"]["operationId"], request)
+            self.assertFalse(offer("kuro-schedule::google_write", create()))
+            self.assertFalse(web.offer_create(dict(source="qt"), "kuro-schedule::google_write", create()))
+            self.assertFalse(web.offer_create(dict(source="web"), "kuro-schedule::google_write", dict(create(), action="cancel")))
+            receipt = dict(source="web")
+            await call("local_schedule_write", dict(local, idempotencyKey=str(uuid.uuid4())), offer=offer)
+            self.assertEqual(receipt["calendarDraft"]["command"]["provider"], "local")
 
 
 class RoleReload(unittest.IsolatedAsyncioTestCase):

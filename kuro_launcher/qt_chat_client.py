@@ -211,8 +211,9 @@ class QtRuntimeChatClient(QObject):
         if not text and not images and not files:
             self.error_occurred.emit("訊息不可空白。")
             return False
+        self.workspace_request = str(uuid.uuid4())
         payload: dict[str, Any] = {
-            "type": "text-input",
+            "type": "text-input", "request_id": self.workspace_request,
             **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
             "text": text or "請分析我附上的檔案。",
             **self._conversation_identity(),
@@ -280,7 +281,8 @@ class QtRuntimeChatClient(QObject):
                     identity["review_verifier"] = active_verifier()
                 if reasoning_effort:
                     identity["reasoning_effort"] = reasoning_effort
-                emit({"type": "mic-audio-end", "images": images, **identity})
+                self.workspace_request = str(uuid.uuid4())
+                emit({"type": "mic-audio-end", "request_id": self.workspace_request, "images": images, **identity})
                 return True
             except Exception:
                 # No replay after an uncertain send; reconnect starts a clean audio buffer.

@@ -32,9 +32,12 @@ class TurnScope:
     local_only: bool = False
     omi_only: bool = False
     cached: bool = False
+    project_tools: tuple[str, ...] = ()
 
     def allows(self, name, args):
         owner, tool = split_identity(legacy_canonical(name))
+        if self.project_tools and owner not in self.project_tools and f"{owner}::{tool}" not in self.project_tools:
+            return False
         if self.disabled or (self.omi_only and owner != "omi-search"):
             return False
         if self.local_only:
@@ -43,7 +46,10 @@ class TurnScope:
                 or (owner, tool) in {("document-parser", "parse_document"), ("media-parser", "parse_media")}
                 or (
                     owner == "kuro-filesystem"
-                    and tool in {"list_allowed_roots", "list_directory", "search_files", "read_text_file"}
+                    and tool in {"list_allowed_roots", "list_directory", "search_files", "read_text_file",
+                                 "list_personal_files", "read_personal_file", "create_personal_folder",
+                                 "save_personal_file", "move_personal_file",
+                                 "list_my_plans", "create_my_plan", "reschedule_my_plan", "cancel_my_plan"}
                 )
                 or (owner == "kuro-web" and tool == "get_current_time")
             )
