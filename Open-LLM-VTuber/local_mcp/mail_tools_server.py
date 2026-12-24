@@ -1562,6 +1562,10 @@ def mail_auth_status(check_profile: bool = False) -> str:
     ),
 )
 def mail_auth_start(force_consent: bool = True) -> str:
+    return _start_oauth(force_consent, GMAIL_SCOPE)
+
+
+def _start_oauth(force_consent: bool, scope: str) -> str:
     try:
         client = _load_oauth_client()
         verifier = _new_pkce_verifier()
@@ -1572,7 +1576,7 @@ def mail_auth_start(force_consent: bool = True) -> str:
             "state": state,
             "code_verifier": verifier,
             "redirect_uri": redirect_uri,
-            "scope": GMAIL_SCOPE,
+            "scope": scope,
             "client_source": client.source,
         }
         _write_json_file(PENDING_SESSION_FILE, session)
@@ -1580,7 +1584,7 @@ def mail_auth_start(force_consent: bool = True) -> str:
             "client_id": client.client_id,
             "redirect_uri": redirect_uri,
             "response_type": "code",
-            "scope": GMAIL_SCOPE,
+            "scope": scope,
             "access_type": "offline",
             "include_granted_scopes": "true",
             "code_challenge": _pkce_challenge(verifier),
@@ -1595,7 +1599,7 @@ def mail_auth_start(force_consent: bool = True) -> str:
                 "ok": True,
                 "auth_url": auth_url,
                 "redirect_uri": redirect_uri,
-                "scope": GMAIL_SCOPE,
+                "scope": scope,
                 "state": state,
                 "expires_in_minutes": 30,
                 "next_step": (
