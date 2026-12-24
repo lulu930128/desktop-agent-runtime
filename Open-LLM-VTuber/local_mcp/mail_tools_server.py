@@ -671,12 +671,15 @@ def _access_token() -> str:
     return access_token
 
 
+_workspace_client: httpx.Client | None = None
+
+
 def _gmail_get(path: str, params: Any = None, *, retry: bool = True) -> dict[str, Any]:
     url = f"{GMAIL_API_ROOT}/{path.lstrip('/')}"
     token = _access_token()
     headers = {"Authorization": f"Bearer {token}"}
     try:
-        response = httpx.get(url, headers=headers, params=params, timeout=HTTP_TIMEOUT)
+        response = (_workspace_client or httpx).get(url, headers=headers, params=params, timeout=HTTP_TIMEOUT)
     except (httpx.RequestError, OSError):
         raise _problem("mail_transport") from None
 
