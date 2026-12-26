@@ -1,0 +1,239 @@
+{
+  "scope": "desktop P1-P6",
+  "branch": "main",
+  "base": "a41cbfe7e54b363bfddc74646b56d5f7e3eb0c24",
+  "runtimeCommits": [
+    "847dae56cc62493ba13aaae18f636fab1344452d",
+    "7137b4f2ac3b867b9775142e05de5530753829b5"
+  ],
+  "isolated": {
+    "wrapper": "ProjectTestTemp.ps1",
+    "python": "envs/kuro-llm310/python.exe -B -X utf8 -m unittest test_owner_recovery test_runtime_capabilities test_desktop_cli test_desktop_agents test_g5_desktop test_pet_lifecycle test_roster_composition test_qt_web_w10 test_mail_poller_runtime test_qt_workspace test_lululab_runtime test_mcp_m0_results test_mcp_m0_policy test_mcp_m0_identity test_mcp_m0_integration test_tool_argument_diagnostics",
+    "pythonPath": [
+      ".",
+      "tests",
+      "Open-LLM-VTuber/src",
+      "Open-LLM-VTuber/tests",
+      "Open-LLM-VTuber/local_mcp"
+    ],
+    "pythonResult": {
+      "passed": 187,
+      "skipped": 0,
+      "seconds": 33.932
+    },
+    "node": "node --test tests/pet_actor_probe.test.cjs",
+    "nodePassed": 1,
+    "stdio": {
+      "method": "MCPClient.call_tool to split kuro-web::get_current_time with isolated counters",
+      "perActor": {
+        "success": 1,
+        "failure": 1,
+        "lastError": "arguments",
+        "invalidDispatched": false
+      },
+      "lastSuccessMs": {
+        "kuro_01": 1798294566635,
+        "yumi_01": 1798294566641
+      }
+    }
+  },
+  "before": {
+    "at": "2026-12-26T22:12:05.8773042+08:00",
+    "bootPrefix": "50c8e91b8b63",
+    "revision": "aef86d2d4282ab98",
+    "qt": 42428,
+    "llm": 25352,
+    "bridge": 37716,
+    "core": 25216,
+    "tts": null,
+    "pet": 46008,
+    "mail": 60112,
+    "visible": false,
+    "workRequests": 0,
+    "mutationPending": false,
+    "uncertain": false,
+    "ready": 2,
+    "activeSteps": 0
+  },
+  "restart": {
+    "entry": "kuro.cmd restart --expected-boot",
+    "result": "restarted",
+    "reason": "verified",
+    "exit": 0,
+    "qtVisibilityRestored": "kuro.cmd hide"
+  },
+  "after": {
+    "first": "2026-12-26T22:13:49.6577402+08:00",
+    "at": "2026-12-26T22:16:14.3987519+08:00",
+    "bootPrefix": "3bc65c451a57",
+    "revision": "3ddc4010d0ceeb01",
+    "qt": 52372,
+    "llm": 62212,
+    "bridge": 20608,
+    "core": 65612,
+    "tts": null,
+    "pet": 59104,
+    "mail": 45848,
+    "visible": false,
+    "state": "ready",
+    "checks": {
+      "llm": true,
+      "mail": true,
+      "bridge": true,
+      "core": true,
+      "pet": true,
+      "agents": true,
+      "profile": true
+    },
+    "adoption": "aligned",
+    "ownerBoot": {
+      "launcher": "295c0104797b1cb5",
+      "qtBundle": "487dfe5de3c33ee5",
+      "core": "93a19c69a00a85fc",
+      "conversation": "9d70c08cc9660732",
+      "profiles": "9809c3fa255756a6",
+      "tools": "744f0ac8a3dcec60",
+      "retrieval": "289a66fd7e6cbaa0",
+      "bridge": "ec32bc98cf824b0f",
+      "pet": "2ac63ceaecda6d54",
+      "presentation": "3c4cc603ecb9a96a",
+      "mail": "21ff66d342e4de30"
+    },
+    "unchangedPids": true,
+    "allReadyWithoutRecovery": true,
+    "mailCadence": "observing",
+    "conversationStarted": "2026-12-26T22:13:12.7333587+08:00",
+    "usageSince": "2026-12-26T14:13:14.125Z"
+  },
+  "gateway": {
+    "selector": "0897dbef5e4f263c63dc827416e3dd9b43ac6fc7220308c6424e3b944fc9eb8a",
+    "pid": 64228,
+    "port": 43971,
+    "selectedDirectoryInListenerCommand": true,
+    "entry": "desktop.mjs",
+    "sha256": "57d535ffb263a15ee0a8d8b461a59993dd5ff98a471eb56bb227d008384fe184",
+    "sourceMatchingModules": [
+      "agent-actions.mjs",
+      "check.mjs",
+      "compute-contract.mjs",
+      "desktop.mjs",
+      "japanese-actions.mjs",
+      "model-usage.mjs",
+      "ola-contract.mjs",
+      "ola-vocabulary.mjs",
+      "omi-desk-routes.mjs",
+      "omi-resources.mjs",
+      "protocol.mjs",
+      "receipt-stream.mjs"
+    ],
+    "readAt": "2026-12-26T14:16:18.118Z",
+    "method": "Imported installed adapter and queried local runtime via ai.roles, ai.workRead, ai.settings, ai.tools and ai.receipt twice per existing finished ID",
+    "actors": {
+      "kuro_01": {
+        "state": "idle",
+        "petState": "hidden",
+        "visible": false,
+        "connected": true,
+        "handshake": true,
+        "rendererReady": true,
+        "modelReady": true,
+        "petConnected": true,
+        "petHandshake": true,
+        "comparison": {
+          "settings": true,
+          "lifeAndJob": true,
+          "device": true,
+          "newPresentation": true,
+          "renderMatches": true,
+          "bothFocusedQueries": true,
+          "sourceAndInstalled": true
+        },
+        "jobPrefix": "98a52485f71b",
+        "due": "2026-12-27T01:00:00.000Z",
+        "jobState": "queued",
+        "tools": {
+          "since": 1798294394125,
+          "servers": 14,
+          "count": 310,
+          "projected": 310,
+          "calls": 0,
+          "lastSuccess": null
+        },
+        "receipt": {
+          "state": "finished",
+          "actorMatch": true,
+          "originalID": true,
+          "repeatState": "finished",
+          "requestDigest": "02d2a47589f6"
+        }
+      },
+      "yumi_01": {
+        "state": "idle",
+        "petState": "hidden",
+        "visible": false,
+        "connected": true,
+        "handshake": true,
+        "rendererReady": true,
+        "modelReady": true,
+        "petConnected": true,
+        "petHandshake": true,
+        "comparison": {
+          "settings": true,
+          "lifeAndJob": true,
+          "device": true,
+          "newPresentation": true,
+          "renderMatches": true,
+          "bothFocusedQueries": true,
+          "sourceAndInstalled": true
+        },
+        "jobPrefix": "ded0d47f9881",
+        "due": "2026-12-27T01:00:00.000Z",
+        "jobState": "queued",
+        "tools": {
+          "since": 1798294394125,
+          "servers": 14,
+          "count": 310,
+          "projected": 310,
+          "calls": 0,
+          "lastSuccess": null
+        },
+        "receipt": {
+          "state": "finished",
+          "actorMatch": true,
+          "originalID": true,
+          "repeatState": "finished",
+          "requestDigest": "fcab92922ac1"
+        }
+      }
+    }
+  },
+  "persistence": {
+    "jobsLifeAndLabRunDigestsUnchanged": true,
+    "jobs": 74,
+    "labRuns": 3,
+    "activeOrUnknownSteps": 0,
+    "deviceSamplesAndAckCountUnchanged": true,
+    "deviceAckRows": 1675,
+    "pendingRequests": 0
+  },
+  "rollback": {
+    "manifest": "local_state/rollback/desktop-recovery-20261226/manifest.json",
+    "priorFilesVerified": 17,
+    "currentFilesVerified": 19,
+    "addedFiles": [
+      "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/tool_usage.py",
+      "kuro_launcher/runtime_health.py"
+    ],
+    "preUpgradeOwnerBoot": {
+      "launcher": "ac76b9e3da605fdd",
+      "core": "6061f2b42fa9f892",
+      "conversation": "5bed475ed251ccac",
+      "pet": "098fa8538ecc9c44"
+    }
+  },
+  "limits": [
+    "Mail uses attempt cadence after a successful refresh. No dedicated heartbeat.",
+    "MCP counters are per process. Production calls were not generated for this check.",
+    "Desktop readback via installed adapter. No website rollout or browser test. Fault injection was isolated."
+  ]
+}
