@@ -59,10 +59,31 @@ class PetActivity:
         if timer:
             timer.cancel()
 
+    def companion(self, journal, step):
+        from .voice import _owner
+        actor = step["actor"]
+        prefs = _owner(self.desktop).prefs
+        event = dict(kind="task", source="proactive", actor=actor, history="", project="")
+        reading, rank, reason = prefs.decide(event)
+        if not rank or reading == "mute":
+            status = reason
+        elif not self.desktop.recipients(actor):
+            status = "offline"
+        else:
+            self.emit(actor, "peer")
+            status = "queued"  # A socket enqueue does not prove display or attention.
+        with journal.write():
+            journal.log(step["job"], "companion", actor, step["seq"], step["attempt"], status)
+
     def completed(self, journal, steps):
         # A saved draft or reply becomes visible only after job publication.
         actor = steps[0]["actor"]
         decision = steps[0]["result"]
+        if decision.get("exchange"):
+            self.emit(actor, "peer")
+            self.emit(decision["exchange"]["to"], "peer")
+        if decision.get("purpose") == "companion":
+            self.companion(journal, steps[0])
         if decision["choice"] == "rest":
             self.emit(actor, "rest")
         if steps[3]["state"] == "done":

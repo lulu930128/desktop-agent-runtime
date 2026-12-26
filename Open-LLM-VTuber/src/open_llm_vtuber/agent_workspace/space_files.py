@@ -7,6 +7,7 @@ import re
 import stat
 import tempfile
 
+from kuro_launcher.agent_work_contract import SPACE_ACTORS
 from .exploration import _plain, actor_address, actor_folder
 from .records import WorkError
 
@@ -25,6 +26,18 @@ def _parts(address, *, root=False, mutate=False):
                    or (len(parts) == 1 and parts[0].casefold() == "calendar")):
         raise WorkError("protected_personal_path")
     return parts
+
+
+def revision_reference(actor, address):
+    """Recognize the stored display address without aliasing arbitrary paths."""
+    parts = address.replace("\\", "/").split("/")
+    if (len(parts) != 3 or parts[0].casefold() not in {v.casefold() for v in SPACE_ACTORS.values()}
+            or not re.fullmatch("[a-f0-9]{32}", parts[1])
+            or not re.fullmatch(r"[a-f0-9]{32}\.md", parts[2])):
+        return None
+    if parts[0].casefold() != SPACE_ACTORS[actor].casefold():
+        raise WorkError("personal_actor_mismatch")
+    return "/".join(parts[1:])
 
 
 @contextmanager
@@ -65,6 +78,16 @@ def _walk(stack, parent, parts):
     return parent
 
 
+def pin_actor(stack, actor):
+    folder = actor_address(actor)
+    for parent in (*reversed(folder.parents), folder):
+        stack.enter_context(_pin(parent))
+    marker = folder / ".actor-id"
+    stack.enter_context(_pin(marker))
+    _regular(marker)
+    return actor_folder(actor)
+
+
 def _write_new(path, content):
     fd, name = tempfile.mkstemp(dir=path.parent, prefix=".personal-")
     try:
@@ -81,12 +104,7 @@ def operate(actor, action, address="", *, content="", destination="", max_bytes=
     parts = _parts(address, root=action == "list", mutate=action in {"mkdir", "save", "move"})
     try:
         with ExitStack() as stack:
-            folder = actor_address(actor)
-            for parent in (*reversed(folder.parents), folder):
-                stack.enter_context(_pin(parent))
-            stack.enter_context(_pin(folder / ".actor-id"))
-            _regular(folder / ".actor-id")
-            actor_folder(actor)
+            folder = pin_actor(stack, actor)
             parent = _walk(stack, folder, parts[:-1])
             path = parent / parts[-1] if parts else folder
             if action == "list":

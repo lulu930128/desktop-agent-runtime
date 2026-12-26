@@ -11,6 +11,12 @@ from typing import Any
 from .privacy import project, safe_text, file_text_is_public
 
 MAX_RESULT_BYTES = 8 * 1024 * 1024
+PERSONAL_WORKSPACE_ERRORS = {
+    "actor_mismatch", "empty_query", "invalid_personal_path", "personal_destination_exists",
+    "personal_directory_unavailable", "personal_file_unavailable", "personal_path_unavailable",
+    "protected_personal_path", "revision_conflict", "single_match_required", "size_limit",
+    "unbound_actor", "personal_files_require_windows",
+}
 
 
 @dataclass
@@ -231,6 +237,16 @@ def normalize_result(response, **identity) -> ToolResult:
     oversized = size > MAX_RESULT_BYTES and not (
         owner == "project-workspace" and identity.get("wire_name") == "read_file"
         and isinstance(structured, dict) and structured.get("snapshotId"))
+    if owner == "personal-workspace" and structured is None and not raw.get("isError") and not oversized:
+        # The installed owner can send its dictionary as one JSON text block.
+        items = raw.get("content", [])
+        if len(items) == 1 and items[0].get("type") == "text":
+            try:
+                value = json.loads(items[0]["text"])
+            except (ValueError, RecursionError):
+                value = None
+            if isinstance(value, dict):
+                raw["structuredContent"] = structured = value
     data = structured if isinstance(structured, dict) else {}
     text = data.get("result") or next((x.get("text") for x in raw.get("content", []) if x.get("type") == "text"), "")
     parser = owner in {"document-parser", "media-parser"}
@@ -264,6 +280,12 @@ def normalize_result(response, **identity) -> ToolResult:
     legacy = owner in {"project-workspace", "kuro-web", "kuro-mail", "kuro-schedule",
                        "japanese-study", "english-study", "listening-audio", "personal-asset-os", "omi-search"}
     is_error = bool(raw.get("isError") or ((legacy or parser) and data.get("ok") is False))
+    if owner == "personal-workspace" and is_error:
+        # FastMCP wraps owner exceptions as text inside an isError result.
+        # Only fixed owner codes from that envelope cross into receipts.
+        prefix = f"Error executing tool {identity.get('wire_name')}: "
+        message = text.removeprefix(prefix) if isinstance(text, str) else ""
+        code = next((value for value in (code, message) if value in PERSONAL_WORKSPACE_ERRORS), "")
     if owner == "kuro-web" and isinstance(text, str) and "ok" not in data:
         if text.startswith(("Search error:", "Advanced search error:", "Fetch error:", "Research partial:",
                             "Search returned no usable results", "Advanced search returned no usable results")):
@@ -289,7 +311,7 @@ def normalize_result(response, **identity) -> ToolResult:
         reason = "source_auth_denied"
     elif is_error and (code in ("TIMEOUT", "REQUEST_TIMEOUT") or details.get("status") == 504):
         reason, unknown = "timeout", True
-    elif is_error and owner in ("kuro-web", "kuro-mail", "kuro-schedule") and code:
+    elif is_error and owner in ("kuro-web", "kuro-mail", "kuro-schedule", "personal-workspace") and code:
         reason = code
     if oversized and not is_error:
         is_error, reason = True, "result_too_large"

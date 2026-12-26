@@ -70,13 +70,14 @@ def _jobs(j, actor, kind, before, topic, q):
         pick = steps[0]["result"] if job["mode"] == "explore" else {}
         output = next((s["result"] for s in reversed(steps) if s["phase"] in ("synthesis", "write")
                        and s["state"] == "done"), {})
-        rows.append(dict(job=key, cursor=pos, title=safe_text(job["topic"], limit=768),
+        rows.append(dict(job=key, cursor=pos, experience=job.get("experience"), title=safe_text(job["topic"], limit=768),
                          topic=thread, actors=job["actors"], mode=job["mode"], state=job["state"],
                          outcome=job["outcome"], at=job["updated"], choice=pick.get("choice"),
                          reason=safe_text(pick.get("reason") or "", limit=800),
                          querySkipped=pick.get("querySkipped"),
                          question=safe_text(pick.get("question") or "", limit=800),
-                         takeaway=safe_text(output.get("takeaway") or "", limit=800),
+                         takeaway=safe_text((job["experience"].get("reflection") if job.get("authoredNotes")
+                                             else output.get("takeaway")) or "", limit=800),
                          error=next((s["error"] for s in steps if s["error"]), None)))
     page = _page(rows)
     if topic and kind == "research":
@@ -165,7 +166,7 @@ def _revision(j, actor, key):
         if not parent.get("problem") and actor in parent["actors"]:
             comparison = parent["id"]
     return dict(job=key, state=job["state"], outcome=job["outcome"], at=job["updated"],
-                comparisonParent=comparison,
+                comparisonParent=comparison, experience=job.get("experience"),
                 title=safe_text(job["topic"], limit=768), notes=notes, sources=list(sources.values()),
                 digest=saved.get("digest"), errors=errors)
 

@@ -12,7 +12,7 @@ from uuid import uuid4
 from kuro_launcher.agent_work_contract import check
 from kuro_launcher.tool_review import encoded
 
-from . import exploration, group, records, life, life_budget, life_time
+from . import exploration, group, records, life, life_budget, life_time, life_actions
 from .records import WorkError, decode, expect
 from .recall import parent_publication
 from .schedule import next_slot, read_receipt
@@ -163,7 +163,7 @@ class Journal:
             actor = body["actor"]
             expect(actor in known, "agent_unavailable")
             if action == "life":
-                return dict(life.snapshot(self,actor,stamp()), models=catalog)
+                return dict(life_actions.snapshot(self, life.snapshot(self,actor,stamp())), models=catalog)
             if action == "lifePreview":
                 s = life.state(self,actor)
                 s["config"] = life_time.validate(body["config"])
@@ -365,7 +365,13 @@ class Journal:
             job["problem"] = "work_data_invalid"
         if job["mode"] == "explore":
             current = life.owner(self, job)
+            job["experience"] = life_actions.detail(steps, job["outcome"])
+            for event in events:
+                if event["kind"] == "companion":
+                    life_actions.companion_result(job["experience"], event["reason"])
             job["autonomous"] = bool(current or life.load(self, "lock:" + key))
+            if job["autonomous"] or "purpose" in steps[0]["result"]:
+                life_actions.display_decision(job, steps[0])
             job["usagePending"] = bool(current and current.get("unknown") and
                                        not any(t["state"] == "running" for t in steps))
         return dict(job, steps=steps, events=events)
@@ -567,7 +573,7 @@ class Journal:
                 life_budget.interval(self,step,stamp())
                 if not error:
                     self.db.execute("DELETE FROM commands WHERE operation=?",(f"life:round:{key}:{seq}",))
-                if error in ("activity_space_unavailable","activity_revision_unavailable","model_unavailable"):
+                if error in ("activity_space_unavailable", "activity_revision_unavailable", *life.MODEL_WAITS):
                     self._set_step(step,"queued",error)
                     life.defer(self,session,life_time.base(session["config"],stamp()),error)
                     return True
@@ -606,11 +612,12 @@ class Journal:
                         life.close_rejected_period(self, self.job(key), session, stamp())
             elif step["phase"] == "choose":
                 self.db.execute("UPDATE jobs SET topic=? WHERE id=?", (result["title"], key))
-                if result["choice"] not in exploration.WORK or not result["publicQuery"]:
-                    phases = ("read",) if result["choice"] in exploration.WORK else ("read", "write", "save")
-                    for phase in phases:
-                        self.db.execute("""UPDATE steps SET state='skipped',finished=?
-                            WHERE job=? AND phase=? AND state='queued'""", (stamp(), key, phase))
+                phases = [] if result["publicQuery"] else ["read"]
+                if not exploration.drafting(result):
+                    phases.extend(("write", "save"))
+                for phase in phases:
+                    self.db.execute("""UPDATE steps SET state='skipped',finished=?
+                        WHERE job=? AND phase=? AND state='queued'""", (stamp(), key, phase))
             elif step["phase"] == "plan" and not job["topic"] and actor == job["actors"][0]:
                 self.db.execute("UPDATE jobs SET topic=? WHERE id=?", (result["question"], key))
             return True
@@ -648,8 +655,9 @@ class Journal:
             outcome = "unchanged" if quiet else "published"
             activity = current["mode"] == "explore"
             if activity:
-                choice = self.step(key, 0)["result"]["choice"]
-                outcome = "saved" if choice in exploration.WORK else choice
+                pick = self.step(key, 0)["result"]
+                outcome = ("saved" if exploration.drafting(pick) else
+                           "activity" if pick["choice"] in exploration.WORK else pick["choice"])
             self.db.executemany("INSERT OR IGNORE INTO evidence VALUES(?,?,?)",
                                 [(job["series"], r["ref"], key) for r in items])
             self.db.execute("UPDATE jobs SET state='completed',unread=?,outcome=? WHERE id=?",

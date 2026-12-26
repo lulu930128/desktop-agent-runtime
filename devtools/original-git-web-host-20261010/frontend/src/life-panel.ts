@@ -4,17 +4,31 @@ type Data = Record<string, unknown>;
 type Config = { zone:string;start:string;end:string;allDay:boolean;bases:string[];model:string;thinking:string;
   tokens:number;minutes:number;limitTokens:boolean;limitTime:boolean };
 type Plan = {id:string;version:number;title:string;at:number;wake:boolean;cancelled:boolean;consumed?:string};
-type Job = {id:string;topic:string;outcome:string;state:string;updated:number;due:number;repeatDays:number;reason:string;address:string;planned:number};
+type Experience = {purpose:string;status:string;change?:string;similarity?:number;reflection?:string;
+  companion?:string;skipped?:string;evalPerSecond?:number;actions:{tool:string;ok:boolean;reason?:string;replay?:boolean}[];
+  sources:{source:string}[];exchange?:{action:string;subject:string;text:string}};
+type Thread = {subject:string;status:string;letters:{actor:string;action:string;text:string;at:number}[]};
+type Job = {experience?:Experience;id:string;topic:string;outcome:string;state:string;updated:number;due:number;repeatDays:number;reason:string;address:string;planned:number};
 type Snapshot = {
+  pendingUsage?:{id:string;start:number;model:string;ollama_error?:string};
   actor:string;job?:string;config:Config;version:number;enabled:boolean;paused:boolean;globalPaused:boolean;reason:string;unknown?:string;
-  history:Job[];missed?:{job:string;stamp:number}[];current?:Job;locked?:{version:number;config:Config};plans:Record<string,Plan>;errors:string[];
+  sharedLife?:Thread[];history:Job[];missed?:{job:string;stamp:number}[];current?:Job;locked?:{version:number;config:Config};plans:Record<string,Plan>;errors:string[];
   models:{id:string;name:string;provider:string;levels:string[];selectable:boolean;reason?:string}[];
   usage:{tokens:number;spent?:number;activeMs:number;externalMs:number;unknown:number;date:string;
-    recent:{model:string;reported?:string;phase:string;id:string;tokens?:number;rejected?:boolean;start:number;version:number}[]};
+    recent:{tokensPerSecond?:number;model:string;reported?:string;phase:string;id:string;tokens?:number;rejected?:boolean;start:number;version:number}[]};
 };
 type Port = (actor:string,action:string,body:Data,write:boolean)=>Promise<Data>;
 const names:Record<string,string>={kuro_01:"Kuro",yumi_01:"Yuki"};
 const labels:Record<string,string>={handoff:"等待原工作完成",first:"首次活動",base:"基礎時間",event:"行事曆回訪",revisit:"自主預約",rest_until:"休息結束",
+  cue_queued:"已排入提示",suppressed:"未提示",dnd:"勿擾",muted:"靜音",offline:"離線",background_disabled:"背景通知關閉",mode:"目前模式暫停通知",
+  activity:"無稿活動",observe:"觀察",explore:"探索",read:"閱讀",think:"思考",research:"研究",create:"創作",experiment:"實驗",
+  organize:"整理",social:"交流",companion:"陪伴",plan:"規劃",proofread:"校稿",unspecified:"活動",
+  confirmed:"有行動回執",unknown:"結果未確認",partial:"部分未完成",unfinished:"未完成",idea:"僅有想法",
+  unchanged:"文字未變",similar:"文字高度相似",changed:"文字有變動",share:"分享",ask:"提問",invite:"邀請",reply:"回覆",
+  later:"延後",accept:"已同意",decline:"婉拒",join:"參與",complete:"確認完成",completed:"雙方確認完成",
+  unanswered:"尚無回覆",participating:"已參與",awaiting_confirmation:"待對方確認",purpose_unconfirmed:"目的尚未獲證實",
+  draft_rejected:"稿件未通過",decision_rejected:"選擇未通過",model_connection_unavailable:"等候模型連線",
+  model_catalog_unavailable:"等候模型清單",model_capability_unavailable:"等候模型能力確認",
   paused:"已暫停",rest:"休息",saved:"完成作品",source_unavailable:"來源暫不可用",context_exceeded:"輸入超限，本期未產生作品",shelve:"擱置",abandon:"放棄",cancelled:"取消",
   tokens:"今日額度已用完",time:"今日時間已用完",window:"等候開窗",catch_up:"合併錯過的時段",chat:"等候聊天結束",
   model_unavailable:"模型不可用，等待重新檢查",activity_space_unavailable:"等候角色磁碟",activity_revision_unavailable:"等候原稿",
@@ -25,6 +39,14 @@ const labels:Record<string,string>={handoff:"等待原工作完成",first:"首�
   OFFLINE:"主機離線",UNKNOWN:"結果未確認，請核對原操作回執",account_unavailable:"帳戶清單無法取得",not_authorized:"帳戶未開放",
   unknown_capability:"能力未確認",invalid_time:"時間請使用 HH:mm",invalid_plan:"請輸入未來的時間與計畫名稱"};
 const label=(key:string)=>labels[key]||key;
+export function activityText(x?:Experience) {
+  if(!x)return "";
+  return [label(x.purpose),x.status===x.purpose?"":label(x.status),
+    x.actions.length?"工具成功 "+x.actions.filter(a=>a.ok).length+"/"+x.actions.length:"",
+    x.sources.length?"取得 "+x.sources.length+" 筆來源":"",x.skipped?label(x.skipped):"",
+    x.change?label(x.change)+" · 相似度 "+x.similarity+"%":"",
+    x.companion?"桌寵提示 "+(x.companion==="queued"?"已排入":label(x.companion)):""].filter(Boolean).join(" · ");
+}
 const time=(at:number,zone:string)=>new Date(at).toLocaleString("zh-TW",{timeZone:zone,month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
 function node<K extends keyof HTMLElementTagNameMap>(tag:K,text="",cls=""){
   const e=document.createElement(tag);e.className=cls;e.textContent=text;return e;
@@ -119,6 +141,11 @@ export function lifePanel(host:HTMLElement,call:Port,visit:(actor:string,id?:str
       if(j)card.append(btn((s.enabled?label(s.reason):"原工作")+"　"+time(j.due,c.zone)+"  ›",()=>visit(s.actor,j.id),"lf-next"));
       else card.append(node("p","尚未安排下一次活動"));
       if(latest)card.append(node("div","上次 · "+time(latest.updated,c.zone)+"　"+label(latest.outcome||latest.state)));
+      if(latest?.experience)card.append(node("small",activityText(latest.experience)));
+      const topics=[...new Set(s.history.filter(r=>r.topic&&r.outcome).map(r=>r.topic))].slice(0,2);
+      if(topics.length)card.append(node("small","近期關注 · "+topics.reverse().join(" → ")));
+      const thread=s.sharedLife?.[0];
+      if(thread)card.append(node("small","交流 · "+thread.subject+" · "+label(thread.status)));
       const work=s.history.find(r=>r.address);
       if(work)card.append(btn("最近作品 · "+work.topic,()=>visit(s.actor,work.id)));
       const bar=node("progress");bar.max=c.tokens;bar.value=u.tokens;bar.setAttribute("aria-label","今日已知用量");
@@ -133,6 +160,7 @@ export function lifePanel(host:HTMLElement,call:Port,visit:(actor:string,id?:str
       }
       if(s.errors.length)card.append(node("strong",s.errors.map(label).join(" · ")));
       if(u.unknown)card.append(node("strong",u.unknown+" 筆用量不明，合計未包含這些請求"));
+      if(s.unknown&&s.pendingUsage)card.append(node("small","待核對 · "+time(s.pendingUsage.start,c.zone)+" · "+s.pendingUsage.model+" · "+(s.pendingUsage.ollama_error||s.pendingUsage.id)));
       if(s.unknown)card.append(btn("核對用量",()=>confirmAction("請先核對 "+s.unknown+"。允許繼續後，此筆仍標為未知，可能超額。",()=>control("acknowledge"))));
       const actions=row(btn("活動回執",()=>history(s)));
       if(s.enabled)actions.append(btn(s.paused?"恢復":"暫停",()=>control(s.paused?"resume":"pause")),btn("停用",()=>confirmAction("停用 "+names[s.actor]+" 的後續活動，保留作品與紀錄。",()=>control("disable"))));
@@ -144,9 +172,14 @@ export function lifePanel(host:HTMLElement,call:Port,visit:(actor:string,id?:str
   function history(s:Snapshot){
     body.replaceChildren(row(node("h3",names[s.actor]+" · 活動時間軸"),btn("返回",overview)));
     for(const j of s.history)body.append(row(btn(time(j.updated,s.config.zone)+"　"+label(j.outcome||j.state),()=>visit(s.actor,j.id)),
-      node("span",j.topic||j.reason||""),node("small",j.address||""),node("small",j.planned?j.planned+" 分鐘計畫":"")));
+      node("span",j.topic||j.reason||""),node("small",activityText(j.experience)),node("small",j.address||""),node("small",j.planned?j.planned+" 分鐘計畫":"")));
+    for(const thread of s.sharedLife||[]){
+      body.append(node("h3",thread.subject+" · "+label(thread.status)));
+      for(const m of thread.letters)body.append(row(node("b",names[m.actor]+" · "+label(m.action)),
+        node("small",time(m.at,s.config.zone)),node("span",m.text)));
+    }
     body.append(node("h3","今日模型請求"));
-    for(const u of s.usage.recent)body.append(row(node("b",time(u.start,s.config.zone)+"　"+label(u.phase)),node("span",u.model+" · v"+u.version+"　"+(u.rejected?"請求遭拒":(u.tokens??"未知")+" tokens")),node("small",u.id)));
+    for(const u of s.usage.recent)body.append(row(node("b",time(u.start,s.config.zone)+"　"+label(u.phase)),node("span",u.model+" · v"+u.version+"　"+(u.rejected?"請求遭拒":(u.tokens??"未知")+" tokens")),node("small",u.tokensPerSecond!=null?u.tokensPerSecond+" tokens/s":""),node("small",u.id)));
   }
   function settings(s:Snapshot){
     const c=s.config,form=node("form","","lf-card"),legacy=!s.enabled&&s.current;

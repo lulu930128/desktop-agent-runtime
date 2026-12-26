@@ -5,14 +5,14 @@ import { WorkCommands } from "./work-commands";
 import type { Actor } from "./agent-desk";
 import type { OwnerTransport } from "./owner-bridge";
 import "./research-desk.css";
-import { lifePanel } from "./life-panel";
+import { activityText, lifePanel } from "./life-panel";
 
 type Data = Record<string, any>;
 const state: Record<string, string> = {queued:"等待開始", running:"進行中", completed:"已完成", blocked:"待處理", paused:"已暫停", cancelled:"已取消",
   done:"完成", failed:"未完成", unknown:"結果不明", skipped:"無更新", interrupted:"已中斷", unavailable:"無法朗讀", partial:"部分播完"};
 const phases: Record<string,string> = {choose:"選擇活動", save:"保存作品", plan:"選題", read:"查詢論文", write:"個別意見", synthesis:"共同結論", speak:"朗讀"};
 const activities:Record<string,string> = {new:"開新題",continue:"續作",shelve:"擱置",abandon:"放棄",rest:"休息"};
-const outcomes:Record<string,string> = {saved:"作品已保存",source_unavailable:"來源查無資料或暫不可用，本期沒有作品",
+const outcomes:Record<string,string> = {activity:"本期無稿活動",draft_rejected:"稿件未通過",decision_rejected:"選擇未通過",saved:"作品已保存",source_unavailable:"來源查無資料或暫不可用，本期沒有作品",
   context_exceeded:"本機模型輸入超限，本期沒有作品，保留下期排程",
   rest:"本期休息",shelve:"題目已擱置",abandon:"已放棄此題"};
 const sources: Record<string,string> = {auto:"自動分配來源", arxiv:"arXiv", openalex:"OpenAlex", crossref:"Crossref"};
@@ -512,6 +512,14 @@ export class ResearchDesk {
     if (job.mode==="explore") {
       const pick=job.steps.find((s:Data)=>s.phase==="choose" && s.state==="done")?.result;
       if (pick) this.main.append(el("p",activities[pick.choice]+" · "+pick.reason));
+      const x=job.experience;
+      if (x) {
+        this.main.append(el("p",activityText(x)));
+        for (const a of x.actions) this.main.append(el("small",a.tool+" · "+(a.ok?"成功":[a.outcome,a.reason].filter(Boolean).join(" · ")||"未完成")+(a.replay?"（原回執）":"")));
+        if (x.evalPerSecond!=null) this.main.append(el("small","生成速度 "+x.evalPerSecond+" tokens/s"));
+        if (x.exchange) this.main.append(el("p",x.exchange.subject+" · "+x.exchange.text));
+      }
+      if (pick?.reflection) this.main.append(el("p","回顧 · "+pick.reflection));
       if (pick?.question) this.main.append(el("p","待探索 · "+pick.question));
       const saved=job.steps.find((s:Data)=>s.phase==="save" && s.state==="done")?.result;
       if (saved) this.main.append(el("small","作品位置 · "+saved.address));

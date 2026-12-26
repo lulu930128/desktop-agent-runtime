@@ -3,7 +3,8 @@ import re
 
 
 _ACTIVITY = re.compile(r"自主活動|(?:你|妳|雪雪|小黑|Kuro|Yuki)(?:自己|最近|昨天|平常)?.{0,5}(?:創作|作品|在忙什麼|在做什麼|做了什麼|在探索|有什麼興趣)|"
-                       r"你的近況|你的個人空間|私下在做|your (?:private activit|creative work)|最近の創作", re.I)
+                       r"(?:你|妳|小黑|雪雪|Kuro|Yuki).{0,12}(?:做了些?什麼|忙了些?什麼|想法有什麼變化|還沒解決|最近的興趣|自主生活)|"
+                       r"最近做了?什麼|這個月做了?什麼|你的近況|你的個人空間|私下在做|your (?:private activit|creative work)|最近の創作", re.I)
 
 
 def activity_requested(query):

@@ -16,7 +16,7 @@ from kuro_launcher.tool_review import verify_workspace
 from ..character_memory_repository import store_lock
 from ..experience_time import through_cutoff
 from ..persona import resolve
-from . import exploration, group, records, life, life_budget
+from . import exploration, group, records, life, life_budget, life_actions, life_social
 from .author import STYLES, compose, summary
 from .literature import Papers
 from .pet_activity import PHASES, PetActivity
@@ -165,7 +165,13 @@ class Workspace:
                 if cutoff is not None:
                     private = await asyncio.to_thread(exploration.read_history, self.journal.path, actor, cutoff)
                     private.pop("rotationThrough")
-                    if private["recent"]:
+                    private = life_actions.history_for_model(private)
+                    if private["recent"] or private.get("experience") or private.get("sharedLife"):
+                        latest = private.get("experience", {}).get("latest")
+                        if latest:
+                            # Keep the latest receipt distinct from cumulative counts and prior topic revisions.
+                            private["latestPeriod"] = {k: latest[0][k] for k in (
+                                "job", "at", "outcome", "purpose", "status", "saved", "reflection", "toolEvents")}
                         data["privateActivity"] = private
             elif requested(query):
                 work = await asyncio.to_thread(authored_note, self.journal.path, actor, query)
@@ -533,11 +539,19 @@ class Workspace:
                                 activity["previousRevision"] = await asyncio.to_thread(exploration.read_revision, actor, previous)
                     if "life" in options:
                         activity.update(options["life"].data())
+                        if phase == "choose":
+                            activity.update(life_social.context(self.journal, actor, names))
                     options["activity"] = activity
                 result = await compose(config, persona, job, effective, steps, traits, handoff, names, dialogue=dialogue,
                                        **options)
                 if phase == "choose":
                     result["rotationThrough"] = rotation
+                elif phase == "write" and job["mode"] == "explore" and activity.get("previousRevision"):
+                    previous = self.journal.step(previous["revision"], 2)
+                    if previous["actor"] == actor and previous["state"] == "done":
+                        result["comparison"] = await asyncio.to_thread(
+                            life_actions.compare, previous["result"]["text"], result["text"], decision.get("purpose"))
+                        result["comparison"]["previous"] = previous["job"]
         except life_budget.Wait as wait:
             self.journal.wait_life(step, wait)
             return

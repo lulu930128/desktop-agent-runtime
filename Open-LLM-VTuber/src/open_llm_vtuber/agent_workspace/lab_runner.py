@@ -31,15 +31,21 @@ PROMPT = (
 
 @contextmanager
 def project_folder(actor, name):
-    expect(len(files._parts(name)) == 1, "invalid_project")
+    try:
+        valid = len(files._parts(name)) == 1
+    except WorkError:
+        valid = False
+    expect(valid, "invalid_project")
     with ExitStack() as stack:
-        folder = files.actor_address(actor)
-        for ancestor in (*reversed(folder.parents), folder):
-            stack.enter_context(files._pin(ancestor))
-        stack.enter_context(files._pin(folder / ".actor-id"))
-        files._regular(folder / ".actor-id")
-        files.actor_folder(actor)
-        yield files._walk(stack, folder, ("Projects", name))
+        try:
+            folder = files.pin_actor(stack, actor)
+        except FileNotFoundError:
+            raise WorkError("activity_space_unavailable") from None
+        try:
+            project = files._walk(stack, folder, ("Projects", name))
+        except FileNotFoundError:
+            raise WorkError("project_not_found") from None
+        yield project
 
 
 def snapshot(folder):
@@ -87,14 +93,23 @@ def publish(folder, output):
     if not output:
         return None
     decoded = {}
+    folded_paths = set()
     remaining = LIMIT
     for path, value in output.items():
-        parts = files._parts(path)
-        expect(len(parts) <= 24 and isinstance(value, str), "invalid_output")
-        raw = base64.b64decode(value, validate=True)
+        try:
+            parts = files._parts(path)
+            expect(len(parts) <= 24 and isinstance(value, str), "invalid_output")
+            raw = base64.b64decode(value, validate=True)
+        except (AttributeError, ValueError):
+            raise WorkError("invalid_output") from None
+        folded = tuple(part.casefold() for part in parts)
+        expect(folded not in folded_paths, "invalid_output")
+        folded_paths.add(folded)
         remaining -= len(raw)
         expect(remaining >= 0, "output_too_large")
         decoded[tuple(parts)] = raw
+    expect(not any(path[:depth] in folded_paths for path in folded_paths
+                   for depth in range(1, len(path))), "invalid_output")
     runs = folder / "Runs"
     runs.mkdir(exist_ok=True)
     with files._pin(runs):
@@ -155,31 +170,50 @@ async def sandbox(payload):
 
 
 async def execute(actor, project, command, guard):
+    dispatched = False
+    received = False
+
+    def failed(reason, **fields):
+        outcome = "failed" if received else "result_unknown" if dispatched else "not_sent"
+        return dict(ok=False, outcome=outcome, reason=reason, **fields)
+
     try:
         expect(0 < len(command) <= 8192 and "\0" not in command, "invalid_command")
         with project_folder(actor, project) as folder:
             content = await asyncio.to_thread(snapshot, folder)
             reason = guard()
             if reason:
-                return dict(ok=False, reason=reason)
+                return failed(reason)
+            dispatched = True
             result = await sandbox(json.dumps(dict(files=content, command=command)).encode())
             expect(isinstance(result, dict) and type(result.get("exit")) is int
                    and isinstance(result.get("log"), str), "invalid_lab_result")
+            received = True
+            code = result["exit"]
             reason = guard()
             if reason:
-                return dict(ok=False, reason=reason)
-            code = result["exit"]
-            location = publish(folder, result["files"]) if code == 0 else None
-            receipt = dict(ok=code == 0, exit=code, result=result["log"][-3500:])
+                return failed(reason, exit=code)
+            log = result["log"][-3500:]
+            if code:
+                reason = "command_timeout" if code == 124 and "files" not in result else "command_failed"
+                return failed(reason, exit=code, result=log)
+            location = publish(folder, result.get("files"))
+            receipt = dict(ok=True, outcome="succeeded", exit=code, result=log)
             if location:
                 receipt["outputs"] = f"Projects/{project}/{location}"
-            if code:
-                receipt["reason"] = "command_failed"
             return receipt
     except WorkError as exc:
-        return dict(ok=False, reason=str(exc))
+        return failed(str(exc))
     except (asyncio.TimeoutError, subprocess.TimeoutExpired):
-        return dict(ok=False, reason="lab_timeout")
-    except (OSError, ValueError, KeyError, RecursionError):
-        return dict(ok=False, reason="lab_unavailable_or_invalid_project")
+        return failed("lab_timeout")
+    except FileNotFoundError:
+        if dispatched and not received:
+            return dict(ok=False, outcome="not_sent", reason="lab_launcher_unavailable")
+        return failed("project_path_unavailable")
+    except PermissionError:
+        return failed("output_write_denied" if received else "project_access_denied")
+    except OSError:
+        return failed("output_write_failed" if received else "lab_io_failed")
+    except (ValueError, KeyError, RecursionError):
+        return failed("invalid_lab_result")
 

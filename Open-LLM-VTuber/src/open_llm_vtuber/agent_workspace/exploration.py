@@ -65,6 +65,10 @@ CHOICES = ("new", "continue", "shelve", "abandon", "rest")
 WORK = ("new", "continue")
 
 
+def drafting(pick):
+    return pick["choice"] in WORK and pick.get("draft", True)
+
+
 def local_decisions(topics):
     """Constrain references before sampling, without choosing an action for the actor."""
     from .literature import KEYWORDS
@@ -190,6 +194,12 @@ def validate_steps(job, steps):
     pick = chosen["result"]
     choice, topic = pick["choice"], pick["topicId"]
     require(choice in CHOICES and isinstance(topic, str))
+    require(type(pick.get("draft", True)) is bool)
+    if not drafting(pick):
+        require(write["state"] == save_step["state"] == "skipped")
+        require(job["outcome"] not in ("saved", "draft_rejected"))
+    else:
+        require(job["outcome"] != "activity")
     require((choice == "rest" and not topic) or (choice != "rest" and re.fullmatch("[a-f0-9]{32}", topic)))
     require(choice != "new" or topic == job["id"])
     require(job["topic"] == pick["title"] and isinstance(pick["publicQuery"], str))
@@ -210,7 +220,7 @@ def validate_steps(job, steps):
         require(job["state"] == "completed" and choice in WORK and read["state"] in ("done", "skipped"))
         require(write["state"] == "failed" and write["error"] in DRAFT_ERRORS)
         require(save_step["state"] == "skipped" and not save_step["result"])
-    elif choice in WORK and job["outcome"] != "context_exceeded":
+    elif drafting(pick) and job["outcome"] != "context_exceeded":
         require(write["state"] != "skipped" and save_step["state"] != "skipped")
     if save_step["state"] == "done":
         actor = chosen["actor"]
@@ -276,7 +286,9 @@ def history(db, actor, cutoff="", *, bibliography=None):
                 cited = decode(evidence[1] or "[]", list)
                 topic["references"] = [{k: item[k] for k in ("label", "ref", "title", "url", "level")}
                                        for item in decode(evidence[0])["items"] if item["label"] in cited]
-    return dict(topics=selected, recent=recent,
+    from . import life_actions, life_social
+    return dict(topics=selected, recent=recent, experience=life_actions.review(db, actor, cutoff),
+                sharedLife=life_social.exchanges(db, actor, cutoff)[:6],
                 rotationThrough=first[rotating[-1]["topicId"]] if rotating else 0)
 
 

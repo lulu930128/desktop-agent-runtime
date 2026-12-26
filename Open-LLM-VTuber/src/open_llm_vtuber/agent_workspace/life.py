@@ -11,6 +11,12 @@ from kuro_launcher.agent_work_contract import SPACE_ACTORS
 from . import life_time as clock
 from .records import decode, expect
 
+MODEL_WAITS = ("model_unavailable", "model_catalog_unavailable",
+               "model_connection_unavailable", "model_capability_unavailable")
+# First two probes span a measured 85 s local cold start. During a sustained
+# outage, probe every five minutes inside the window, even between base slots.
+PROBE_DELAYS_MS = (30_000, 60_000, 120_000, 240_000, 300_000)
+
 
 def load(j, key, default=None):
     row = j.db.execute("SELECT digest,result FROM commands WHERE operation=?", ("life:" + key,)).fetchone()
@@ -72,6 +78,7 @@ def queue(j, s, now, previous=None, first=False, key=None):
     key = key or uuid4().hex
     due, reason = clock.candidates(s, now, first)
     actor = s["actor"]
+    s.pop("probeFailures", None)
     s.update(job=key, reason=reason, series=s.get("series") or key)
     j._create(key, dict(mode="explore", actors=[actor], topic=""), series=s["series"], due=due)
     if previous:
@@ -91,7 +98,7 @@ def refresh(j, s, now, *, changed=False):
             return
         if job["state"] == "queued" and s["enabled"]:
             if load(j, "lock:" + key) or s["reason"] in ("tokens", "time", "window"):
-                if changed and s["reason"] in ("tokens", "time", "model_unavailable", "window", "paused"):
+                if changed and s["reason"] in ("tokens", "time", "window", "paused", *MODEL_WAITS):
                     defer(j, s, clock.opening(s["config"], now), "resume")
             else:
                 due, why = clock.candidates(s, now, s["reason"] == "first")
@@ -102,6 +109,12 @@ def refresh(j, s, now, *, changed=False):
 
 
 def defer(j, s, due, reason):
+    if (reason in MODEL_WAITS and reason != "model_capability_unavailable"
+            and s["config"]["model"].startswith("ollama:") and not s.get("unknown")):
+        from .store import stamp
+        index = min(s.get("probeFailures", 0), len(PROBE_DELAYS_MS) - 1)
+        due = min(due, clock.opening(s["config"], stamp() + PROBE_DELAYS_MS[index]))
+        s["probeFailures"] = index + 1
     j.db.execute(
         "UPDATE jobs SET due=?,state='queued' WHERE id=? AND state IN ('queued','running')", (due, s["job"])
     )
@@ -140,16 +153,27 @@ def handoff(j, job, now):
 
 def advance(j, job, s, now):
     key = job["id"]
+    if s.get("job") != key or j.job(key)["nextJob"]:
+        return
     if not s["enabled"]:
         s.update(job=None, reason="disabled")
         put(j, s["actor"], s)
         return
     steps = j.steps(key)
-    choices = [step["result"].get("intent") for step in steps if step["state"] == "done"]
-    intent = next((v for v in reversed(choices) if v), {})
+    intent = {}
+    for step in reversed(steps):
+        if step["state"] != "done":
+            continue
+        proposed = (step.get("result") or {}).get("intent")
+        if not proposed:
+            continue
+        reason = clock.fallback(proposed, s, now)
+        if reason:
+            j.log(key, "life_fallback", s["actor"], step.get("seq"), step.get("attempt"), reason=reason)
+            continue
+        intent = proposed
+        break
     kind = intent.get("kind")
-    if intent.get("fallback"):
-        j.log(key, "life_fallback", s["actor"], reason=intent["fallback"])
     if kind in ("rest_until", "rest_today"):
         s["rest"] = intent["at"]
     if kind == "revisit" and intent["at"] > now:
@@ -299,10 +323,11 @@ def configure(j, body, now, catalog):
             # A failed availability probe submitted no request. A deliberate replacement
             # may resume that pending step without replaying successful decisions.
             if (
-                s["reason"] == "model_unavailable"
+                s["reason"] in MODEL_WAITS
                 and job
                 and job["state"] == "queued"
-                and s["config"]["model"] != c["model"]
+                and not s.get("unknown")
+                and (s["config"]["model"], s["config"]["thinking"]) != (c["model"], c["thinking"])
             ):
                 prior = load(j, "lock:" + key)
                 if prior:
@@ -383,6 +408,10 @@ def snapshot(j, actor, now):
 
     s = state(j, actor)
     s.pop("legacy", None)  # Historical transfers remain in the journal only.
+    if s.get("unknown"):
+        # Look up the original reservation even across a day boundary. A
+        # missing receipt cannot authorize replay or clear the owner's lock.
+        s["pendingUsage"] = load(j, "use:" + actor + ":" + s["unknown"])
     job = current(j, actor)
     usage = totals(j, actor, s["config"], now, s.get("reset", 0))
     errors = []

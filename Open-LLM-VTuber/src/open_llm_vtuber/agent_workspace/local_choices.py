@@ -16,12 +16,22 @@ def identity(name):
     return "ollama:" + name.replace("/", "::")
 
 
-async def discover():
+async def discover(*, target=None):
+    """Interactive lists tolerate individual failures. A job needs evidence for its exact tag."""
     async with httpx.AsyncClient(base_url=ORIGIN, trust_env=False, follow_redirects=False, timeout=4) as client:
         reply = await client.get("/api/tags")
         reply.raise_for_status()
-        installed = [v for v in reply.json()["models"] if v.get("name") and not v.get("remote_model")
-                     and not v.get("remote_host") and v.get("size", 0) > 0 and re.fullmatch("[0-9a-f]{64}", v.get("digest", ""))]
+        models = reply.json()["models"]
+        if not isinstance(models, list):
+            raise ValueError("invalid_catalog")
+        installed = [v for v in models if isinstance(v, dict) and isinstance(v.get("name"), str)
+                     and v["name"] and not v.get("remote_model") and not v.get("remote_host")
+                     and type(v.get("size")) is int and v["size"] > 0
+                     and isinstance(v.get("digest"), str) and re.fullmatch("[0-9a-f]{64}", v["digest"])]
+        if target is not None:
+            installed = [v for v in installed if identity(v["name"]) == target]
+            if len(installed) > 1:
+                raise ValueError("ambiguous_catalog")
         async def describe(v):
             name = v["name"]
             item = dict(id=identity(name), name=name, provider="ollama", levels=[], default=None,
@@ -30,6 +40,8 @@ async def discover():
                 response = await client.post("/api/show", json={"model": name})
                 response.raise_for_status()
                 info = response.json()
+                if not isinstance(info, dict) or not isinstance(info.get("capabilities"), list):
+                    raise ValueError("invalid_capability")
                 if "completion" not in info.get("capabilities", []):
                     return item
                 param = re.search(r"(?m)^num_ctx\s+(\d+)\s*$", info.get("parameters", ""))
@@ -45,7 +57,8 @@ async def discover():
                     item.update(status=cap.status, selectable=cap.status != "unknown", levels=levels,
                                 providerDefault=cap.provider_default, evidence=cap.evidence)
             except (httpx.HTTPError, ValueError, TypeError):
-                pass
+                if target is not None:
+                    raise
             return item
         return await asyncio.gather(*(describe(v) for v in installed))
 

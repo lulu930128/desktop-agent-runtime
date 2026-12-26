@@ -1,10 +1,12 @@
 """Civil time policy. Only absolute milliseconds enter the work queue."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import re
 from zoneinfo import ZoneInfo
 
 from .records import expect
+
+TIME_LIMIT = int(datetime(9998, 1, 1, tzinfo=timezone.utc).timestamp()) * 1000
 
 DEFAULTS = dict(
     zone="Asia/Taipei",
@@ -109,6 +111,28 @@ def candidates(state, now, first=False):
     return min(options)
 
 
+def requested(value, now):
+    """Resolve relative minutes once, at receipt, never again during recovery."""
+    raw = value.get("requested_at")
+    minutes = value.get("after_minutes")
+    if minutes is None and isinstance(raw, str):
+        relative = re.fullmatch(r"(?:PT|\+)([0-9]{1,8})[Mm]", raw)
+        if relative:
+            minutes, raw = int(relative[1]), None
+    if minutes is not None:
+        expect(raw is None and type(minutes) is int and minutes > 0, "invalid_relative_time")
+        due = now + minutes * 60000
+        expect(due < TIME_LIMIT, "invalid_relative_time")
+        return due
+    return instant(raw)
+
+
+def valid_event(state, ref, now):
+    event = state["plans"].get(ref) if isinstance(ref, str) else None
+    return bool(event and event["wake"] and not event["cancelled"]
+                and not event.get("consumed") and event["at"] > now)
+
+
 def intent(output, state, now):
     """A malformed optional suggestion cannot invalidate an authored result."""
     value = output.get("next_intent")
@@ -124,24 +148,47 @@ def intent(output, state, now):
         if isinstance(reason, str):
             result["reason"] = reason[:400]
         if kind in ("revisit", "rest_until"):
-            due = instant(value["requested_at"])
-            expect(due > now, "past")
+            due = requested(value, now)
+            if due <= now:
+                return dict(kind="default", fallback="elapsed_intent")
             result["at"] = due
         elif kind == "rest_today":
             result["at"] = base(state["config"], tomorrow(state["config"], now) - 1)
         elif kind == "wait_event":
-            ref = value["event_ref"]
-            event = state["plans"][ref]
-            expect(event["at"] > now and not event["cancelled"] and event["wake"], "invalid_event")
+            ref = value.get("event_ref")
+            if not valid_event(state, ref, now):
+                return dict(kind="default", fallback="invalid_event")
             result["event"] = ref
         else:
             expect(kind == "default", "invalid_intent")
         return result
     except (ValueError, KeyError, TypeError, OverflowError, OSError):
-        return dict(kind="default", fallback="invalid_or_elapsed_intent")
+        return dict(kind="default", fallback="invalid_intent")
+
+
+def fallback(value, state, now):
+    """Check persisted v2 and v3 suggestions again when the period finishes."""
+    if not isinstance(value, dict):
+        return "invalid_intent"
+    if value.get("fallback"):
+        return value["fallback"]
+    kind = value.get("kind")
+    if kind == "wait_event":
+        return None if valid_event(state, value.get("event"), now) else "invalid_event"
+    if kind in ("revisit", "rest_until", "rest_today"):
+        due = value.get("at")
+        if type(due) is not int or due >= TIME_LIMIT:
+            return "invalid_intent"
+        return None if due > now else "elapsed_intent"
+    return None if kind == "default" else "invalid_intent"
 
 
 def extend(schema):
+    if "properties" not in schema and "anyOf" in schema:
+        for variant in schema["anyOf"]:
+            if "properties" in variant:
+                extend(variant)
+        return
     fields = {
         k: dict(type=[t, "null"])
         for k, t in (
@@ -160,11 +207,18 @@ def extend(schema):
             dict(type="null"),
         ]
     }
-    schema["required"].append("next_intent")
+    if "next_intent" not in schema["required"]:
+        schema["required"].append("next_intent")
 
 
 PROMPT = """
 Optionally include next_intent (null or object with kind, requested_at, planned_minutes, event_ref, reason).
 Choose default, revisit, rest_until, rest_today (skip today), or wait_event (reference an existing wake plan).
-Use a future ISO time with UTC offset for revisit or rest_until. Other unused fields are null.
+For revisit or rest_until use requested_at. For an exact local clock time write the target
+date and target HH:MM:00 with the local offset (YYYY-MM-DDTHH:MM:SS±HH:MM).
+Keep the target hour unchanged. Do not subtract the offset or copy the current clock time.
+For a relative delay use whole minutes such as PT15M from this response.
+planned_minutes is activity length, not delay.
+For wait_event copy the id of a future wake plan into event_ref. Other unused fields are null.
+Use null to keep a previous decision. An explicit default returns to normal scheduling.
 You may simply rest. Do not schedule repeated checks without new information. Plans are not proof of events."""

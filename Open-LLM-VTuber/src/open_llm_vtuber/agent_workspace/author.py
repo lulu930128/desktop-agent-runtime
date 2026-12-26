@@ -13,6 +13,7 @@ from ..agent.stateless_llm.reasoning import completion, role_turn
 from ..agent.stateless_llm_factory import LLMFactory
 from ..mcpp.privacy import safe_text
 from . import exploration, group, life_time, life as ledger
+from . import life_actions, life_social
 from .personal_turn import FIELDS, awareness, life_calendar
 from .literature import ENDPOINTS, KEYWORDS, validate_keywords
 from .store import WorkError, expect, pack
@@ -312,6 +313,54 @@ async def close_model(llm):
             await closed
 
 
+async def _letter(life, pending, usages, turn):
+    """Same locked model and budget, a new stateless client without desk inputs or tools."""
+    actor = life.actor
+    provider, options, local = await life.resolve(life.workspace.configurations()[actor])
+    model = LLMFactory.create_llm(llm_provider=provider, system_prompt=life_social.LETTER,
+                                  local_only=local, **options)
+    try:
+        if hasattr(getattr(model, "client", None), "max_retries"):
+            model.client.max_retries = 0
+        if local:
+            model.work_num_ctx = options.get("work_num_ctx")
+        model.response_schema = life_social.SCHEMA
+        message = dict(role="user", content=pack(dict(author=actor, **pending["payload"])))
+        chunks = []
+        life.request = None
+        rejected = False
+        if isinstance(model, CompatibleLLM):
+            turn.before_submit = life.before
+        else:
+            life.before()
+        try:
+            async for chunk in completion(model, turn, messages=[message], system=life_social.LETTER):
+                if isinstance(chunk, ProviderFailure):
+                    rejected = getattr(chunk, "model_rejected", False) or chunk.code in (
+                        "local_unverified", "reasoning_unavailable", "local_input_too_long")
+                    if rejected:
+                        if chunk.code == "local_input_too_long":
+                            return {}
+                        raise WorkError("model_connection_unavailable" if chunk.code == "connection" else
+                                        "model_capability_unavailable" if chunk.code == "reasoning_unavailable" else
+                                        "model_unavailable")
+                    raise WorkError("model_" + chunk.code)
+                expect(isinstance(chunk, str), "unsupported_work_model_output")
+                chunks.append(chunk)
+        finally:
+            if life.request:
+                usage = getattr(model, "last_usage", None)
+                if not rejected:
+                    usages.append(usage.copy() if isinstance(usage, dict) else None)
+                life.after(None if rejected else usages[-1], turn, rejected)
+        try:
+            return parse_response("".join(chunks))
+        except WorkError:
+            return {}
+    finally:
+        await close_model(model)
+
+
 async def compose(profile, persona, job, step, steps, traits, handoff, names, *, dialogue=None, activity=None, personal=None, life=None):
     """New stateless stream per step. Never share in-flight reasoning or chat memory."""
     actor, phase = step["actor"], step["phase"]
@@ -345,6 +394,10 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
             system += peer_review.PROMPT
     if life:
         system += life_time.PROMPT
+        if phase == "choose":
+            system += life_actions.PROMPT
+            if activity.get("socialOptions"):
+                system += life_social.PROMPT
         if local_ollama:
             system += (" Choose your own interests. You may explore a new field, make something, "
                        "change direction, or rest. No assignment, quota of output or report is required. "
@@ -361,28 +414,55 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         system += ("\nThe handoff is an attributed prior discussion. Explicitly build on a named contributor's finding, "
                    "identify what is new, and label proposals as such. Only cite previous sources as [P.S1.1] etc. "
                    "when present in handoff.references. They are second-hand, not a fresh paper search.")
+    if life:
+        system += life_actions.DESK
     data = dict(topic=job["topic"], author=actor, contributors=[dict(id=a,name=names[a]) for a in job["actors"]],
                 roleName=role.character_name, observations=traits, handoff=handoff)
     if dialogue is not None:
         data.update(dialogue)
     if activity is not None:
-        data.update(activity)
+        data.update(life_actions.history_for_model(activity) if life else activity)
+        if life:
+            data["currentEvidence"] = []
+            if phase == "write":
+                pick = steps[0]["result"]
+                data["decision"] = {k: pick[k] for k in ("choice", "topicId", "title", "purpose") if k in pick}
+                data["currentEvidence"] = life_actions.evidence(pick, {}, [], None)["actions"]
         if phase == "choose":
             # Topic selection uses summaries only. Never replay old citation labels.
             data["topics"] = [{k:v for k,v in topic.items() if k not in
                                ("references", "digest", "address", "revision")}
-                              for topic in activity["topics"]]
+                              for topic in data["topics"]]
     if activity is not None and phase == "write":
         handoff = exploration.continuation(activity)
         # Topic summaries can share S labels. Never treat them as this period's bibliography.
-        data["topics"] = [{k: v for k, v in t.items() if k not in ("references", "excerpt", "takeaway")}
-                          for t in activity["topics"]]
+        data["topics"] = [{k: v for k, v in t.items() if k not in ("references", "excerpt", "takeaway", "address", "digest")}
+                          for t in data["topics"]]
         if handoff:
             data["handoff"] = handoff
-            data["previousRevision"] = exploration.previous_text(activity["previousRevision"])
+            if life and data["decision"].get("purpose") != "create":
+                # Nonfiction continues from attributed sources and the exact private path.
+                # A previous story is not a transcript, observation or failed tool receipt.
+                data["previousRevision"] = " ".join(f'[{r["label"]}]' for r in handoff["references"])
+            else:
+                data["previousRevision"] = exploration.previous_text(activity["previousRevision"])
+                if life:
+                    data["provenance"]["previousRevision"] = "fiction_only"
         system += (" Only papers in the current papers array support [S…] labels. If empty, never use [S…]."
                    " Only handoff.references may be cited as [P.S…] for the preceding draft."
                    " When there are no references write your own reflections without source tags.")
+    if activity is not None and (local_ollama or personal):
+        from .space_files import revision_reference
+        for topic, original in zip(data["topics"], activity["topics"]):
+            if original.get("address"):
+                path = revision_reference(actor, original["address"])
+                expect(path and path == f'{topic["topicId"]}/{original["revision"]}.md',
+                       "activity_revision_conflict")
+                topic["actorRelativePath"] = path
+                if phase == "write" and handoff and handoff["job"] == original["revision"]:
+                    handoff["actorRelativePath"] = path
+        system += (" actorRelativePath is the exact private read_personal_file path. "
+                   "Do not prefix it, edit a revision, quote it or send it to another service.")
     papers = []
     reviews = {}
     if phase == "synthesis":
@@ -435,11 +515,14 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
             variants = exploration.local_decisions(activity["topics"])
             for variant in variants:
                 life_time.extend(variant)
+                life_actions.extend(variant, activity)
                 if peers:
                     peer_review.extend(variant, activity, papers)
             llm.response_schema = {"anyOf": variants}
         else:
             life_time.extend(llm.response_schema)
+            if phase == "choose":
+                life_actions.extend(llm.response_schema, activity)
             if peers:
                 peer_review.extend(llm.response_schema, activity, papers)
     chunks = []
@@ -451,6 +534,7 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
     seen = set()
     finishing = False
     correction = None
+    pending_letter = None
     pending_experiment = None
     prior_private = False
     usages = []
@@ -467,6 +551,7 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         if checkpoint:
             messages.extend(checkpoint["messages"])
             pending_experiment = checkpoint.get("pendingExperiment")
+            pending_letter = checkpoint.get("pendingLetter")
             prior_private = prior_private or bool(checkpoint.get("privateSeen")) or pending_experiment is not None
             if personal and local_ollama:
                 personal.public_links.update(checkpoint.get("publicLinks", ()))
@@ -504,19 +589,31 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
                 llm.response_schema = final_schema
             system += ("\nThe same file request already has a receipt and no new change occurred. "
                        "File calls have ended. Return the original task's final JSON directly.")
-            receipt = dict(ok=False, reason="no_progress_finish_task")
+            receipt = dict(ok=False, reason="no_progress_finish_task", outcome="duplicate_stopped")
         elif personal is None:
-            receipt = dict(ok=False, reason="tool_unavailable")
+            receipt = dict(ok=False, reason="tool_unavailable", outcome="not_sent")
         else:
             if lab and name == "run_project" and not recovering:
                 # Pin the selected experiment and its ordinal before reservation. A retry
                 # must look up this exact receipt before the model can request another tool.
                 save_round(pendingExperiment=output)
-            receipt = await personal.call(name, output[name], ordinal=len(tool_events))
+            pet = getattr(personal, "pet_activity", None)
+            cue = {"read_personal_file": "reading", "fetch_content": "reading",
+                   "search_text": "reading", "save_personal_file": "writing",
+                   "patch_text_file": "writing", "append_text_file": "writing"}.get(name)
+            if pet and cue:
+                pet.active(actor, cue)
+            try:
+                receipt = await personal.call(name, output[name], ordinal=len(tool_events))
+            finally:
+                if pet and cue:
+                    from .pet_activity import PHASES
+                    pet.active(actor, PHASES[phase])
             if name not in personal.read_tools and receipt["ok"] and (recovering or not receipt.get("replay")):
                 seen.clear()
             seen.add(signature)
         tool_events.append(dict(tool=name, ok=receipt["ok"], reason=receipt.get("reason"),
+                                outcome=receipt.get("outcome", "succeeded" if receipt["ok"] else "failed"),
                                 replay=receipt.get("replay", False)))
         messages.extend((dict(role="assistant", content=pack({"output": output})),
                          dict(role="user", content=pack({"privateToolReceipt": receipt}))))
@@ -528,7 +625,7 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
             expect(lab and isinstance(pending_experiment, dict) and set(pending_experiment) == {"run_project"},
                    "invalid_life_receipt")
             await dispatch_tool(pending_experiment, recovering=True)
-        while True:
+        while not pending_letter:
             chunks.clear()
             rejected = False
             if lab and (papers or data.get("topics")):
@@ -555,6 +652,10 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
                             raise WorkError("model_local_input_too_long")
                         rejected = getattr(chunk,"model_rejected",False) or chunk.code in ("local_unverified","reasoning_unavailable")
                         if life and rejected:
+                            if chunk.code == "connection":
+                                raise WorkError("model_connection_unavailable")
+                            if chunk.code == "reasoning_unavailable":
+                                raise WorkError("model_capability_unavailable")
                             raise WorkError("model_unavailable")
                         raise WorkError("model_" + chunk.code)
                     expect(isinstance(chunk, str), "unsupported_work_model_output")
@@ -594,10 +695,15 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
                         continue
                 break
             await dispatch_tool(output)
-        if phase == "choose":
+        if pending_letter:
+            row = pending_letter["decision"]
+        elif phase == "choose":
             args = (output, job["id"], activity["topics"], activity["roleMemories"])
             private = private_context()
             row = exploration.lab_decision(*args, private) if lab or private else exploration.decision(*args)
+            if life:
+                row["reason"] = life_actions.brief(row["reason"])
+                letter = life_actions.attach(row, output, activity, tool_events)
         else:
             if correction:
                 row["corrected"] = correction
@@ -608,11 +714,17 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
                 exploration.private_text(row["text"])
                 exploration.private_text(row.get("takeaway", ""))
                 row.pop("speech", None)
-        if peers:
+        if peers and not pending_letter:
             peer_review.attach(row, output, activity, papers)
-        if life:
+        if life and not pending_letter:
             from .store import stamp
             row["intent"] = life_time.intent(output, ledger.state(life.j,actor),stamp())
+            if phase == "choose" and letter:
+                pending_letter = dict(letter, decision=row)
+                save_round(pendingLetter=pending_letter)
+        if pending_letter:
+            response = await _letter(life, pending_letter, usages, turn)
+            life_social.attach(row, pending_letter, response)
         row.update(model=str(getattr(llm, "model", "") or provider), provider=provider,
                    usage=total_usage(usages), reasoning=turn.receipt("completed", tool_events), persona=persona.content_digest,
                    personaVersion=persona.revision, selfVersion=step["selfVersion"])

@@ -181,7 +181,7 @@ def _model_name(model):
 
 
 def _work(journal, actor, label, now):
-    """Count successful saves, never a completed-but-rejected period or an intentional rest."""
+    """Count saved revisions and confirmed actions, never intent alone."""
     from .exploration import CITATION_ERRORS
     # Reuse the scheduler's day/reset-aware reason and its verified active lock.
     # Never return this snapshot: it also contains plans, topics and receipts.
@@ -230,9 +230,12 @@ def _work(journal, actor, label, now):
         due = None
     elif state != "queued":
         level, detail, action = "unknown", "已啟用，未找到待執行工作", "檢查研究室與背景排程。"
-    elif why in ("model_unavailable", "activity_space_unavailable", "activity_revision_unavailable"):
+    elif why in (*life.MODEL_WAITS, "activity_space_unavailable", "activity_revision_unavailable"):
         level = "warn"
         detail, action = {
+            "model_connection_unavailable": ("模型無法連線", "檢查模型服務。"),
+            "model_catalog_unavailable": ("等候模型清單", "確認服務回應。"),
+            "model_capability_unavailable": ("模型能力未確認", "核對模型及思考設定。"),
             "model_unavailable": ("等待模型恢復", "檢查研究模型與服務連線。"),
             "activity_space_unavailable": ("無法開啟角色工作區", "檢查工作區所在磁碟。"),
             "activity_revision_unavailable": ("無法讀取原稿", "檢查研究成果與工作區。"),
@@ -245,6 +248,14 @@ def _work(journal, actor, label, now):
             "resume": "等待續作",
             "window": "等待工作時段", "rest_until": "自行安排休息", "rest_today": "今天休息",
         }.get(why, "下一輪已排定")
+    from .life_actions import timeline
+    last = next(timeline(journal.db, actor, limit=1), None)
+    if last and last["status"] in ("partial", "unknown", "unfinished") and (last["actions"] or last.get("skipped")):
+        detail += "。上期有未完成或未確認的行動"
+        if level == "idle":
+            level = "warn"
+    if last and last["status"] == "confirmed" and last["outcome"] == "activity":
+        success = max(success or 0, last["at"])
     if blocked and level != "error":
         level, detail = "error", f"{detail}，另有 {blocked} 項背景工作受阻"
         action = "到背景工作核對受阻步驟。"

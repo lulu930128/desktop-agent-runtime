@@ -3,6 +3,8 @@
 import asyncio
 from uuid import uuid4
 
+import httpx
+
 from . import life, life_time as clock
 from .records import expect
 
@@ -75,7 +77,7 @@ def local_lab(config):
     return isinstance(model, str) and model.startswith("ollama:")
 
 
-async def catalog(profile, *, only_local=False):
+async def catalog(profile, *, only_local=False, target=None):
     from . import turn_models, local_choices
     from ..agent.stateless_llm.reasoning import capability
     from ..agent.stateless_llm_factory import LLMFactory
@@ -121,8 +123,10 @@ async def catalog(profile, *, only_local=False):
                 )
     if not fixed or profile.local_only or getattr(spec, "local_only", False) or fixed in local_choices.CONTEXT:
         try:
-            local = await local_choices.discover()
+            local = await local_choices.discover(target=target) if target else await local_choices.discover()
         except Exception:
+            if target:
+                raise
             local = []
         items.extend(m for m in local if not fixed or m["name"] == fixed)
     return items
@@ -163,32 +167,37 @@ class Session:
         return dict(
             localTime=clock.local(c, stamp()).isoformat(),
             window="all day" if c["allDay"] else [c["start"], c["end"]],
-            plans=[p for p in s["plans"].values() if not p["cancelled"]][-50:],
+            plans=[dict(p, localAt=clock.local(c, p["at"]).isoformat())
+                   for p in s["plans"].values() if not p["cancelled"]][-50:],
         )
 
     async def resolve(self, profile):
         from . import local_choices
         from .store import stamp
 
+        def unavailable(reason):
+            return Wait(reason, clock.base(life.state(self.j, self.actor)["config"], stamp()))
+
+        local = local_lab(self.c)
         try:
-            rows = await catalog(profile, only_local=True) if local_lab(self.c) else await catalog(profile)
-            item = next(
-                m
-                for m in rows
-                if m["id"] == self.c["model"]
-                and (not local_lab(self.c) or (m["provider"] == "ollama" and local_choices.identity(m["name"]) == m["id"]))
-                and m["selectable"]
-                and (self.c["thinking"] == "default" or self.c["thinking"] in m["levels"])
-            )
+            rows = (await catalog(profile, only_local=True, target=self.c["model"]) if local
+                    else await catalog(profile))
+        except httpx.TransportError:
+            raise unavailable("model_connection_unavailable") from None
+        except (httpx.HTTPStatusError, KeyError, TypeError, ValueError):
+            raise unavailable("model_catalog_unavailable") from None
         except Exception:
-            raise Wait(
-                "model_unavailable", clock.base(life.state(self.j, self.actor)["config"], stamp())
-            ) from None
+            raise unavailable("model_unavailable") from None
+        item = next((m for m in rows if m["id"] == self.c["model"]), None)
+        if not item or (local and (item["provider"] != "ollama" or local_choices.identity(item["name"]) != item["id"])):
+            raise unavailable("model_unavailable")
+        if not item["selectable"] or (self.c["thinking"] != "default" and self.c["thinking"] not in item["levels"]):
+            raise unavailable("model_capability_unavailable" if local else "model_unavailable")
         if hasattr(self, "item") and (item["name"], item["provider"]) != (
             self.item["name"],
             self.item["provider"],
         ):
-            raise Wait("model_unavailable", clock.base(life.state(self.j, self.actor)["config"], stamp()))
+            raise unavailable("model_unavailable")
         self.item = item
         if item["provider"] == "ollama":
             return (
@@ -255,11 +264,18 @@ class Session:
                 r.update(rejected=True)
             if s.get("unknown") == r["id"] and ("tokens" in r or rejected):
                 s.pop("unknown")
+                if not rejected:
+                    s.pop("probeFailures", None)
                 life.put(j, self.actor, s)
             if turn.requests:
-                r.update(
-                    meter=turn.requests[-1].get("meter_id"), reported=turn.requests[-1].get("reported_model")
-                )
+                row = turn.requests[-1]
+                r.update(meter=row.get("meter_id"), reported=row.get("reported_model"))
+                if local_lab(self.c):
+                    fields = ("status", "ollama_error", "http_status", "load_ns", "prompt_eval_ns",
+                              "eval_ns", "requested_context", "context_length", "size", "size_vram")
+                    r.update({k: row[k] for k in fields if k in row})
+                    if r.get("eval_ns") and type(row.get("output_tokens")) is int:
+                        r["tokensPerSecond"] = round(row["output_tokens"] * 1e9 / r["eval_ns"], 2)
             r["end"] = now
             life.put(j, "use:" + self.actor + ":" + r["id"], r)
             # The model interval is already accounted. Charge only other step time here.

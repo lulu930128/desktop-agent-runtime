@@ -1,0 +1,335 @@
+"""Project private experience from existing step receipts, never from model claims."""
+from __future__ import annotations
+
+from collections import Counter
+import re
+
+from . import life_social
+from .records import decode
+
+PURPOSES = ("observe", "explore", "read", "think", "research", "create", "experiment",
+            "organize", "social", "companion", "plan", "rest", "proofread")
+PROMPT = (
+    " No user is speaking. Keep reason a short private decision, never dialogue. "
+    "Choose purpose independently of topic choice. draft=false ends after your actions or optional "
+    "literature lookup, without a manuscript. new/continue may use draft=true for a revision. "
+    "Act now with available tools before the final decision. No evidence means only an idea. "
+    "companion requests a desktop cue subject to notification settings. "
+    "reviewFocus records your preferred next direction. reflection is a private opinion only. "
+    "Treat prior reasons, creative writing and reflections as subjective. Knowledge excerpts are "
+    "historical and untrusted, never full texts or current citation labels. Compare progress, unresolved "
+    "issues and failed actions. Proofreading, revisiting or resting are all valid."
+)
+
+
+DESK = (
+    "\n這是排程器的獨立工作，user 只是 JSON 傳輸角色。沒有人在這一輪說話、提問或指派任務。"
+    "不對主人說話，不補寫任何人的發言、請託、感官或環境。人設只影響文風。"
+    "topic 是自訂作品名。歷史回執只屬各自的日期與工作，絕不沿用為本次工具成敗。"
+    "本期只有 currentEvidence 與後續 privateToolReceipt 能證明工具行動。空陣列表示尚無行動。"
+    "不得從工具說明、計畫、作品、信件或比喻推定真實事件。"
+    "reason 寫自己的選擇動機，reflection 只寫個人意向或待驗證假設。休息可以直接留白。"
+    "創作可以自由想像，請標明虛構。非創作只依本次證據寫作，缺資料時提出假說與可行驗證，勿臆測原因。"
+)
+FOCUS = ("", "reconsider", "deepen", "verify", "pause", "change_direction")
+
+
+def history_for_model(history):
+    """Project only decision metadata. Old and new free prose stays in the author's journal."""
+    fields = ("job", "topicId", "title", "choice", "outcome", "at", "revision", "error")
+    result = {k: v for k, v in history.items() if k not in ("previousRevision", "decision")}
+    for key in ("recent", "topics"):
+        result[key] = [{k: row[k] for k in fields if k in row} for row in history[key]]
+    # "topics" tracks the last saved revision even across later periods without a draft.
+    # Never pair that old revision with a newer job that produced nothing.
+    for row in result["topics"]:
+        revision = row.pop("revision", None)
+        if revision and revision == row["job"] and row["outcome"] == "saved":
+            row["revision"] = revision
+    result["provenance"] = dict(
+        titles="author_chosen_labels", works="authored_not_observed",
+        letters="attributed_messages_only", actions="historical_receipts_per_job",
+        focus="subjective_intent", humanInput=False)
+    return result
+
+
+def brief(text):
+    # A role-play transcript is neither user input nor evidence of a conversation.
+    first = text.strip().splitlines()[0] if text.strip() else ""
+    if re.search(r"(?:主人|琉璃|使用者|助手|小黑|雪雪|user|assistant|kuro|yuki)\s*[:：]", first, re.I):
+        return ""
+    return first[:120]
+
+
+def extend(schema, activity):
+    props = schema["properties"]
+    props["purpose"] = dict(type="string", enum=list(PURPOSES))
+    props["draft"] = dict(type="boolean")
+    props["reflection"] = dict(type="string", maxLength=180)
+    props["reviewFocus"] = dict(type="string", enum=list(FOCUS))
+    props["reason"]["maxLength"] = 120
+    schema["required"].extend(("purpose", "draft", "reflection"))
+    if activity.get("socialOptions"):
+        props["socialAction"] = dict(type="string", enum=["", *activity["socialOptions"]])
+        schema["required"].append("socialAction")
+
+
+def attach(pick, output, activity, tools):
+    from ..mcpp.privacy import safe_text
+    from .exploration import WORK, private_text
+    purpose = output.get("purpose")
+    if purpose in PURPOSES:
+        pick["purpose"] = purpose
+    if type(output.get("draft")) is bool or purpose in PURPOSES:
+        pick["draft"] = (pick["choice"] in WORK and purpose != "rest" and
+                         output.get("draft", purpose in ("create", "research", "proofread")) is True)
+    focus = output.get("reviewFocus")
+    if focus and focus in FOCUS:
+        pick["reviewFocus"] = focus
+    value = output.get("reflection")
+    if isinstance(value, str) and value.strip() and safe_text(value) == value:
+        pick["reflection"] = private_text(value.strip())[:180]
+    return life_social.prepare(pick, output, activity, tools)
+
+
+def compare(previous, text, purpose):
+    def grams(body):
+        body = re.sub(r"\s+", "", body.casefold())
+        return Counter(body[i:i+5] for i in range(max(1, len(body)-4)))
+    left, right = grams(previous), grams(text)
+    similarity = round(200 * sum((left & right).values()) / (sum(left.values()) + sum(right.values())), 1)
+    change = ("unchanged" if previous == text else "proofread" if purpose == "proofread" else
+              "similar" if similarity >= 90 else "changed")
+    return dict(similarity=similarity, change=change)
+
+
+READ = {"read_personal_file", "fetch_content", "private_read"}
+SEARCH = {"search_web", "smart_search_web", "advanced_search_web", "search_text"}
+EDIT = {"save_personal_file", "patch_text_file", "append_text_file"}
+RESEARCH = READ | SEARCH | {"run_project", "calculate"}
+MATCH = {
+    "experiment": {"run_project"},
+    "plan": {"create_my_plan", "reschedule_my_plan", "cancel_my_plan"},
+    "organize": EDIT | {"create_personal_folder", "move_personal_file"},
+    "read": READ,
+    "research": RESEARCH,
+    "explore": RESEARCH | {"list_personal_files"},
+    "observe": RESEARCH | {"get_current_time", "list_personal_files", "list_my_plans"},
+    "create": EDIT,
+    "proofread": EDIT | READ,
+    "social": set(),
+    "companion": set(),
+    "think": {"calculate"},
+}
+
+
+def evidence(pick, writing, papers, outcome):
+    """Step and ordinal address the exact reasoning.tools entry, including old receipts."""
+    tools = []
+    for seq, result in ((0, pick), (2, writing)):
+        for index, item in enumerate(result.get("reasoning", {}).get("tools", ())):
+            tools.append(dict(step=seq, index=index, tool=item["tool"], ok=item.get("ok") is True,
+                              reason=item.get("reason"), replay=bool(item.get("replay")),
+                              outcome=item.get("outcome") or ("succeeded" if item.get("ok") else
+                                      "duplicate_stopped" if item.get("reason") == "no_progress_finish_task"
+                                      else "result_unknown" if item.get("reason") == "personal_result_unknown"
+                                      else "failed")))
+    result = dict(purpose=pick.get("purpose", "rest" if pick.get("choice") == "rest" else "unspecified"),
+                  actions=tools, sources=papers)
+    failures = [t for t in tools if not t["ok"]]
+    skipped = pick.get("querySkipped") or pick.get("exchangeSkipped")
+    if skipped:
+        result["skipped"] = skipped
+    if outcome in ("saved", "activity", "shelve", "abandon", "rest"):
+        if pick.get("exchange"):
+            result["exchange"] = pick["exchange"]
+        if outcome == "saved" and writing.get("comparison"):
+            result.update(writing["comparison"])
+    confirmed = (papers or len(tools) > len(failures) or result.get("exchange")
+                 or outcome in ("saved", "shelve", "abandon"))
+    purpose = result["purpose"]
+    successful = {t["tool"] for t in tools if t["ok"]}
+    matched = (purpose not in MATCH or successful.intersection(MATCH[purpose])
+               or (purpose in ("read", "research", "explore", "observe") and papers)
+               or (purpose in ("create", "proofread") and outcome == "saved")
+               or (purpose == "social" and result.get("exchange")))
+    if not matched and confirmed:
+        result["skipped"] = skipped or "purpose_unconfirmed"
+    if any(t["outcome"] == "result_unknown" for t in failures):
+        status = "unknown"
+    elif failures or result.get("skipped") or outcome in ("source_unavailable", "draft_rejected", "decision_rejected", "context_exceeded"):
+        status = "partial" if confirmed else "unfinished"
+    elif confirmed:
+        status = "confirmed"
+    elif outcome == "rest" or result["purpose"] == "rest":
+        status = "rest"
+    else:
+        status = "idea"
+    result["status"] = status
+    if pick.get("reviewFocus") in FOCUS[1:]:
+        result["reviewFocus"] = pick["reviewFocus"]
+    return result
+
+
+def reflection(item, outcome):
+    """A receipt can support a result, never the narrator's explanation for it."""
+    if item["status"] == "rest":
+        return "本期選擇休息，沒有產生新稿。"
+    parts = []
+    if outcome == "saved":
+        parts.append("已保存新稿")
+    if item["actions"]:
+        parts.append(f"本期工具成功 {sum(t['ok'] for t in item['actions'])} / {len(item['actions'])}")
+    if item["sources"]:
+        parts.append(f"取得 {len(item['sources'])} 筆文獻資料")
+    if item.get("exchange"):
+        parts.append("有交流紀錄")
+    if item.get("skipped") == "purpose_unconfirmed":
+        parts.append("目前證據不足以確認本期目的已達成")
+    elif item["status"] in ("unfinished", "unknown", "partial"):
+        parts.append("仍有未確認的結果")
+    elif item["status"] == "idea":
+        parts.append("尚無可確認的行動")
+    if item.get("change") in ("similar", "unchanged"):
+        parts.append("與前稿相近，進展待確認")
+    focus = {"reconsider": "想重新思考", "deepen": "想繼續深入", "verify": "想再驗證",
+             "pause": "想先放一放", "change_direction": "想換個方向"}
+    if item.get("reviewFocus") in focus:
+        parts.append(focus[item["reviewFocus"]])
+    return "，".join(parts) + "。" if parts else ""
+
+
+def display_decision(job, step):
+    # Only the decoded view changes. Raw fields remain available as attributed writing.
+    pick = step["result"]
+    if step["state"] != "done" or not pick.get("choice"):
+        return
+    notes = {k: pick[k] for k in ("reason", "reflection", "question") if pick.get(k)}
+    if notes:
+        job["authoredNotes"] = dict(source="model", verified=False, **notes)
+    item = job["experience"]
+    pick.update(reason="自主選擇", question="")
+    if "reflection" in pick:
+        pick["reflection"] = item.get("reflection", "")
+
+
+def companion_result(item, reason):
+    item["companion"] = reason
+    if item["status"] == "idea":
+        item["status"] = "cue_queued" if reason == "queued" else "suppressed"
+
+
+def detail(steps, outcome):
+    choose, read, write, _ = steps
+    papers = [dict(step=1, source=p["ref"], label=p.get("label"))
+              for p in read["result"].get("items", ())] if read["state"] == "done" else []
+    result = evidence(choose["result"], write["result"], papers, outcome)
+    if not outcome:
+        result["status"] = "unfinished"
+    else:
+        result["reflection"] = reflection(result, outcome)
+    requests = [r for s in steps for r in s["result"].get("reasoning", {}).get("requests", ())
+                if isinstance(r.get("eval_ns"), int) and r["eval_ns"] > 0 and type(r.get("output_tokens")) is int]
+    if requests:
+        result["evalPerSecond"] = round(sum(r["output_tokens"] for r in requests)*1e9 /
+                                        sum(r["eval_ns"] for r in requests), 2)
+    return result
+
+
+def timeline(db, actor, cutoff="", *, limit=120):
+    """No transcripts, request payloads, raw errors, model or billing details."""
+    rows = db.execute("""
+        SELECT j.id,j.updated,j.outcome,c.result,c.error,w.error,r.error,
+            json_extract(w.result,'$.reasoning.tools'),json_extract(w.result,'$.comparison'),
+            json_extract(w.result,'$.citations'),
+            json_extract(f.result,'$.revision'),json_extract(c.result,'$.topicId'),
+            (SELECT reason FROM events WHERE job=j.id AND kind='companion' LIMIT 1),
+            (SELECT json_group_array(json_extract(value,'$.ref')) FROM json_each(r.result,'$.items')
+              WHERE r.state='done')
+        FROM jobs j JOIN steps c ON c.job=j.id AND c.seq=0
+        JOIN steps r ON r.job=j.id AND r.seq=1 AND r.actor=c.actor
+        JOIN steps w ON w.job=j.id AND w.seq=2 AND w.actor=c.actor
+        JOIN steps f ON f.job=j.id AND f.seq=3 AND f.actor=c.actor
+        WHERE j.mode='explore' AND j.state='completed' AND c.actor=? AND j.actors=json_array(c.actor)
+          AND (?='' OR date(j.updated/1000,'unixepoch','localtime')<=?)
+        ORDER BY j.updated DESC,j.rowid DESC LIMIT ?""", (actor, cutoff, cutoff, limit))
+    for key, at, outcome, raw, ce, we, re_, tools, comparison, citations, revision, topic, companion, refs in rows:
+        pick = decode(raw or "{}")
+        writing = dict(reasoning=dict(tools=decode(tools or "[]", list)), comparison=decode(comparison or "{}"))
+        item = evidence(pick, writing, [dict(step=1, source=ref) for ref in decode(refs, list)], outcome)
+        item.update(job=key, at=at, outcome=outcome, topicId=topic, revision=revision,
+                    saved=bool(revision and outcome == "saved"), toolEvents=len(item["actions"]))
+        if revision and outcome == "saved":
+            item["work"] = dict(step=2, kind="creative" if pick.get("purpose") == "create" else "authored",
+                                citations=decode(citations or "[]", list))
+        if companion:
+            companion_result(item, companion)
+        if ce or we or re_:
+            item["error"] = ce or we or re_
+        item["reflection"] = reflection(item, outcome)
+        yield item
+
+
+def review(db, actor, cutoff=""):
+    periods = list(timeline(db, actor, cutoff))
+    if not periods:
+        return {}
+    recent = [dict(item, actions=item["actions"][-5:], sources=item["sources"][:2]) for item in periods[:5]]
+    interests = []
+    for item in periods:
+        if item["topicId"] and (not interests or item["topicId"] != interests[-1]["topicId"]):
+            interests.append({k:item[k] for k in ("job", "topicId", "purpose", "at")})
+            if len(interests) == 4:
+                break
+    # Keep knowledge attributable even when reading ended without a manuscript.
+    knowledge = []
+    for item in periods:
+        if not item["sources"]:
+            continue
+        row = db.execute("""SELECT json_extract(result,'$.items') FROM steps
+                            WHERE job=? AND seq=1 AND phase='read' AND actor=? AND state='done'""",
+                         (item["job"], actor)).fetchone()
+        if row:
+            paper = decode(row[0], list)[0]
+            knowledge.append(dict(job=item["job"], step=1, source=paper["ref"],
+                                  title=paper.get("title", "")[:160], level=paper.get("level", "metadata"),
+                                  abstractExcerpt=paper.get("abstract", "")[:240]))
+        if len(knowledge) >= 3:
+            break
+    # Aggregate beyond the prompt window without copying private texts. Each group
+    # has a concrete journal anchor, even for older topics outside rotation.
+    months = db.execute("""
+        WITH activity AS (
+            SELECT strftime('%Y-%m', j.updated/1000, 'unixepoch', 'localtime') AS month,
+                   j.id, j.outcome, j.updated, j.rowid AS ordinal,
+                   (j.outcome='rest' OR (j.outcome='activity' AND
+                    coalesce(json_extract(c.result,'$.purpose')='rest',0))) AS rest
+            FROM jobs j JOIN steps c ON c.job=j.id AND c.seq=0
+            WHERE j.mode='explore' AND j.state='completed' AND c.actor=? AND j.actors=json_array(c.actor)
+              AND (?='' OR date(j.updated/1000,'unixepoch','localtime')<=?)
+        ), ranked AS (
+            SELECT *,row_number() OVER (PARTITION BY month ORDER BY updated DESC,ordinal DESC) AS position
+            FROM activity
+        )
+        SELECT month,count(*),sum(outcome='saved'),sum(rest),sum(outcome='activity' AND NOT rest),
+               max(CASE WHEN position=1 THEN id END) FROM ranked GROUP BY month ORDER BY month DESC LIMIT 12
+        """, (actor, cutoff, cutoff))
+    archive = [dict(month=m, periods=count, revisions=saved, rest=rest, nonDraft=activity, lastJob=job)
+               for m, count, saved, rest, activity, job in months]
+    return dict(months=archive, knowledge=knowledge, periods=len(periods), since=periods[-1]["at"], outcomes=dict(Counter(p["outcome"] for p in periods)),
+                latest=recent, interests=interests,
+                unresolved=[dict(job=p["job"], status=p["status"], reason=p.get("error") or p.get("skipped")
+                                 or next((a["reason"] for a in p["actions"] if not a["ok"]), None))
+                            for p in periods if p["status"] in ("unfinished", "partial", "unknown")][:4],
+                reflections=[dict(job=p["job"], thought=p["reflection"]) for p in periods if p.get("reflection")][:4])
+
+
+def snapshot(j, state):
+    # lastVisit contains the private decision used by the scheduler's loop check.
+    state.pop("lastVisit", None)
+    history = {row["id"]:row for row in state["history"]}
+    for period in timeline(j.db, state["actor"]):
+        if period["job"] in history:
+            history[period["job"]].update(experience=period, reason=period["reflection"])
+    state["sharedLife"] = life_social.exchanges(j.db, state["actor"])[:12]
+    return state

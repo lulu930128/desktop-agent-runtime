@@ -7,6 +7,7 @@ from decimal import Decimal, localcontext
 import operator
 from copy import copy
 import re
+from sqlite3 import IntegrityError
 from urllib.parse import urlsplit
 from dataclasses import replace
 import json
@@ -83,6 +84,14 @@ def mutation_key(actor, name, args):
     # Windows treats alternate case and separators as the same move target.
     return digest([actor, name, {k: ntpath.normcase(v) if k in {"path", "destination"}
                                  and isinstance(v, str) else v for k, v in args.items()}])
+
+
+def replay_personal(receipt):
+    outcome = receipt.get("outcome")
+    if outcome is None:
+        outcome = ("succeeded" if receipt["ok"] else "result_unknown"
+                   if receipt.get("reason") == "personal_result_unknown" else "failed")
+    return dict(receipt, replay=True, outcome="duplicate_stopped" if outcome == "failed" else outcome)
 
 
 class PersonalTurn:
@@ -169,7 +178,14 @@ class PersonalTurn:
                   "encoded in a string. Use actor-relative parser paths only. Never publish or quote personal "
                   "data. Finish any public lookups before private reads; leave publicQuery empty after a private read.")
         if "patch_text_file" in self.names:
-            signatures += ". Use the sha256 returned from a read for append or unique literal patch"
+            signatures += (". Use the sha256 returned from a read for append or unique literal patch")
+        if self.lab and "list_personal_files" in self.names:
+            signatures += (". List with an empty path first, then use the entries' path values to navigate. "
+                           "For an older revision use <topic ID>/<revision ID>.md. An address starting with "
+                           "your display folder (Kuro/ or Yuki/) is a display address. "
+                           "Old revisions are read-only; save a working copy in another folder. "
+                           "Use the receipt's reason and hint to fix a failed call. If outcome is result_unknown, "
+                           "inspect current files or the original receipt before deciding what to do next")
         if "run_project" in self.names:
             signatures += lab_runner.PROMPT
         if "calculate" in self.names:
@@ -193,41 +209,51 @@ class PersonalTurn:
                 'If no file operation is useful, return the final contribution immediately.')
 
     async def call(self, name, args, *, ordinal=0):
+        failure = lab_tools.failure
         if not isinstance(name, str) or name not in self.names:
-            return dict(ok=False, reason="tool_unavailable")
+            return failure("tool_unavailable")
         if name in life_calendar.FIELDS:
             identity = f"{OWNER}::{name}"
             if not self.scope.allows(identity,args) or not ToolPolicy.load_default().check(identity,args).allowed:
-                return dict(ok=False, reason="tool_disabled")
+                return failure("tool_disabled")
             return life_calendar.call(self.journal,self.step,name,args)
         if not isinstance(args, dict) or set(args) != set(ARGUMENTS[name]) or not all(isinstance(v, str) for v in args.values()):
-            return dict(ok=False, reason="invalid_arguments")
+            return failure("invalid_arguments")
         step = self.step
         if name == "calculate":
             try:
-                return dict(ok=True, result=calculate(args["expression"].strip()))
+                return dict(ok=True, outcome="succeeded", result=calculate(args["expression"].strip()))
             except (ValueError, SyntaxError, ArithmeticError):
-                return dict(ok=False, reason="invalid_expression")
+                return failure("invalid_expression")
         owner = WEB if name in PUBLIC else OWNER
+        personal_file = self.lab and name in lab_tools.WIRE
+        if personal_file:
+            refusal = lab_tools.prepare_file(step["actor"], name, args)
+            if refusal:
+                return refusal
         if name in PUBLIC and name != "get_current_time" and self.private_seen:
-            return dict(ok=False, reason="private_context")
+            return failure("private_context")
         if name in SEARCH:
             from ..mcpp.privacy import safe_text
-            query = args[SEARCH[name][0]]
-            if safe_text(query) != query or re.search(r"\d{7}|\b(?:password|secret|token|api key)\b", query, re.I):
-                return dict(ok=False, reason="invalid_public_keywords")
-            if not (query.isprintable() and 0 < len(query) <= 96 and query[0].isalpha()
-                    and all(c.isalnum() or c in " -" for c in query)):
-                return dict(ok=False, reason="invalid_public_keywords")
+            key = SEARCH[name][0]
+            query = args[key]
+            if len(query) > 256 or not query.isprintable() or not all(c.isalnum() or c in " -" for c in query):
+                return failure("invalid_public_keywords")
+            query = " ".join(query.split())
+            if (not 0 < len(query) <= 96 or not query[0].isalpha()
+                    or re.search(r"\d{7}|\b(?:password|secret|token|api[- ]key)\b", query, re.I)
+                    or safe_text(query) != query):
+                return failure("invalid_public_keywords")
+            args = {key: query}
         if name == "fetch_content":
             try:
                 url = urlsplit(args["url"])
                 if (url.scheme != "https" or not url.hostname or url.username is not None
                         or url.port not in (None, 443) or len(args["url"]) > 2048
                         or args["url"] not in self.public_links):
-                    return dict(ok=False, reason="unknown_public_link")
+                    return failure("unknown_public_link")
             except ValueError:
-                return dict(ok=False, reason="invalid_arguments")
+                return failure("invalid_arguments")
         grant = lab_tools.GRANTS.get(name, name)
         identity = f"{owner}::{grant}"
         operation = "personal:" + digest([step["job"], step["seq"], mutation_key(step["actor"], name, args)])
@@ -256,20 +282,22 @@ class PersonalTurn:
 
         reason = denied()
         if reason:
-            return dict(ok=False, reason=reason)
+            return failure(reason)
         write = name not in READ
         if name in RUN:
             self.private_seen = True
         if write:
             prior = self.journal.receipt(operation)
             if prior["found"]:
-                return dict(prior["receipt"], replay=True)
+                return replay_personal(prior["receipt"])
         if name in RUN:
             self.journal.reserve_personal(operation, experiment=dict(
                 job=step["job"], seq=step["seq"], actor=step["actor"], project=args["project"]))
             if self.pet_activity:
                 self.pet_activity.active(step["actor"], "experiment")
             receipt = await lab_runner.execute(step["actor"], **args, guard=denied)
+            if "outcome" not in receipt:
+                receipt = dict(receipt, outcome="succeeded" if receipt["ok"] else "failed")
             self.journal.finish_personal(operation, receipt)
             if self.pet_activity:
                 from .pet_activity import PHASES
@@ -281,32 +309,51 @@ class PersonalTurn:
             self.client.history_scope = (step["actor"], "", "")
             await self.stack.enter_async_context(self.client)
 
+        reserved = False
+        duplicate = None
+
         def reserve():
+            nonlocal reserved, duplicate
             reason = denied()
             if not reason and write:
-                self.journal.reserve_personal(operation)
+                prior = self.journal.receipt(operation)
+                if not prior["found"]:
+                    try:
+                        self.journal.reserve_personal(operation)
+                        reserved = True
+                    except IntegrityError:
+                        prior = self.journal.receipt(operation)
+                        if not prior["found"]:
+                            raise
+                if prior["found"]:
+                    duplicate = replay_personal(prior["receipt"])
+                    return "duplicate_stopped"
             return reason
 
         if name in SERVICES:
             return await lab_tools.read(self, self.client, args, name == "describe_read", denied)
         wire = name
-        if self.lab and name in lab_tools.WIRE:
+        if personal_file:
             owner, wire = lab_tools.PERSONAL, lab_tools.WIRE[name]
+            if not write:
+                self.private_seen = True
         result = await self.client.call_tool(owner, wire, args, expected_read_only=not write, dispatch_guard=reserve)
+        if duplicate is not None:
+            return duplicate
         ok = result.status == "succeeded" and result.result_received and not result.is_error
-        if write and result.may_have_executed and not result.result_received:
-            return dict(ok=False, reason="personal_result_unknown")
-        receipt = dict(ok=ok)
-        if not ok:
-            receipt["reason"] = result.reason_code or "tool_failed"
-        if write and self.journal.receipt(operation)["found"]:
+        if personal_file or not ok:
+            receipt = lab_tools.file_result(result, name, args) if ok else lab_tools.failed_result(result, write=write)
+            if reserved and receipt["outcome"] != "result_unknown" and self.journal.receipt(operation)["found"]:
+                stored = {k: v for k, v in receipt.items() if k not in {"result", "path"}}
+                self.journal.finish_personal(operation, stored)
+            return receipt
+        receipt = dict(ok=True, outcome="succeeded")
+        if reserved and self.journal.receipt(operation)["found"]:
             self.journal.finish_personal(operation, receipt)
         # File contents, names and provider tool transcripts stay in this actor's model call.
         view = result.model_text()
         if ok and name in SEARCH:
             self.public_links.update(re.findall(r'https://[^\s"<>]+', view))
-        if ok and self.lab and name in {"read_personal_file","search_text","list_personal_files"}:
-            self.private_seen = True
         if ok and name == "read_personal_file":
             try:
                 data = json.loads(view)
@@ -314,10 +361,8 @@ class PersonalTurn:
                 data = None
             if isinstance(data, dict) and isinstance(data.get("text"), str):
                 view = data["text"]
-                if self.lab:
-                    receipt["sha256"] = data.get("sha256")
             else:
-                return dict(ok=False, reason="personal_read_incomplete", preview=view)
+                return failure("personal_read_incomplete", "failed")
         if owner == WEB and len(view) > 4600:
             view = view[:4600] + "\n[partial web evidence]"
         return dict(receipt, result=view)

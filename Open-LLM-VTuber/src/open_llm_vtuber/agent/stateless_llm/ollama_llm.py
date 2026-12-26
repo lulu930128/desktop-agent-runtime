@@ -254,7 +254,7 @@ class OllamaLLM(AsyncLLM):
                                and type(m.get("size_vram")) is int)
                 self.other_vram = occupied
             return next((m for m in models if m.get("name") == self.model), None)
-        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
             return {}
 
     async def _ollama_stream(self, messages, system, tools, row, turn=None):
@@ -470,6 +470,8 @@ class OllamaLLM(AsyncLLM):
                        messages=([dict(role="system", content=system)] if system else []) + list(messages),
                        truncate=False, shift=False)
         row["route"] = "ollama"
+        if "num_ctx" in options:
+            row["requested_context"] = options["num_ctx"]
         if row["mapped"] is not None:
             payload["think"] = row["mapped"]
         invalid = ProviderFailure("本機研究模型未回傳完整結果。", "local_response")
@@ -479,8 +481,15 @@ class OllamaLLM(AsyncLLM):
                 json=payload, timeout=self.client.timeout,
             )
             row["sent"] = row["mapped"]
+            row["http_status"] = reply.status_code
             data = reply.json()
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            row.update(status="rejected", ollama_error="connection_before_dispatch")
+            failure = ProviderFailure("本機研究模型連線未建立。", "connection")
+            failure.model_rejected = True
+            return failure
         except httpx.HTTPError:
+            row["ollama_error"] = "delivery_unknown"
             return ProviderFailure("本機研究模型連線中斷。", "connection")
         except (ValueError, RecursionError):
             return invalid
@@ -489,6 +498,8 @@ class OllamaLLM(AsyncLLM):
         # Only an explicit pre-generation rejection permits shrinking and resubmitting.
         # A length stop may have consumed tokens. Never persist the provider's raw error.
         error = data.get("error")
+        if error:
+            local_error(row, data)
         if (reply.status_code == 400 and isinstance(error, str)
                 and not any(k in data for k in ("message", "done_reason", "eval_count", "prompt_eval_count"))
                 and re.fullmatch(r"request \(\d+ tokens\) exceeds the available context size "
@@ -507,6 +518,15 @@ class OllamaLLM(AsyncLLM):
             return invalid
         row["status"] = "completed"
         self._metrics(row, data)
+        row["prompt_eval_ns"] = count(data.get("prompt_eval_duration"))
+        if data.get("model") == self.model:
+            row["reported_model"] = self.model
+        if "num_ctx" in options and row.get("reported_model") == self.model:
+            loaded = await self.running_model()
+            if loaded:
+                for key in ("size", "size_vram", "context_length"):
+                    if type(loaded.get(key)) is int:
+                        row[key] = loaded[key]
         return message["content"]
 
     def __del__(self):
