@@ -65,6 +65,8 @@ class QtScheduleDelivery(QObject):
     def _deliver(self):
         error = ""
         try:
+            if self.stopped.is_set():
+                return
             claim = self.controller.schedule_notification_action({"action": "claim"})
             delivery = claim.get("delivery")
             if not delivery or self.stopped.is_set():
@@ -115,7 +117,7 @@ class QtScheduleDelivery(QObject):
         if error:
             self.log(error)
 
-    def stop(self):
+    def begin_stop(self):
         self.stopped.set()
         self.timer.stop()
         request = self.pending
@@ -123,6 +125,14 @@ class QtScheduleDelivery(QObject):
             with request.lock:
                 request.cancelled = True
                 request.done.set()
+
+    def drain(self):
         if self.worker is not None:
             # Claim/authorize/ack use bounded HTTP; never wait for Qt callbacks.
             self.worker.join(timeout=3.5)
+            return not self.worker.is_alive()
+        return True
+
+    def stop(self):
+        self.begin_stop()
+        return self.drain()

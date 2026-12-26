@@ -74,13 +74,33 @@ class KuroQtLauncherWindow(QMainWindow):
         self.status_timer.timeout.connect(self.work_web_candidate.owner_port.refresh_data)
         self.status_timer.timeout.connect(self.chat_client.expire_history_request)
         self.status_timer.timeout.connect(self._ensure_desktop_entry)
+        self.status_timer.timeout.connect(self._observe_activity)
         self.status_timer.start(2500)
         self.runtime_timer = QTimer(self)
-        self.runtime_timer.timeout.connect(lambda: self._run_task("runtime-reconcile", self.controller.reconcile_runtime, quiet=True))
+        self.runtime_timer.timeout.connect(self._reconcile)
         self.runtime_timer.start(10000)
         # Original renderer owns its initial getState/getData. No duplicate
         # profile/history/Memory/Today initialization or hidden Widget fallback.
         self._schedule_startup_auto_start()
+
+    def _observe_activity(self):
+        if self._cleanup_done:
+            return
+        port = self.work_web_candidate.owner_port
+        primary = self.chat_client
+        agents = port.agents
+        self.controller.lifecycle.activity = dict(
+            uid=primary.client_uid if primary.history_ready else "",
+            occupied=primary.primary_occupied is True,
+            paused=self.chat_auto_connect_paused,
+            busy=bool(agents.pending or port.broker.mutation_pending or port.broker.uncertain
+                      or port.devices.running or any(agents.working.values())
+                      or any(v.activity() not in ("idle", "offline", "interrupted")
+                             for v in agents.views.values())))
+
+    def _reconcile(self):
+        self._observe_activity()
+        self._run_task("runtime-reconcile", self.controller.reconcile_runtime, quiet=True)
 
     def _apply_lifecycle_status(self, status) -> None:
         if self._cleanup_done: return
@@ -90,6 +110,7 @@ class KuroQtLauncherWindow(QMainWindow):
 
     def _start_notification_delivery(self) -> None:
         self.schedule_delivery = QtScheduleDelivery(self.controller, self.tray, self._append_log, self)
+        self.controller.schedule_delivery = self.schedule_delivery
         self.schedule_delivery.start()
 
     def _run_web_task(self, name, fn) -> None:
@@ -231,10 +252,16 @@ class KuroQtLauncherWindow(QMainWindow):
         if self._cleanup_done:
             return
         self.explicit_quitting = True
+        delivery = getattr(self, "schedule_delivery", None)
+        if delivery is not None:
+            delivery.begin_stop()
         self._cleanup_done = True
         if self.work_web_candidate is not None:
             self.work_web_candidate.shutdown_candidate()
-        for name in ("status_timer", "runtime_timer", "schedule_delivery", "activation_timer"):
+        if delivery is not None and delivery.stop() is False:
+            self._append_log("Notification receipt still pending; waiting before Core shutdown.")
+            delivery.worker.join()
+        for name in ("status_timer", "runtime_timer", "activation_timer"):
             resource = getattr(self, name, None)
             if resource is not None:
                 resource.stop()

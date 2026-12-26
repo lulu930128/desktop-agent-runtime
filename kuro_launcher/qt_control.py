@@ -60,6 +60,8 @@ def observe(c):
                                pet=pet_enabled(SETTINGS)),
                   phase=life.phase, restartRequired=life.revision != life.disk_revision,
                   voice=life.voice.get("state", "unknown"), inference="unknown", playback="unknown")
+    result["health"] = life.snapshot()["units"]
+    result["handshakes"] = []
     if not life.lock.acquire(blocking=False):
         return dict(result, state="starting" if life.phase == "starting" else "unknown",
                     reason="lifecycle_busy")
@@ -77,10 +79,16 @@ def observe(c):
             report = http_get_json(c.llm_launcher_endpoint("/launcher/status"), timeout=1)
             if report.get("ok") and report.get("backend_pid") == pids["llm"]:
                 llm = report
+                result["handshakes"] = [row["agent_id"] for row in report.get("agents", ())
+                                        if row.get("status") == "ready" and row.get("client_uid")]
         except Exception:
             pass  # A timeout is unknown. Never infer the child revision from this process.
+    checks["llm"] = bool(llm and llm.get("default_conf_uid") and isinstance(llm.get("agents"), list))
+    if mail_enabled(cfg):
+        checks["mail"] = bool(pids["mail"] and c.mail_poller_runtime.boot_revision(pids["mail"])
+                              and result["health"].get("mail", {}).get("cadence") != "overdue")
     result["bridge"] = bridge_status(cfg, pids["bridge"])
-    checks["bridge"] = result["bridge"]["contract"]
+    checks["bridge"] = result["bridge"]["contract"] or "bridge" in life.suppressed
     if cfg.core_enabled:
         try:
             ready=c.core_runtime.ready()
@@ -112,17 +120,22 @@ def observe(c):
             if pids["pet"]:
                 shell = status
             renderer = status.get("renderer") or {}
-            pet = ("ready" if pids["pet"] and renderer.get("available") is True
-                   and renderer.get("wsConnected") is True else "degraded")
+            from .runtime_health import presentations
+            result["presentations"] = presentations(getattr(c, "desktop_agents", {}), status, llm)
+            good = (all(item["ready"] for item in result["presentations"].values())
+                    if result["presentations"] else renderer.get("available") is True and renderer.get("wsConnected") is True)
+            pet = "ready" if pids["pet"] and good else "degraded"
         except Exception:
             pet = "unknown"
-    checks["pet"] = pet == ("ready" if result["desired"]["pet"] else "stopped")
+    agents = getattr(c, "desktop_agents", {})
+    headless = bool(agents) and all(spec.headless for spec in agents.values())
+    checks["pet"] = pet == ("ready" if result["desired"]["pet"] and not headless else "stopped")
     disabled = set()
     if not cfg.core_enabled:
         disabled.add("core")
     if not mail_enabled(cfg):
         disabled.add("mail")
-    if not result["desired"]["pet"] and not shell:
+    if (not result["desired"]["pet"] or headless) and not shell:
         disabled.update(("pet", "presentation"))
     disk = inventory(cfg.root)
     version = adoption(life.boot_inputs, disk, llm=llm, core=core, pet=shell, bridge=result["bridge"],
@@ -169,7 +182,8 @@ def desktop_status(port):
     """Owner-local diagnostics. No messages, filenames, prompts or tool arguments."""
     status = port.agents.status()
     keys = ("id", "ready", "active", "state", "paused", "unread", "working",
-            "visible", "presentation", "petState", "headless", "model", "project", "local")
+            "visible", "presentation", "petState", "headless", "model", "project", "local",
+            "connected", "handshake", "rendererReady", "petConnected", "modelReady")
     actors = [{key: item.get(key) for key in keys} for item in status["agents"]]
     today = getattr(port, "today_status", None)
     return dict(bundle=RELEASE_PIN.fingerprint, agents=actors, count=len(actors),
@@ -320,6 +334,19 @@ class DesktopControl:
                              projectMatch=bool(project and chat.active_project_id == project.project_id))
         if getattr(port, "agents", None):
             value["desktop"] = dict(desktop_status(port), taskbar=bool(getattr(self.w, "taskbar_panel", False)))
+            sessions = value.pop("handshakes", None)
+            if sessions is not None:
+                for item in value["desktop"]["agents"]:
+                    item["handshake"] = item["handshake"] and item["id"] in sessions
+                    item["ready"] = item["ready"] and item["handshake"]
+                value["desktop"]["ready"] = sum(bool(a["ready"]) for a in value["desktop"]["agents"])
+            if "checks" in value:
+                value["checks"]["agents"] = value["desktop"]["ready"] == value["desktop"]["count"]
+            for item in value["desktop"]["agents"]:
+                sample = value.get("presentations", {}).get(item["id"])
+                if sample:
+                    item.update({k:v for k,v in sample.items() if k != "ready"})
+            value.pop("presentations", None)
         connected = all(value["chat"].values())
         state, reason = classify(value, connected, "start-profile" in self.w._lifecycle_tasks,
                                  self.c.lifecycle.closing)
@@ -331,14 +358,24 @@ class DesktopControl:
             return
         self.stopping = self.c.lifecycle.closing = True
         self.c.lifecycle.desired_running = False
+        delivery = getattr(self.w, "schedule_delivery", None)
+        if delivery is not None:
+            delivery.begin_stop()
 
         def close():
+            if delivery is not None and delivery.drain() is False:
+                return dict(error="delivery_pending")
             with self.c.lifecycle.lock:
                 tracked = record_exit(self.c, (self.last or {}).get("id"))
                 self.c.close()
             return dict(cleaned=True, tracked=tracked)
 
         def finish(result):
+            if result.get("error") == "delivery_pending":
+                # Keep the shutdown fence and original caller while the single
+                # in-flight receipt settles. Never initiate another claim.
+                QTimer.singleShot(100, self.w, lambda: self.worker(close, finish))
+                return
             if not result.get("cleaned"):
                 self.stopping = False
                 self.c.log("Desktop cleanup failed. Retained owned handles for retry.")

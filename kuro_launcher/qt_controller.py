@@ -1533,11 +1533,13 @@ class QtLauncherController:
             if getattr(self.lifecycle, "closing", False):
                 raise RuntimeError("owner_stopping")
             if self._stop_bridge_impl():
+                self.lifecycle.suppressed.add("bridge")
                 self.log(f"[{log_ts()}] 已停止自有 Bridge。")
                 return
             if port_is_open(self.cfg.bridge_host, self.cfg.bridge_port):
                 raise RuntimeError("Bridge listener is unverified; no owned process to stop.")
             self.log(f"[{log_ts()}] 正在啟動 Bridge...")
+            self.lifecycle.suppressed.discard("bridge")
             self._ensure_bridge_on_start()
 
     def restart_bridge(self) -> None:
@@ -1545,6 +1547,7 @@ class QtLauncherController:
             if getattr(self.lifecycle, "closing", False):
                 raise RuntimeError("owner_stopping")
             stopped = self._stop_bridge_impl()
+            self.lifecycle.suppressed.discard("bridge")
             if not stopped and port_is_open(self.cfg.bridge_host, self.cfg.bridge_port):
                 raise RuntimeError("Bridge listener is unverified; restart requires an owned process.")
             for _ in range(10):
@@ -1613,15 +1616,9 @@ class QtLauncherController:
             self.lifecycle.check_inputs(scanned)
             if self.cfg.tts_mode == 'central':
                 self._check_voice_capability()
-            if resolved and self.lifecycle.desired_running and not self.lifecycle.snapshot()['restartRequired']:
-                running = port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2)
-                if not running and self.lifecycle.phase != 'starting':
-                    if self.lifecycle.phase == 'ready':
-                        self.lifecycle.record('failed', '對話服務已退出')
-                    try:
-                        self.start_profile(_automatic=True)
-                    except Exception:
-                        pass  # start_profile records the bounded failure for the UI and log.
+            if resolved and self.lifecycle.desired_running and not self.lifecycle.closing:
+                from .runtime_health import reconcile
+                reconcile(self)
             return self.lifecycle.snapshot()
         finally:
             self.lifecycle.lock.release()

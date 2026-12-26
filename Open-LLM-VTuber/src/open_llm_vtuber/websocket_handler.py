@@ -76,6 +76,10 @@ class WSMessage(TypedDict, total=False):
     display_text: Optional[dict]
 
 
+class PrimaryOccupied(ValueError):
+    """A second frontend must wait for the current owner's normal disconnect."""
+
+
 class WebSocketHandler:
     """Handles WebSocket connections and message routing"""
 
@@ -96,6 +100,7 @@ class WebSocketHandler:
         self.pending_history_bootstrap: Dict[str, bool] = {}
         self.primary_outputs: Dict[str, PrimaryConversationOutput] = {}
         self._connecting_roles: Dict[str, str] = {}
+        self._pet_initialized = set()
         self._history_replies: dict[str, dict[str, tuple[str, dict]]] = {}
         self._message_handlers = self._init_message_handlers()
         from .desktop_sessions import DesktopSessions
@@ -447,6 +452,8 @@ class WebSocketHandler:
             "ok": True,
             "connected_client_count": len(connected_clients),
             "agents": self.desktop.status(),
+            "initialized_presentations": sorted({actor for uid, actor in self.desktop.pet_actors.items()
+                                                 if uid in self._pet_initialized and uid in self.client_connections}),
             "agent_work": self.desktop.workspace.status(),
             "connected_client_uids": connected_clients,
             "client_roles": {
@@ -886,7 +893,7 @@ class WebSocketHandler:
             if (role == "qt-primary" and (controllable or connecting & {"frontend", "qt-primary"})) or (
                 role == "frontend" and ("qt-primary" in self.client_roles.values() or "qt-primary" in connecting)
             ):
-                raise ValueError("Canonical Qt conversation frontend is exclusive.")
+                raise PrimaryOccupied("Canonical Qt conversation frontend is exclusive.")
             if role == "pet-presentation":
                 self.desktop.bind_pet(client_uid, agent_id)
                 self.client_connections[client_uid] = websocket
@@ -918,6 +925,9 @@ class WebSocketHandler:
                 f"role={self.client_roles.get(client_uid, 'frontend')}"
             )
 
+        except PrimaryOccupied:
+            # No session was registered. Never touch the incumbent's context.
+            raise
         except Exception as e:
             logger.error(
                 f"Failed to initialize connection for client {client_uid}: {e}"
@@ -1142,6 +1152,7 @@ class WebSocketHandler:
 
     async def handle_disconnect(self, client_uid: str) -> None:
         """Handle client disconnection"""
+        self._pet_initialized.discard(client_uid)
         await self.desktop.detach(client_uid)
         context = self.client_contexts.get(client_uid)
         reviews = getattr(getattr(context, "tool_executor", None), "reviews", None)
@@ -1557,6 +1568,9 @@ class WebSocketHandler:
                 }
             )
         )
+
+        if self.client_roles.get(client_uid) == "pet-presentation":
+            self._pet_initialized.add(client_uid)
 
     async def _handle_heartbeat(
         self, websocket: WebSocket, client_uid: str, data: WSMessage

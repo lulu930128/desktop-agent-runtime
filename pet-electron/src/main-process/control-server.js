@@ -84,11 +84,30 @@ function startControlServer({
       if (body.expectedPresentation && body.expectedPresentation !== getShellStatus().presentationInstance)
         return writeJson(res, 409, { ok: false, error: "stale-presentation" });
       if (req.method === "GET" && requestUrl.pathname === "/status") {
-        const { renderer, shell } = await readControlState(pet, true);
+        // Probe each window independently and concurrently. A stalled renderer
+        // must not hide the other actors or extend the shared status deadline.
+        const current = readControlState(pet, true);
+        const agents = agentSummary && resolveAgent
+          ? await Promise.all(agentSummary().map(async row => {
+              const target = resolveAgent(row.agentId);
+              try {
+                const { renderer, shell } = await (target === pet ? current : readControlState(target, true));
+                if (shell.agentId !== row.agentId || shell.presentationInstance !== row.presentationInstance)
+                  throw Error("presentation_changed");
+                const { available, wsConnected, currentOutfitId, currentExpressionId, playback } = renderer;
+                return { ...row, instanceId: shell.instanceId, appearance: shell.appearance,
+                  forceIgnoreMouse: shell.forceIgnoreMouse, petGameMode: shell.petGameMode,
+                  renderer: { available, wsConnected, currentOutfitId, currentExpressionId,
+                    playback: playback && { applied: playback.applied, confUid: playback.confUid, volume: playback.volume } } };
+              } catch {
+                return { ...row, renderer: { available: false } };
+              }
+            })) : null;
+        const { renderer, shell } = await current;
         writeJson(res, 200, {
           ok: true,
           ...shell,
-          ...(agentSummary ? { agents: agentSummary(shell) } : {}),
+          ...(agentSummary ? { agents: agents || agentSummary(shell) } : {}),
           renderer
         });
         return;

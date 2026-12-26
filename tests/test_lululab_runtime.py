@@ -428,6 +428,16 @@ class WorkspaceTest(IsolatedAsyncioTestCase):
         self.assertTrue(view["timeline"][-1]["message_id"])
         await self.api("get", dict(actor="yuki", history=r["history"]), status=400)
 
+    async def test_primary_occupied_closes_only_newcomer(self):
+        endpoint = next(r.endpoint for r in self.app.routes if getattr(r,"path","") == "/client-ws")
+        newcomer = AsyncMock()
+        before = dict(self.host.client_connections)
+        with patch.object(self.host, "handle_disconnect", AsyncMock()) as disconnect:
+            await endpoint(newcomer, client_role="qt-primary")
+            newcomer.close.assert_awaited_once_with(code=4409, reason="primary_occupied")
+            disconnect.assert_not_awaited()
+        self.assertEqual(self.host.client_connections, before)
+
     async def test_actor_tool_usage_and_definition_stability(self):
         from open_llm_vtuber.mcpp import tool_usage
         with patch.object(tool_usage, "_rows", {}):
@@ -900,7 +910,10 @@ class WorkspaceTest(IsolatedAsyncioTestCase):
         import uvicorn
         from kuro_launcher.qt_workspace import workspace_call, device_ack
         from kuro_launcher.qt_workspace_device import apply_device
-        entry = Path(__file__).resolve().parents[2] / "lululab-site-public-export-current/gateway/desktop.mjs"
+        projects = Path(__file__).resolve().parents[2]
+        entry = projects / "lululab-site/gateway/desktop.mjs"
+        if not entry.exists():
+            entry = projects / "lululab-site-public-export-current/gateway/desktop.mjs"
         node = shutil.which("node")
         if not node or not entry.exists():
             self.skipTest("requires the sibling LuluLab gateway and Node")
@@ -966,7 +979,8 @@ class WorkspaceTest(IsolatedAsyncioTestCase):
                     if(prefs.mode!=='study' || prefs.remote) throw Error('VOICE');
                     console.log(JSON.stringify({history:first.history,id,device,answer:timeline.at(-1)?.content}));
                 """
-                env = {k: os.environ[k] for k in ("SystemRoot", "LOCALAPPDATA", "PATH") if k in os.environ}
+                env = {k: os.environ[k] for k in ("SystemRoot", "LOCALAPPDATA", "PATH", "SystemDrive",
+                       "ProgramData", "TEMP", "TMP", "TMPDIR", "PROJECT_TEST_TEMP") if k in os.environ}
                 result = await asyncio.to_thread(subprocess.run, [node, "--input-type=module", "-e", script,
                     entry.as_uri(), str(port)], capture_output=True, timeout=15, env=env,
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))

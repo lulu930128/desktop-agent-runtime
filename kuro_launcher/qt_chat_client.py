@@ -40,6 +40,7 @@ class QtRuntimeChatClient(QObject):
         self._scope_cancelled = threading.Event()
         self._stop_event = threading.Event()
         self._connected = False
+        self.primary_occupied = False
         self._active_speech_request = ""
         self._assistant_parts: list[str] = []
         self._assistant_text = ""
@@ -187,6 +188,7 @@ class QtRuntimeChatClient(QObject):
         self._thread.start()
 
     def disconnect(self) -> None:
+        self.primary_occupied = False
         self._disconnect_peers()
         self._stop_event.set()
         self._connection_generation += 1
@@ -320,7 +322,8 @@ class QtRuntimeChatClient(QObject):
         attempt = 0
         while not stop_event.is_set() and generation == self._connection_generation:
             attempt += 1
-            self.state_changed.emit("connecting", False)
+            if not self.primary_occupied:
+                self.state_changed.emit("connecting", False)
             app = websocket.WebSocketApp(
                 ws_url,
                 on_open=self._on_open,
@@ -339,22 +342,32 @@ class QtRuntimeChatClient(QObject):
 
             if stop_event.is_set() or generation != self._connection_generation:
                 break
-            delay = min(8.0, 1.0 + attempt * 0.75)
-            self.log_event.emit(f"chat websocket reconnect in {delay:.1f}s")
+            delay = min(30.0 if self.primary_occupied else 8.0, 1.0 + attempt * 0.75)
+            if not self.primary_occupied:
+                self.log_event.emit(f"chat websocket reconnect in {delay:.1f}s")
             stop_event.wait(delay)
 
     def _on_open(self, app: websocket.WebSocketApp) -> None:
         if app is not self._ws_app:
             return
-        self._connected = True
+        # TCP upgrade precedes the exclusive session check. Wait for the
+        # server-issued history fence before advertising a usable connection.
+        self._connected = False
         self._assistant_parts = []
         self._assistant_text = ""
-        self.state_changed.emit("connected", True)
-        self.log_event.emit("chat websocket connected")
+        def expired():
+            if app is self._ws_app and not self.history_ready:
+                app.close()
+        timer = threading.Timer(35, expired)
+        self._handshake_timer = timer
+        timer.daemon = True
+        timer.start()
 
     def _on_close(self, _app: websocket.WebSocketApp, status_code: int, message: str) -> None:
         if _app is not self._ws_app:
             return
+        if timer := getattr(self, "_handshake_timer", None):
+            timer.cancel()
         self._disconnect_peers()
         was_connected = self._connected
         with self._changing_scope():
@@ -362,12 +375,20 @@ class QtRuntimeChatClient(QObject):
             self._history_pending = None
             self.context_id = ""
             self.history_protocol = ""
+        if status_code == 4409:
+            if not self.primary_occupied:
+                self.primary_occupied = True
+                self.state_changed.emit("primary_occupied", False)
+                self.log_event.emit("Qt primary occupied; waiting for release")
+            return
         if was_connected:
             self.log_event.emit(f"chat websocket closed: {status_code or '-'} {message or ''}".strip())
         self.state_changed.emit("offline", False)
 
     def _on_error(self, _app: websocket.WebSocketApp, error: Any) -> None:
         if _app is not self._ws_app:
+            return
+        if self.primary_occupied:
             return
         self.error_occurred.emit(str(error))
 
@@ -397,6 +418,18 @@ class QtRuntimeChatClient(QObject):
             return
         if payload.get("type") == "agent-roster":
             self.agent_roster = payload.get("agents", [])
+        if payload.get("type") == "set-model-and-conf" and not self.connected:
+            if not (payload.get("client_uid") and payload.get("conf_uid") and payload.get("context_id")
+                    and payload.get("history_protocol") == "kuro.conversation.history.v1"):
+                return
+            self.primary_occupied = False
+            if timer := getattr(self, "_handshake_timer", None):
+                timer.cancel()
+            self._connected = True
+            self._accept_payload(payload)
+            self.state_changed.emit("connected", True)
+            self.log_event.emit("chat websocket connected")
+            return
         self._accept_payload(payload)
 
     def _accept_payload(self, payload):

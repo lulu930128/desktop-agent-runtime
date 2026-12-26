@@ -10,7 +10,7 @@ from starlette.responses import JSONResponse
 from starlette.websockets import WebSocketDisconnect
 from loguru import logger
 from .service_context import ServiceContext
-from .websocket_handler import WebSocketHandler
+from .websocket_handler import PrimaryOccupied, WebSocketHandler
 from .proxy_handler import ProxyHandler
 
 
@@ -58,6 +58,11 @@ def init_client_ws_route(default_context_cache: ServiceContext) -> APIRouter:
                 client_role=client_role, agent_id=agent_id,
             )
             await ws_handler.handle_websocket_communication(websocket, client_uid)
+        except PrimaryOccupied:
+            try:
+                await websocket.close(code=4409, reason="primary_occupied")
+            except (WebSocketDisconnect, OSError, RuntimeError):
+                pass
         except WebSocketDisconnect:
             await ws_handler.handle_disconnect(client_uid)
         except Exception as e:

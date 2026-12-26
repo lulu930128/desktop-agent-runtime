@@ -1,5 +1,9 @@
 """Launcher lifecycle owner for one exact Mail poller child; no provider imports."""
 import os
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+import time
 import re
 import subprocess
 import threading
@@ -17,6 +21,39 @@ class MailPollerRuntime:
         self.lock = threading.RLock()
         self._venv_child = False
         self._boot = None
+        self._cadence = None
+
+    def cadence(self):
+        """Poller has no heartbeat. Watch only the canonical successful-attempt clock.
+
+        Failed grants can intentionally suspend polling until credentials change.
+        Missing evidence or provider failure is never grounds to kill a child.
+        """
+        from kuro_core.mail_adapter import build_mail_status
+        from .mail_environment import mail_paths
+        try:
+            root = Path(split_services.mail_private_dir(self.cfg.open_llm_dir))
+            path = Path(os.path.expandvars(os.environ.get("KURO_GMAIL_PREFERENCES_FILE")
+                                           or str(root / "mail_preferences.json"))).expanduser()
+            if not path.is_absolute():
+                path = self.cfg.root / path
+            prefs = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+            if os.getenv("KURO_MAIL_BRIEFING_AUTO") == "0" or not prefs.get("autoRefresh", True):
+                self._cadence = None
+                return "disabled"
+            interval = min(86400, max(300, int(prefs.get("intervalSeconds", 900))))
+            record = build_mail_status(mail_paths(self.cfg)[0], as_of=datetime.now(timezone.utc))["item"]["metrics"]
+        except (AttributeError, OSError, ValueError, TypeError, KeyError):
+            self._cadence = None
+            return "unknown"
+        if record.get("lastAttemptOk") is not True or not record.get("lastAttemptAt"):
+            self._cadence = None
+            return "source" if record.get("lastAttemptOk") is False else "unknown"
+        marker = (self.proc, interval, record["lastAttemptAt"])
+        now = time.monotonic()
+        if not self._cadence or self._cadence[0] != marker:
+            self._cadence = marker, now
+        return "overdue" if now - self._cadence[1] > 2 * interval else "observing"
 
     def _read_boot(self, child):
         # The exact child's private stdout sends one receipt only after taking

@@ -96,24 +96,31 @@ class AgentViews:
     def status(self):
         from .agent_profiles import profile_issue
         active = self.port.adapter.chat
-        live = {view.chat.conf_uid: view for view in self.views.values() if view.chat.history_ready}
+        clients = {view.chat.conf_uid: view for view in self.views.values() if view.chat.conf_uid and view.chat.connected}
         pets = getattr(self.controller, "pet_agents", {})
         roster = {item["agent_id"]: item for item in getattr(self.primary, "agent_roster", [])}
         items = []
         for actor, spec in getattr(self.controller, "desktop_agents", {}).items():
-            view = live.get(actor)
+            channel = clients.get(actor)
+            view = channel if channel and channel.chat.history_ready else None
             pet = pets.get(actor, {})
             row = roster.get(actor, {})
             issue = profile_issue(row)
             if issue:
                 view = None
+            renderer = pet.get("renderer") or {}
+            capability = pet.get("capability") or {}
             items.append(dict(issue=issue,
+                connected=bool(channel and channel.chat.connected), handshake=view is not None,
+                rendererReady=None if spec.headless else renderer.get("available") is True,
+                petConnected=None if spec.headless else renderer.get("wsConnected") is True,
+                modelReady=None if spec.headless else capability.get("modelReady") is True,
                 id=actor, name=spec.aliases[0] if spec.aliases else row.get("name", actor),
                 ready=view is not None, active=bool(view and view.chat is active),
                 state=view.activity() if view else row.get("status", "offline"),
                 paused=actor in self.paused, unread=actor in self.unread, working=self.working.get(actor, 0),
                 visible=pet.get("visible"), presentation=pet.get("presentationInstance"),
-                petState=(pet.get("capability") or {}).get("state", "unavailable"),
+                petState="headless" if spec.headless else capability.get("state", "unavailable"),
                 reasoning=getattr(view.chat, "reasoning", {}) if view else {},
                 headless=spec.headless, model=view.chat.effective_model if view else "",
                 project=view.chat.active_project_id if view else "", local=spec.local_only,
