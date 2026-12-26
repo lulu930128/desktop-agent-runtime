@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 import datetime
 import asyncio
 import sqlite3
-from . import read_jobs, workspace_handoff
+from . import read_jobs, workspace_handoff, tool_usage
 from .operation_journal import Attempt, target_key
 from .privacy import argument_summary, project, safe_text, secret_values
 from .tool_identity import split_identity, canonical_id, legacy_name
@@ -368,6 +368,9 @@ class ToolExecutor:
             logger.info("Executing tool call; payload omitted.")
 
             if parse_error:
+                if isinstance(tool_name, str) and tool_name:
+                    tool_usage.record(self._actor, tool_usage.identity(self._tool_manager.get_tool(tool_name)),
+                                      False, "invalid_arguments")
                 result_content = "schema_invalid: " + str(result_content)
                 logger.warning('Skipping tool call due to parsing error; payload details omitted.')
                 status_update = {
@@ -625,6 +628,7 @@ class ToolExecutor:
                 policy_decision = ToolPolicyDecision(False, "blocked", message, "confirmation_unavailable")
             if not policy_decision.allowed:
                 logger.warning("Tool call blocked by runtime policy: {}", policy_decision.reason_code)
+                tool_usage.record(self._actor, tool_usage.identity(info), False, policy_decision.reason_code, stage)
                 status_update = {
                     "type": "tool_call_status",
                     "tool_id": tool_id,
@@ -844,6 +848,21 @@ class ToolExecutor:
     async def run_single_tool(
         self, tool_name: str, tool_id: str, tool_input: Any, *, approval=None, attempt=None, selection=None
     ) -> tuple[bool, str, Dict[str, Any], List[Dict[str, Any]]]:
+        # Count the logical call once, including preflight and owner validation.
+        identity = tool_usage.identity(self._tool_manager.get_tool(tool_name))
+        token = tool_usage.in_executor.set(True)
+        success, meta = False, {}
+        try:
+            reply = await self._run_single_tool(tool_name, tool_id, tool_input, approval=approval,
+                                                attempt=attempt, selection=selection)
+            failed, _, meta, _ = reply
+            success = not failed and meta.get("execution_status", "succeeded") == "succeeded"
+            return reply
+        finally:
+            tool_usage.in_executor.reset(token)
+            tool_usage.record(self._actor, identity, success, meta.get("reason_code"), meta.get("stage"))
+
+    async def _run_single_tool(self, tool_name, tool_id, tool_input, *, approval, attempt, selection):
         """Run a single tool using MCPClient.
 
         Returns:

@@ -403,6 +403,22 @@ class MCPClient:
 
     async def call_tool(self, server_name: str, tool_name: str, tool_args: Dict[str, Any],
                         *, expected_schema_digest: str = "", expected_output_digest: str = "", expected_read_only=False, dispatch_guard=None) -> ToolResult:
+        from . import tool_usage
+        scope = self.history_scope
+        result = None
+        try:
+            result = await self._call_tool(server_name, tool_name, tool_args, expected_schema_digest=expected_schema_digest,
+                                           expected_output_digest=expected_output_digest,
+                                           expected_read_only=expected_read_only, dispatch_guard=dispatch_guard)
+            return result
+        finally:
+            if scope and result and not tool_usage.in_executor.get():
+                tool_usage.record(scope[0], result.canonical_tool_id,
+                                  result.status == "succeeded" and not result.is_error and result.result_received,
+                                  result.reason_code, "owner" if result.result_received else "transport")
+
+    async def _call_tool(self, server_name, tool_name, tool_args, *, expected_schema_digest, expected_output_digest,
+                         expected_read_only, dispatch_guard):
         from .tool_identity import canonical_id
         started, monotonic = utc_now(), time.monotonic()
         identity = dict(execution_id=uuid.uuid4().hex, canonical_tool_id=canonical_id(server_name, tool_name),

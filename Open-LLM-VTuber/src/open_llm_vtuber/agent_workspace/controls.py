@@ -141,6 +141,7 @@ def validate_device(change):
 class Controls:
     def device(self, actor):
         row = self.store.read(("device", actor))
+        row.pop("_sample", None)
         online = bool(self.desktop.recipients(actor)) and row.get("state") != "offline"
         if row.get("state") == "pending" and time.time() - row["sent"] > 15:
             row.update(state="unknown", error="ACK_TIMEOUT")
@@ -154,20 +155,29 @@ class Controls:
         before = self.device(actor)
         expect(before["state"] != "pending", "BUSY")
         row = dict(request=request, desired=change, sent=time.time(), actual=before.get("actual"),
-                   state="pending" if socket else "offline")
+                   state="pending" if socket else "offline",
+                   _sample=self.store.read(("device", actor)).get("_sample", 0))
         self.store.put(("device", actor), row)
         if socket:
             try:
                 await asyncio.wait_for(socket.send_text(pack(dict(type="workspace-device", actor=actor,
                                                                  request=request, desired=change))), 3)
             except Exception:
-                if self.device(actor)["state"] == "pending":
-                    self.store.put(("device", actor), dict(row, state="unknown", error="DELIVERY_UNKNOWN"))
+                current = self.store.read(("device", actor))
+                if current.get("request") == request and current.get("state") == "pending":
+                    self.store.put(("device", actor), dict(current, state="unknown", error="DELIVERY_UNKNOWN"))
 
     def ack(self, actor, args):
         row = self.device(actor)
+        previous = self.store.read(("device", actor))
+        stamp = args.get("sampledAt", 0)
+        expect(type(stamp) is int and 0 <= stamp < 2**53, "INVALID")
+        last = previous.get("_sample", 0)
+        stale = bool(last and stamp <= last)
         request, state = args["request"], args["state"]
         expect(state in ("applied", "failed", "offline", "unknown"), "INVALID")
+        if stale and not request:
+            return dict(device=row)
         if request:
             expect(row["request"] == request and row["state"] in ("pending", "unknown"), "CONFLICT")
             error = args.get("error") or ""
@@ -187,10 +197,15 @@ class Controls:
         if state == "applied" and request and row["desired"]["action"] == "set-appearance":
             if any(actual.get("appearance", {}).get(k) != v for k, v in row["desired"].items() if k != "action"):
                 row.update(state="unknown", error="PET_READBACK_MISMATCH")
-        row["actual"] = {k: v for k, v in actual.items() if k in {
-            "visible", "gameMode", "ignoreMouse", "outfitId", "expressionId", "volume", "outfits",
-            "expressions", "appearance"}}
-        self.store.put(("device", actor), row)
+        if not stale:
+            row["actual"] = {k: v for k, v in actual.items() if k in {
+                "visible", "gameMode", "ignoreMouse", "outfitId", "expressionId", "volume", "outfits",
+                "expressions", "appearance"}}
+        row.pop("online", None)
+        row.pop("id", None)
+        row["_sample"] = max(last, stamp)
+        if row != previous:
+            self.store.put(("device", actor), row)
         return dict(device=self.device(actor))
 
     @staticmethod

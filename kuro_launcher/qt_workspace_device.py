@@ -1,6 +1,9 @@
 """Apply one authenticated Runtime intent to a specific existing Pet presentation."""
 from __future__ import annotations
 
+import time
+from uuid import uuid4
+
 from .qt_workspace import device_ack, valid_id
 from .qt_web_protocol import Rejected
 
@@ -109,10 +112,11 @@ class DeviceInbox:
         self.queue = []
         self.running = False
         self.presentations = {}
+        self.pending = {}
+        self.sample = 0
 
     def observe(self, clients):
-        # The Pet may attach after qt-primary. Announce a fresh reading once
-        # per presentation/readiness change, never replay a stored intent.
+        # The regular owner poll provides a change signal, never a command.
         pets = getattr(self.controller, "pet_agents", {})
         if not isinstance(pets, dict) or not self.primary.connected:
             return
@@ -121,39 +125,72 @@ class DeviceInbox:
             if not client.history_ready or not actor:
                 continue
             pet = pets.get(actor) or {}
-            appearance = pet.get("appearance") or {}
             marker = (client.client_uid, pet.get("presentationInstance"),
-                      (pet.get("capability") or {}).get("state"), appearance.get("scale") is not None)
+                      (pet.get("capability") or {}).get("state"), pet.get("visible"),
+                      actual(pet, self.controller.appearance(actor)), pet.get("appearance"))
             if marker != self.presentations.get(actor):
+                was_present = self.presentations.get(actor)
                 self.presentations[actor] = marker
-                if marker[1]:
+                if marker[1] or (was_present and was_present[1]):
                     self.enqueue(actor)
+        self.pump()
 
     def enqueue(self, actor, request="", desired=None):
         if not isinstance(actor, str) or actor not in getattr(self.controller, "desktop_agents", {}):
             return
         if request or desired is not None:
-            if not valid_id(request) or request in self.seen or not isinstance(desired, dict):
+            if not valid_id(request) or (actor, request) in self.seen or not isinstance(desired, dict):
                 return
-            self.seen.add(request)
+            self.seen.add((actor, request))
+        else:
+            self.queue[:] = [row for row in self.queue if row[1:3] != (actor, "")]
+            self.pending.pop((actor, ""), None)
         self.queue.append((self.primary.client_uid, actor, request, desired))
         self.pump()
 
     def pump(self):
-        if self.running or not self.queue:
+        if self.running or not self.primary.connected:
             return
-        client, actor, request, desired = self.queue.pop(0)
+        # Retry a lost acknowledgement independently of the mutation. Replace
+        # stale observations, but retain the receipt for a specific request.
+        if self.queue:
+            client, actor, request, desired = self.queue.pop(0)
+            ack = {}
+        else:
+            due = next((k for k,v in self.pending.items() if v["due"] <= time.monotonic()), None)
+            if not due:
+                return
+            actor, request = due
+            ack = self.pending.pop(due)
+            client = self.primary.client_uid
+        key = actor, request
         self.running = True
 
         def work():
-            if not client or not self.primary.connected or client != self.primary.client_uid:
-                return {}
-            result = apply_device(self.controller, actor, desired)
-            return device_ack(self.controller, actor, request, result)
+            if not ack:
+                if not client or not self.primary.connected or client != self.primary.client_uid:
+                    if not request:
+                        return {}
+                    result = dict(state="unknown", error="PET_SESSION_CHANGED")
+                else:
+                    result = apply_device(self.controller, actor, desired)
+                self.sample = max(time.time_ns() // 1000, self.sample + 1)
+                ack.update(operation=str(uuid4()), result=dict(result, sampledAt=self.sample), attempts=0)
+            return device_ack(self.controller, actor, request, ack["result"], operation=ack["operation"])
 
-        def done(_):
+        def done(reply):
             self.running = False
-            if request:
+            if (ack and not reply.get("ok") and reply.get("error") not in ("CONFLICT", "INVALID", "DENIED")
+                    and (request or not any(row[1:3] == key for row in self.queue))):
+                ack["attempts"] += 1
+                ack["due"] = time.monotonic() + min(30, 2 ** min(ack["attempts"], 5))
+                if reply.get("error") in ("OFFLINE", "UNKNOWN"):
+                    # A rejected HTTP envelope is immutable. The command ID stays fixed.
+                    ack["operation"] = str(uuid4())
+                self.pending[key] = ack
+            elif not ack:
+                self.presentations.pop(actor, None)
+            if request and reply.get("ok"):
                 self.port.refresh_status()
                 self.port.publish("onWorkspaceChange", {"actor": actor, "device": True})
             self.pump()

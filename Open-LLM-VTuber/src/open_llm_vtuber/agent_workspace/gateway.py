@@ -324,6 +324,9 @@ class Gateway(Turns, controls.Controls):
         expect(all(isinstance(args.get(k, ""), str) for k in ("actor", "history", "project", "q", "request")), "INVALID")
         actor, history = args.get("actor", ""), args.get("history", "")
         write = op in WRITES or (op == "ai.voice" and args.get("action", "status") not in ("status", "lookup"))
+        # Local telemetry is a replaceable preference, not an operation journal.
+        if local and op == "ai.deviceAck" and args.get("request") == "":
+            write = False
         if op in FAMILY_OPS:
             expect(args.keys() == {"actor", "action", "payload"} and actor
                    and isinstance(args["action"], str) and args["action"].strip()
@@ -448,7 +451,8 @@ class Gateway(Turns, controls.Controls):
                     await context.tool_manager.refresh_changed()
                 finally:
                     self.refreshing.discard(actor)
-            return controls.tools(context)
+            from ..mcpp import tool_usage
+            return tool_usage.project(controls.tools(context), actor)
         if op == "ai.toolRefresh":
             expect(actor not in self.refreshing and actor not in self.active and
                    self.host._is_client_idle_for_switch(uid)[0], "BUSY")
@@ -456,7 +460,8 @@ class Gateway(Turns, controls.Controls):
             try:
                 result = await controls.refresh(context, args["server"], args.get("reconnect", False))
                 expect(self.host.client_contexts.get(uid) is context, "STALE")
-                return result
+                from ..mcpp import tool_usage
+                return tool_usage.project(result, actor)
             finally:
                 self.refreshing.discard(actor)
         project = self.project(actor, history, args)

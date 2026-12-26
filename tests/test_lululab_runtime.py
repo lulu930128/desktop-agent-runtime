@@ -428,6 +428,49 @@ class WorkspaceTest(IsolatedAsyncioTestCase):
         self.assertTrue(view["timeline"][-1]["message_id"])
         await self.api("get", dict(actor="yuki", history=r["history"]), status=400)
 
+    async def test_actor_tool_usage_and_definition_stability(self):
+        from open_llm_vtuber.mcpp import tool_usage
+        with patch.object(tool_usage, "_rows", {}):
+            actor = dict(actor="kuro")
+            project = await self.project(instructions="OMI", memory="conversation")
+            for mode in ("fresh", "offline"):
+                self.mode = mode
+                await self.finish(await self.api("send", dict(**actor, message="今天台積電怎麼樣？",
+                                                            project=project["id"]), write=True))
+            result = await self.api("tools", actor)
+            row, = result["usage"]
+            self.assertEqual(row["tool"], "omi-search::omi_ask")
+            self.assertEqual((row["success"], row["failure"], row["lastError"]), (1, 1, "connection"))
+            self.assertGreaterEqual(row["lastSuccess"], result["usageSince"])
+            self.assertEqual((await self.api("tools", dict(actor="yuki")))["usage"], [])
+            self.assertNotIn("usageSince", str(self.calls))
+            name = row["tool"]
+            for code, expected in (("timeout", "timeout"), ("invalid_arguments", "arguments"),
+                                   ("policy_denied", "permission"), ("tool_error", "source"),
+                                   ("sensitive_fixture", "unknown")):
+                tool_usage.record("kuro", name, False, code)
+                self.assertEqual((await self.api("tools", actor))["usage"][0]["lastError"], expected)
+            self.assertNotIn("sensitive_fixture", str(await self.api("tools", actor)))
+
+    async def test_observation_and_late_command_receipt(self):
+        actor = dict(actor="yuki")
+        request = uid()
+        await self.api("settingsUpdate", dict(**actor, scope="device", patch=dict(action="show-pet")), request=request)
+        def count():
+            return self.g.store.db.execute("SELECT count(*) FROM requests").fetchone()[0]
+        before = count()
+        for stamp, volume in ((3, 80), (2, 60), (3, 80)):
+            await self.api("deviceAck", dict(**actor, request="", state="applied",
+                                           sampledAt=stamp, actual=dict(volume=volume)), write=True, qt=True)
+        self.assertEqual(count(), before)
+        ack = dict(**actor, request=request, state="applied", sampledAt=1, actual=dict(volume=10))
+        key = uid()
+        for _ in range(2):
+            await self.api("deviceAck", ack, request=key, qt=True)
+        result = (await self.api("settings", actor))["device"]
+        self.assertEqual((result["actual"]["volume"], result["request"], result["state"]), (80, request, "applied"))
+        self.assertEqual(count(), before+1)
+
     async def test_market_receipt_required(self):
         p = await self.project(instructions="OMI", memory="conversation")
         for mode, reason in (("offline", "沒有取得"), ("stale", "舊資料")):
@@ -572,6 +615,21 @@ class WorkspaceTest(IsolatedAsyncioTestCase):
             self.assertEqual(result["tools"][0]["state"], "completed")
             self.assertIn("v2", str(self.calls[0][-1]))
             self.assertNotIn("read_fixture", str(self.calls[0][-1]))
+            self.assertNotIn("lastSuccess", str(self.calls[0][-1]))
+            current = await self.api("tools", dict(actor="kuro"))
+            tool, = next(s for s in current["servers"] if s["id"] == "omi-search")["tools"]
+            self.assertGreater(tool["usage"]["success"], 0)
+            with patch.object(ctx.tool_manager, "refresh", wraps=ctx.tool_manager.refresh) as refresh:
+                from open_llm_vtuber.mcpp import tool_usage
+                original = refresh._mock_wraps
+                async def change_usage(names):
+                    tool_usage.record("kuro", tool["name"], False, "timeout")
+                    return await original(names)
+                refresh.side_effect = change_usage
+                again = await self.api("toolRefresh", dict(actor="kuro", server="omi-search"), write=True)
+                self.assertEqual(again["changed"], [])
+                updated, = next(s for s in again["servers"] if s["id"] == "omi-search")["tools"]
+                self.assertEqual(updated["usage"]["lastError"], "timeout")
             ctx.tool_manager.invalidate("omi-search")
             ctx.tool_manager.invalidate("japanese-study")
             version = 3
@@ -826,6 +884,10 @@ class WorkspaceTest(IsolatedAsyncioTestCase):
             turn=uuid4().hex, actor=actor, history=history, text=""), "pending")
         self.g.store.db.close()
         self.g.store = Receipts(self.root / "work.workspace.sqlite3")
+        for _ in range(2):
+            read = await self.api("receipt", dict(actor=actor, request=request))
+            self.assertEqual((read["id"], read["state"]), (request, "unknown"))
+            self.assertFalse(self.calls)
         replay = await self.api("send", args, request=request)
         self.assertEqual(replay["state"], "unknown")
         self.assertEqual(replay["error"], "RUNTIME_INTERRUPTED")

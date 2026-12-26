@@ -186,6 +186,31 @@ class DeviceTest(unittest.TestCase):
             self.assertEqual(ack.call_args.args[1:3],("a",request))
         self.controller.run_pet_command.assert_called_once()
 
+    def test_lost_ack_retries_receipt_and_coalesces_local_changes(self):
+        port = Mock()
+        port.run_worker.side_effect = lambda fn, done: done(fn())
+        client = SimpleNamespace(client_uid="qt", connected=True, history_ready=True, conf_uid="a")
+        inbox = DeviceInbox(port, client, self.controller)
+        self.controller._read_pet_shell_status.return_value = self.before
+        self.controller.pet_agents = {"a": self.before}
+        request = str(uuid4())
+        with patch("kuro_launcher.qt_workspace_device.device_ack", side_effect=[
+                {"ok":False}, {"ok":True}, {"ok":True}, {"ok":True}]) as ack:
+            inbox.enqueue("a", request, dict(action="show-pet"))
+            inbox.pending["a", request]["due"] = 0
+            inbox.pump()
+            self.assertEqual(ack.call_args_list[0], ack.call_args_list[1])
+            inbox.observe([client])
+            for _ in range(20):
+                inbox.observe([client])
+            self.assertEqual(ack.call_count, 3)
+            self.before["appearance"]["x"] = 11
+            inbox.observe([client])
+            self.assertEqual(ack.call_count, 4)
+            self.assertEqual(ack.call_args.args[3]["actual"]["appearance"]["x"], 11)
+            self.assertFalse(inbox.pending)
+        self.controller.run_pet_command.assert_called_once()
+
     def test_late_pet_and_geometry_readiness_only_publish_readbacks(self):
         port=Mock()
         port.run_worker.side_effect=lambda fn,done:done(fn())

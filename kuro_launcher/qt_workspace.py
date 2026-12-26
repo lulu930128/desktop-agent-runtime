@@ -134,6 +134,6 @@ def workspace_call(controller, command):
         connection.close()
 
 
-def device_ack(controller, actor, request, result):
-    return workspace_call(controller, {"op": "deviceAck", "id": str(uuid4()),
+def device_ack(controller, actor, request, result, *, operation=None):
+    return workspace_call(controller, {"op": "deviceAck", "id": operation or str(uuid4()),
                                        "args": dict(actor=actor, request=request, **result)})
