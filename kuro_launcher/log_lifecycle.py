@@ -135,6 +135,9 @@ def closed_copy(path, target, expected, *, retire=False):
 
 def expired(root, now):
     for p in root.glob("debug_*.log"):
+        # Cited by docs/agent-runs/kuro-shared-mcp-routing-20261031/Progress.md.
+        if p.name == "debug_2026-10-31.log":
+            continue
         if (re.fullmatch(r"debug_[0-9]{4}-[0-9]{2}-[0-9]{2}(?:[.0-9_-]+)?\.log", p.name)
                 and p.resolve() == p.absolute() and p.is_file() and p.stat().st_nlink == 1
                 and p.stat().st_mtime < now - 30*86400 and not p.with_suffix(".hold").exists()):

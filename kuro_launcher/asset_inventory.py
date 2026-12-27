@@ -102,3 +102,26 @@ def scopes(root, spaces, logs):
                 datasets=root/"datasets", live2d=vt/"live2d-models", voices=root/"voices",
                 parser=Path("C:/GPT_MCPtool/media_parser/.state"),temp=root/"temp",
                 verification=Path("C:/work/engineering/desktop-agent-runtime/verification"))
+
+
+def capacity(controller):
+    """Run from the existing reconcile worker. Publish aggregates only."""
+    from .config import agent_spaces_root
+    cfg = controller.cfg
+    now = int(time.time())
+    if now < getattr(controller, "_next_capacity", 0):
+        return
+    controller._next_capacity = now + 3600
+    try:
+        roots = scopes(cfg.root,agent_spaces_root(cfg.config_path,cfg.root,os.environ),cfg.logs_dir)
+        # Shared temp and engineering archives are inspected by explicit audit only.
+        for owner in ("temp","verification","parser","assets","datasets","voices"):
+            roots.pop(owner)
+        report = inventory(roots,previous=getattr(controller,"_capacity_report",None))
+        controller._capacity_report = report
+        groups = {k:dict(count=r["count"],bytes=r["bytes"],delta=r["delta"],drive=r["drive"])
+                  for k,r in report["totals"].items()}
+        controller.capacity_status = dict(state="partial" if report["gaps"] else "ready",
+            next=controller._next_capacity,last=now,gaps=len(report["gaps"]),groups=groups)
+    except Exception as exc:
+        controller.capacity_status = dict(state="failed",reason=type(exc).__name__,next=controller._next_capacity)

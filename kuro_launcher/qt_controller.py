@@ -1565,6 +1565,8 @@ class QtLauncherController:
     def reconcile_runtime(self) -> dict:
         from .runtime_revision import inventory
         scanned = inventory(self.cfg.root)
+        from .asset_inventory import capacity
+        capacity(self)
         if time.time() >= getattr(self, "_next_log_check", 0):
             from .log_lifecycle import maintain
             try:

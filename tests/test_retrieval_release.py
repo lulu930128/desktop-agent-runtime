@@ -27,6 +27,8 @@ def probe():
         scores = local_reranker().score(topic, docs)
         assert max(hits, key=hits.get) == "1" and scores[1] > scores[0]
         print(actor, hits, scores)
+    from open_llm_vtuber.memory_profile import check_retrieval
+    assert all(row["retrieved"] and row["ranked"] for row in check_retrieval(["kuro_01","yumi_01"]).values())
     for profile in (local_encoder, local_reranker):
         assert profile.status()["state"] == "loaded"
         os.environ[profile.env] = ""

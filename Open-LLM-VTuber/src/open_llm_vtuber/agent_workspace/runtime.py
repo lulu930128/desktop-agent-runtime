@@ -69,6 +69,12 @@ class Workspace:
                         self.desktop.gateway = Gateway.open(self.desktop, journal)
                     except Exception as exc:
                         logger.error("Private workspace unavailable ({})", type(exc).__name__)
+                if os.environ.pop("KURO_VERIFY_RETRIEVAL", "") == "1":
+                    from ..memory_profile import check_retrieval
+                    try:
+                        self.retrieval_check = await asyncio.to_thread(check_retrieval, tuple(self.configurations()))
+                    except Exception as exc:
+                        self.retrieval_check = {"failure":type(exc).__name__}
                 self.worker = asyncio.create_task(self._drive())
             except Exception as exc:
                 self.failure = type(exc).__name__
@@ -111,6 +117,8 @@ class Workspace:
             return dict(state="unavailable" if self.failure else "disabled")
         try:
             counts = self.journal.counts()
+            if hasattr(self,"retrieval_check"):
+                counts["retrievalCheck"] = self.retrieval_check
         except sqlite3.Error as exc:
             self._stop(exc)
             counts = {}
@@ -303,6 +311,8 @@ class Workspace:
                         logger.warning("Blocked invalid work item ({})", type(exc).__name__)
                 await self.publish()
                 delay = self.journal.wait_seconds(as_of, min(filter(None, deadlines), default=None))
+                if gateway is not None and gateway.store.db.execute("SELECT 1 FROM erasures WHERE phase='folders'").fetchone():
+                    delay = min(delay or 60,60)
                 try:
                     await asyncio.wait_for(self.wake.wait(), delay)
                 except asyncio.TimeoutError:

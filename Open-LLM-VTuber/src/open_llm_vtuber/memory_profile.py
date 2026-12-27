@@ -62,3 +62,25 @@ def retrieval_status():
     from .memory_rerank import local_reranker
 
     return {"encoder": local_encoder.status(), "reranker": local_reranker.status()}
+
+
+def check_retrieval(actors):
+    """Opt-in boot verification. No transcript, provider or durable memory writes."""
+    from contextlib import closing
+    import sqlite3
+    from .memory_semantics import local_encoder, vector_schema, put_vector, vector_hits
+    from .memory_rerank import local_reranker
+    results = {}
+    with closing(sqlite3.connect(":memory:")) as db:
+        vector_schema(db)
+        for i, actor in enumerate(actors):
+            topic = ("a kitten playing with yarn", "a train leaving the station")[i % 2]
+            docs = ["cloud databases and disk storage", topic]
+            encoder = local_encoder()
+            for pos, vector in enumerate(encoder.encode(docs)):
+                put_vector(db, actor, str(pos), encoder, vector)
+            hits = vector_hits(db, actor, encoder, topic, -1, 2)
+            scores = local_reranker().score(topic, docs)
+            results[actor] = dict(retrieved=max(hits,key=hits.get)=="1", ranked=scores[1]>scores[0],
+                                  cosine=round(hits["1"],5), margin=round(scores[1]-scores[0],5))
+    return results

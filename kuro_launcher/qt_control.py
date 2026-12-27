@@ -143,6 +143,7 @@ def observe(c):
                        disabled=disabled)
     version["nextRead"] = hot_settings(cfg.root)
     result["adoption"] = version
+    result["capacity"] = getattr(c, "capacity_status", {"state":"pending"})
     result["logLifecycle"] = getattr(c, "log_status", {"state":"pending"})
     result["restartRequired"] = version["state"] == "pending" or None in disk.values()
     if not life.lock.acquire(blocking=False):
