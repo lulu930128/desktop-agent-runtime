@@ -451,6 +451,25 @@ class WebWorkspaceTests(IsolatedAsyncioTestCase):
                 self.assertEqual(bool(ws.events[-1].get("success")), target==uid)
             self.assertIn(other,[x["uid"] for x in chat_history_manager.get_history_list(actor)])
 
+    async def test_qt_sql_failure_retries_same_request(self):
+        db = self.g.store.db
+        for actor, client in (("kuro","qt"),("yuki","peer")):
+            uid = chat_history_manager.create_new_history(actor)
+            self.g.store.bind(actor,uid,"fixture")
+            ctx = self.host.client_contexts[client]
+            body = dict(self.host._history_identity(ctx),client_uid=client,confirmed=True,
+                        type="delete-history",history_uid=uid,expected_history_uid=ctx.history_uid or "",
+                        request_id=fixture.uid())
+            ws = fixture.Socket()
+            db.execute("CREATE TEMP TRIGGER interrupt BEFORE DELETE ON bindings BEGIN SELECT raise(abort,'fixture'); END")
+            await self.host._handle_fenced_history(ws,client,body)
+            self.assertEqual(ws.events[-1]["type"],"history-error")
+            db.execute("DROP TRIGGER interrupt")
+            with patch.object(chat_history_manager,"delete_history",side_effect=AssertionError):
+                await self.host._handle_fenced_history(ws,client,body)
+            self.assertTrue(ws.events[-1]["success"])
+            self.assertNotIn(uid,self.g.store.bindings(actor))
+
     async def test_erasure_resume_after_unlink(self):
         for actor in ("kuro", "yuki"):
             history = chat_history_manager.create_new_history(actor)
@@ -497,6 +516,18 @@ class WebWorkspaceTests(IsolatedAsyncioTestCase):
                                     write=True)
         self.assertTrue(result["deleted"])
         self.assertEqual(result["folderError"], "FOLDER_CLEANUP_UNCONFIRMED")
+        self.assertTrue(self.work.wake.is_set())
+        owner_cycle = asyncio.create_task(self.work._drive())
+        try:
+            for _ in range(50):
+                if not self.g.store.db.execute("SELECT 1 FROM erasures").fetchone():
+                    break
+                await asyncio.sleep(.01)
+            self.assertFalse(self.g.store.db.execute("SELECT 1 FROM erasures").fetchone())
+            self.assertNotIn(history, (await self.api("archiveRead", args("list")))["assignments"])
+        finally:
+            owner_cycle.cancel()
+            await asyncio.gather(owner_cycle,return_exceptions=True)
         remaining = await self.api("archiveRead", args("list"))
         self.assertEqual([f["name"] for f in remaining["folders"]], ["由桌面改名", "新增"])
 

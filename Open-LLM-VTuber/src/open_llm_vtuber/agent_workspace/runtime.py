@@ -311,7 +311,7 @@ class Workspace:
                         logger.warning("Blocked invalid work item ({})", type(exc).__name__)
                 await self.publish()
                 delay = self.journal.wait_seconds(as_of, min(filter(None, deadlines), default=None))
-                if gateway is not None and gateway.store.db.execute("SELECT 1 FROM erasures WHERE phase='folders'").fetchone():
+                if gateway is not None and gateway.store.db.execute("SELECT 1 FROM erasures").fetchone():
                     delay = min(delay or 60,60)
                 try:
                     await asyncio.wait_for(self.wake.wait(), delay)

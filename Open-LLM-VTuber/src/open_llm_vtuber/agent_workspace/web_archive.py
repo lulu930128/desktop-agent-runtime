@@ -60,6 +60,9 @@ def _delete(gateway, actor, payload, request, *, recover=False):
     folders = _folders(gateway, actor, {"action": "list"})
     if not intent:
         expect(store.bindings(actor).get(history, "") == project, "CONFLICT")
+        expect(not db.execute("""SELECT 1 FROM requests WHERE actor=? AND op IN ('ai.send','ai.stop')
+               AND state IN ('unknown','pending') AND (history=? OR json_extract(result,'$.history')=?)""",
+               (actor,history,history)).fetchone(), "BUSY")
         source = pack(history_lifecycle._signature(path))
         db.execute("INSERT INTO erasures VALUES(?,?,?,?,?,'prepared')",
                    (request, actor, history, project, source))
@@ -81,7 +84,7 @@ def _delete(gateway, actor, payload, request, *, recover=False):
             db.execute("DELETE FROM bindings WHERE actor=? AND history=?", (actor, history))
             db.execute("DELETE FROM preferences WHERE key=?", (pack(gateway.keys(actor, history)["conversation"]),))
             db.execute("""UPDATE requests SET result=NULL,state='deleted' WHERE actor=? AND
-                       op IN ('ai.send','ai.stop') AND state NOT IN ('unknown','pending')
+                       op IN ('ai.send','ai.stop') AND state IN ('done','cancelled','failed','finished','rejected')
                        AND (history=? OR json_extract(result,'$.history')=?) AND id<>?""",
                        (actor, history, history, request))
             db.execute("UPDATE erasures SET phase='folders' WHERE id=?", (request,))

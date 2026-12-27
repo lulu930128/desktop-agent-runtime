@@ -285,6 +285,10 @@ class WebSocketHandler:
         except Exception:
             # Do not disclose file paths or message contents in protocol errors.
             response.update(type="history-error", error="history_operation_failed")
+        if operation == "delete-history" and response["type"] == "history-error":
+            # Durable Gateway signature and checkpoint govern retries after unlink.
+            await websocket.send_text(json.dumps(response, ensure_ascii=False))
+            return
         receipts[request_id] = (signature, response)
         while len(receipts) > 128:
             receipts.pop(next(iter(receipts)))
