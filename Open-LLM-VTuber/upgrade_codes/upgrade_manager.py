@@ -24,11 +24,23 @@ class UpgradeManager:
 
     def _configure_logger(self):
         logger.remove()
-        log_dir = "logs"
-        os.makedirs(log_dir, exist_ok=True)
-        log_file = os.path.join(
-            log_dir, f"upgrade_{datetime.now().strftime('%Y-%m-%d-%H-%M')}.log"
-        )
+        from pathlib import Path
+        root = os.getenv("KURO_LAUNCHER_LOGS_DIR", "").strip()
+        log_file = None
+        if root:
+            try:
+                from kuro_launcher.log_lifecycle import Sink
+            except ModuleNotFoundError as exc:
+                if exc.name not in {"kuro_launcher","kuro_launcher.log_lifecycle"}:
+                    raise
+            else:
+                base = Path(root).absolute()
+                log_file = Sink(base / "upgrade" / "upgrade.log", base)
+        if log_file is None:
+            # The independent upstream utility may run without the desktop package.
+            log_dir = Path("logs")
+            log_dir.mkdir(exist_ok=True)
+            log_file = log_dir / datetime.now().strftime("upgrade_%Y-%m-%d-%H-%M.log")
 
         logger.add(
             sys.stdout,
@@ -38,9 +50,12 @@ class UpgradeManager:
         )
         logger.add(
             log_file,
+            **({"rotation":"10 MB"} if isinstance(log_file, Path) else {}),
             level="DEBUG",
             format="{time:YYYY-MM-DD HH:mm:ss} | {level} | {message}",
         )
+
+        logger.debug("Upgrade manager initialized")
 
     def sync_user_config(self):
         self.config_sync.sync_user_config()

@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -144,6 +145,32 @@ def expired(root, now):
             yield p, sha256(p.read_bytes()).hexdigest()
 
 
+def archive_one(cfg, source, target, digest, reason):
+    """The receipt precedes retirement. An incomplete line never authorizes a replay."""
+    folder = getattr(cfg,"root",cfg.open_llm_dir) / "local_state/lifecycle"
+    folder.mkdir(parents=True,exist_ok=True)
+    if folder.resolve()!=folder.absolute():
+        raise OSError("redirected operation journal")
+    journal = folder/"logs.jsonl"
+    if journal.resolve()!=journal.absolute():
+        raise OSError("redirected operation journal")
+    version=source.stat()
+    operation=sha256(repr((str(source),version.st_ino,version.st_mtime_ns,digest)).encode()).hexdigest()
+    with journal.open("a",encoding="utf8") as handle:
+        def emit(state, destination):
+            handle.write(json.dumps(dict(id=operation,state=state,source=str(source),destination=str(destination),
+                          reason=reason,sha256=digest,size=version.st_size,at=time.time()))+"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        emit("planned",target)
+        try:
+            dest=closed_copy(source,target,digest,retire=True)
+        except Exception:
+            emit("unconfirmed",target)
+            raise
+        emit("verified",dest)
+
+
 def maintain(cfg, *, apply=False):
     root = cfg.logs_dir
     local = spool(root)
@@ -157,7 +184,7 @@ def maintain(cfg, *, apply=False):
                 pending += 1
                 continue
             try:
-                closed_copy(p, root / "offline" / p.relative_to(local), sha256(p.read_bytes()).hexdigest(), retire=True)
+                archive_one(cfg,p, root / "offline" / p.relative_to(local), sha256(p.read_bytes()).hexdigest(), "backfill")
                 moved += 1
             except Exception:
                 pending += 1
@@ -169,7 +196,7 @@ def maintain(cfg, *, apply=False):
                 size = p.stat().st_size
                 if p.with_suffix(".hold").exists() or p.stat().st_mtime >= time.time()-30*86400:
                     continue
-                closed_copy(p,root/"recovery"/h/p.name,h,retire=True)
+                archive_one(cfg,p,root/"recovery"/h/p.name,h,"expired_debug")
                 retired += 1
                 released += size
             except Exception:

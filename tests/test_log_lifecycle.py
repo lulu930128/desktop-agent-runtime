@@ -43,3 +43,44 @@ class Lifecycle(TestCase):
                 with self.assertRaises(ValueError):
                     logs.closed_copy(debug,local/"backup",item[1],retire=True)
                 self.assertTrue(debug.exists())
+
+    def test_upgrade_writer(self):
+        import sys
+        import json
+        vt = Path(__file__).resolve().parents[1]/"Open-LLM-VTuber"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sys,"path",[str(vt),*sys.path]), mock.patch.dict(os.environ):
+            from upgrade_codes.upgrade_manager import UpgradeManager
+            import upgrade_codes.upgrade_manager as upgrade
+            logger = upgrade.logger.bind()
+            logger._core = type(upgrade.logger._core)()
+            restore_logger = mock.patch.object(upgrade,"logger",logger)
+            restore_logger.start()
+            self.addCleanup(restore_logger.stop)
+            root = Path(tmp)
+            e = root/"destination"
+            cfg = SimpleNamespace(open_llm_dir=root,logs_dir=e)
+            manager = UpgradeManager.__new__(UpgradeManager)
+            old = Path.cwd()
+            os.chdir(root)
+            try:
+                with mock.patch.object(logs,"SPOOL",root/"spool"),mock.patch.object(logs,"LIMIT",1):
+                    os.environ["KURO_LAUNCHER_LOGS_DIR"]=str(e)
+                    e.touch()
+                    manager._configure_logger()
+                    logger.remove()
+                    e.unlink()
+                    self.assertEqual(logs.maintain(cfg,apply=True)["copied"],1)
+                    self.assertIn("initialized",(e/"offline/upgrade/upgrade.log").read_text())
+                    for _ in range(2):
+                        manager._configure_logger()
+                        logger.remove()
+                    self.assertEqual(len(list((e/"upgrade").iterdir())),2)
+                    rows=[json.loads(x) for x in (root/"local_state/lifecycle/logs.jsonl").read_text().splitlines()]
+                    self.assertEqual([r["state"] for r in rows],["planned","verified"])
+                    self.assertEqual(rows[0]["id"],rows[1]["id"])
+                    del os.environ["KURO_LAUNCHER_LOGS_DIR"]
+                    manager._configure_logger()
+                    logger.remove()
+                    self.assertTrue(list((root/"logs").glob("upgrade_*.log")))
+            finally:
+                os.chdir(old)
