@@ -1,4 +1,5 @@
 """Read-only version and storage inventory. Unknown references stay protected."""
+import json
 import ctypes
 import hashlib
 import os
@@ -39,7 +40,8 @@ def inventory(scopes, *, previous=None, loaded=(), rollback=()):
     for owner,base in scopes.items():
         root=Path(base).absolute()
         group=totals[owner]=dict(root=str(root),drive=root.drive,count=0,bytes=0,allocated=0,
-                                 first=None,last=None,changed=0,delta=None)
+                                 first=None,last=None,changed=0,delta=None,pending=0,review=0)
+        gap_start=len(gaps)
         pending=[root]
         while pending:
             path=pending.pop()
@@ -78,6 +80,10 @@ def inventory(scopes, *, previous=None, loaded=(), rollback=()):
                 items[op]=dict(owner=owner,source=str(path),version=version,action=action,reason=reason,
                                destination=None,recovery=str(path),impact=0)
                 group["count"]+=1
+                if action=="review":
+                    group["review"]+=1
+                if path.name.endswith(".pending") or any(x.startswith(".pending-") or x in {".index-pending",".append-pending",".formation-pending"} for x in path.parts):
+                    group["pending"]+=1
                 group["bytes"]+=info.st_size
                 group["allocated"]+=size or 0
                 group["first"]=min(group["first"] or info.st_mtime,info.st_mtime)
@@ -86,6 +92,7 @@ def inventory(scopes, *, previous=None, loaded=(), rollback=()):
                     group["changed"]+=1
             except OSError as exc:
                 gaps.append((str(path),type(exc).__name__))
+        group["gaps"]=len(gaps)-gap_start
         old=previous and previous["totals"].get(owner)
         if old and old["root"]==str(root):
             group["delta"]=group["bytes"]-old["bytes"]
@@ -104,6 +111,34 @@ def scopes(root, spaces, logs):
                 verification=Path("C:/work/engineering/desktop-agent-runtime/verification"))
 
 
+def owner_counts(cfg, groups):
+    from contextlib import closing
+    from .data_snapshot import readonly
+    if "work" not in groups:
+        return
+    sources = {
+        "work": (cfg.agent_work_file, "SELECT count(*) FROM jobs WHERE state='running'",
+                 "SELECT count(*) FROM jobs WHERE state='blocked'"),
+        "receipts": (cfg.agent_work_file.with_suffix(".workspace.sqlite3"),
+                     "SELECT (SELECT count(*) FROM erasures)+count(*) FROM requests WHERE state='pending'",
+                     "SELECT count(*) FROM requests WHERE state='unknown'"),
+        "spaces": (cfg.agent_work_file, "SELECT count(*) FROM commands WHERE operation LIKE 'personal:%' AND json_extract(result,'$.reason')='personal_result_unknown'",
+                   "SELECT count(*) FROM commands WHERE operation LIKE 'lab-run:%' AND json_extract(result,'$.manifestHash') IS NULL"),
+        "core": (cfg.root/"local_state/core/work.sqlite3",
+                 "SELECT count(*) FROM schedule_notification_deliveries WHERE state IN ('pending','leased')",
+                 "SELECT count(*) FROM schedule_notification_deliveries WHERE state='unknown'"),
+    }
+    for owner,(path,pending,review) in sources.items():
+        group=groups[owner]
+        try:
+            with closing(readonly(path)) as db:
+                db.execute("BEGIN")
+                group["pending"]+=db.execute(pending).fetchone()[0]
+                group["review"]+=db.execute(review).fetchone()[0]
+        except Exception:
+            group["gaps"]+=1
+
+
 def capacity(controller):
     """Run from the existing reconcile worker. Publish aggregates only."""
     from .config import agent_spaces_root
@@ -116,12 +151,30 @@ def capacity(controller):
         roots = scopes(cfg.root,agent_spaces_root(cfg.config_path,cfg.root,os.environ),cfg.logs_dir)
         # Shared temp and engineering archives are inspected by explicit audit only.
         for owner in ("temp","verification","parser","assets","datasets","voices"):
-            roots.pop(owner)
-        report = inventory(roots,previous=getattr(controller,"_capacity_report",None))
-        controller._capacity_report = report
-        groups = {k:dict(count=r["count"],bytes=r["bytes"],delta=r["delta"],drive=r["drive"])
+            roots.pop(owner,None)
+        state = cfg.root / "local_state/lifecycle"
+        state.mkdir(parents=True,exist_ok=True)
+        if state.resolve()!=state:
+            raise ValueError("redirected lifecycle state")
+        current = state/"inventory.json"
+        old = json.loads(current.read_bytes()) if current.is_file() else None
+        proof = state/"restores.json"
+        verified = json.loads(proof.read_bytes()) if proof.is_file() else {}
+        report = inventory(roots,previous=old,rollback=verified.get("qtRollback",()))
+        from tempfile import NamedTemporaryFile
+        with NamedTemporaryFile("w",dir=state,delete=False,encoding="utf8") as f:
+            json.dump(report,f)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f.name,current)
+        groups = {k:dict(count=r["count"],bytes=r["bytes"],delta=r["delta"],drive=r["drive"],
+                         pending=r["pending"],review=r["review"],gaps=r["gaps"],
+                         restore=verified.get("owners",{}).get(k,"unverified"))
                   for k,r in report["totals"].items()}
-        controller.capacity_status = dict(state="partial" if report["gaps"] else "ready",
-            next=controller._next_capacity,last=now,gaps=len(report["gaps"]),groups=groups)
+        groups["receipts"]=dict(pending=0,review=0,gaps=0,restore=verified.get("owners",{}).get("receipts","unverified"))
+        owner_counts(cfg,groups)
+        gaps=sum(group["gaps"] for group in groups.values())
+        controller.capacity_status = dict(state="partial" if gaps else "ready",
+            recoveryAsOf=verified.get("at"),next=controller._next_capacity,last=now,gaps=gaps,groups=groups)
     except Exception as exc:
         controller.capacity_status = dict(state="failed",reason=type(exc).__name__,next=controller._next_capacity)

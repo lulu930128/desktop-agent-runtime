@@ -20,3 +20,26 @@ class Assets(TestCase):
                 second=inventory({"assets":tmp},previous=first)
             self.assertEqual(second["items"],first["items"])
             self.assertEqual(second["totals"]["assets"]["delta"],0)
+
+    def test_persistent_worker(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import json
+        from kuro_launcher.asset_inventory import capacity
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            directory=root/"history"
+            directory.mkdir()
+            (directory/"owner.pending").write_bytes(b"pending")
+            cfg=SimpleNamespace(root=root,logs_dir=root/"logs",config_path=root/"settings")
+            with patch("kuro_launcher.config.agent_spaces_root",return_value=root),patch(
+                    "kuro_launcher.asset_inventory.scopes",return_value={"history":directory}):
+                for delta in (None,1):
+                    owner=SimpleNamespace(cfg=cfg)
+                    capacity(owner)
+                    item=owner.capacity_status["groups"]["history"]
+                    self.assertEqual(item["pending"],1)
+                    self.assertEqual(item["delta"],delta)
+                    self.assertEqual(item["restore"],"unverified")
+                    self.assertTrue(json.loads((root/"local_state/lifecycle/inventory.json").read_bytes())["items"])
+                    (directory/"other").write_bytes(b"x")
