@@ -830,7 +830,10 @@ def _tts_pipeline_log_path() -> Path:
         if logs_root
         else Path(__file__).resolve().parents[4] / "launcher_logs"
     )
-    base_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        base_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass  # open_log handles fallback on write
     return base_dir / "tts_pipeline.jsonl"
 
 

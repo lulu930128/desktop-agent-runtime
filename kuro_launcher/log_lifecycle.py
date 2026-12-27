@@ -17,27 +17,35 @@ LOCK = threading.RLock()
 LIMIT = 10_000_000
 
 
-def online():
+def primary():
+    return Path(os.environ.get("KURO_LAUNCHER_LOGS_DIR","").strip() or PRIMARY).absolute()
+
+
+def spool(root):
+    return SPOOL / sha256(str(root).casefold().encode()).hexdigest()[:16]
+
+
+def online(root):
     try:
-        import win32api
-        return (win32api.GetVolumeInformation("E:/")[1] & 0xffffffff) == 3397388197 and PRIMARY.is_dir() and PRIMARY.resolve() == PRIMARY
-    except Exception:
+        root.mkdir(parents=True, exist_ok=True)
+        return root.resolve() == root
+    except OSError:
         return False
 
 
-def route(path):
-    if path.is_relative_to(SPOOL) and online():
-        return PRIMARY / path.relative_to(SPOOL)
-    if path.is_relative_to(PRIMARY) and not online():
-        return SPOOL / path.relative_to(PRIMARY)
-    return path
+def fallback(path, root):
+    if not path.is_relative_to(root):
+        raise OSError("outside log root")
+    return spool(root) / path.relative_to(root)
 
 
-@contextmanager
-def append(path):
-    with LOCK:
-        target = route(path)
+def open_log(path, root, mode):
+    def acquire(target):
         target.parent.mkdir(parents=True, exist_ok=True)
+        if target.resolve() != target.absolute():
+            raise OSError("redirected log")
+        if mode == "ab":
+            return target.open(mode)
         if target.exists():
             info = target.stat()
             if info.st_size >= LIMIT or datetime.fromtimestamp(info.st_mtime).date() != datetime.now().date():
@@ -45,17 +53,34 @@ def append(path):
                     target.rename(target.with_suffix("." + str(time.time_ns()) + ".log"))
                 else:
                     target.rename(target.with_name(target.name + "." + uuid4().hex + ".closed"))
-        with target.open("a", encoding="utf8", errors="replace") as stream:
-            yield stream
+        return target.open(mode, encoding="utf8", errors="replace")
+    try:
+        return acquire(path)
+    except OSError:
+        return acquire(fallback(path,root))
+
+
+@contextmanager
+def append(path, root=None):
+    with LOCK, open_log(path, root or primary(), "a") as stream:
+        yield stream
 
 
 class Sink:
-    def __init__(self, path):
+    def __init__(self, path, root=None):
         self.path = path
+        self.root = root or primary()
 
     def write(self, value):
-        with append(self.path) as file:
-            return file.write(value)
+        try:
+            with append(self.path,self.root) as file:
+                return file.write(value)
+        except OSError:
+            with LOCK:
+                target = fallback(self.path,self.root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("a",encoding="utf8",errors="replace") as file:
+                    return file.write(value)
 
     def flush(self):
         pass
@@ -116,22 +141,38 @@ def expired(root, now):
             yield p, sha256(p.read_bytes()).hexdigest()
 
 
-def maintain(cfg):
-    ready = online()
-    pending = moved = 0
-    if SPOOL.is_dir():
-        for p in SPOOL.rglob("*"):
+def maintain(cfg, *, apply=False):
+    root = cfg.logs_dir
+    local = spool(root)
+    ready = online(root) if apply else root.is_dir()
+    pending = moved = retired = released = 0
+    if local.is_dir():
+        for p in local.rglob("*"):
             if not p.is_file():
                 continue
-            if not ready or p.resolve() != p.absolute():
+            if not ready or p.resolve() != p.absolute() or not apply:
                 pending += 1
                 continue
             try:
-                closed_copy(p, PRIMARY / "offline" / p.relative_to(SPOOL), sha256(p.read_bytes()).hexdigest(), retire=True)
+                closed_copy(p, root / "offline" / p.relative_to(local), sha256(p.read_bytes()).hexdigest(), retire=True)
                 moved += 1
             except Exception:
                 pending += 1
-    roots = [cfg.open_llm_dir / "logs", cfg.logs_dir / "debug"]
-    count = sum(1 for root in roots for _ in expired(root, time.time()))
+    candidates = [(p,h) for folder in (cfg.open_llm_dir/"logs",root/"debug")
+                  for p,h in expired(folder,time.time())]
+    if apply and ready:
+        for p,h in candidates:
+            try:
+                size = p.stat().st_size
+                if p.with_suffix(".hold").exists() or p.stat().st_mtime >= time.time()-30*86400:
+                    continue
+                closed_copy(p,root/"recovery"/h/p.name,h,retire=True)
+                retired += 1
+                released += size
+            except Exception:
+                continue
+    pending += len(candidates)-retired
     return dict(state="offline" if not ready else "pending" if pending else "ready",
-                pending=pending, copied=moved, expiredDebug=count, checked=int(time.time()))
+                drive=root.drive, override=bool(os.getenv("KURO_LAUNCHER_LOGS_DIR","").strip()),
+                pending=pending, copied=moved, retired=retired, retiredBytes=released,
+                expiredDebug=len(candidates), checked=int(time.time()))

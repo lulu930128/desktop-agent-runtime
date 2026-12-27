@@ -121,8 +121,8 @@ class CoreRuntime:
                     "--mail-max-bytes", str(max_bytes),
                 ])
             log_path = self.cfg.logs_dir / "core" / f"{self.instance}.log"
-            log_path.parent.mkdir(parents=True, exist_ok=True)
-            self._log_file = log_path.open("ab")
+            from .log_lifecycle import open_log
+            self._log_file = open_log(log_path, self.cfg.logs_dir, "ab")
             try:
                 process = subprocess.Popen(command, cwd=self.cfg.root, env=env, stdout=self._log_file,
                                            stderr=subprocess.STDOUT, **windows_hidden_subprocess_kwargs())

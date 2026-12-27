@@ -32,7 +32,10 @@ def _debug_dump_paths() -> tuple[Path, Path]:
     else:
         base_dir = Path(__file__).resolve().parents[4] / "launcher_logs"
 
-    base_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        base_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass  # open_log handles fallback on write
     return (
         base_dir / "tts_params_dump.jsonl",
         base_dir / "tts_response_dump.jsonl",

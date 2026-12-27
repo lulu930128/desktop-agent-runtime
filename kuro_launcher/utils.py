@@ -283,12 +283,10 @@ def build_logs_dir(
     base = root / service / year_month_dir / day_dir
 
     if aggregate_daily:
-        base.mkdir(parents=True, exist_ok=True)
         return base
 
     if not run_id:
         run_id = now.strftime("%Y-%m-%d_%H-%M-%S")
 
     p = base / run_id
-    p.mkdir(parents=True, exist_ok=True)
     return p

@@ -57,7 +57,9 @@ def _pump_stream(stream, out_f: TextIO, combined_f: TextIO, prefix: str):
                 combined_f.write(f"[{datetime.now().astimezone().isoformat()}][{prefix}] {line}")
                 combined_f.flush()
             except Exception:
-                pass
+                import sys
+                if sys.__stderr__:
+                    print("Launcher diagnostic spool unavailable", file=sys.__stderr__)
     finally:
         try:
             stream.close()
@@ -82,10 +84,9 @@ def spawn_process(
       - aggregate_daily=False => logs_root/name/YYYY/MM/DD/run_id (run_id required)
     """
     log_dir = build_logs_dir(Path(logs_root), name, run_id=run_id, aggregate_daily=aggregate_daily)
-    log_dir.mkdir(parents=True, exist_ok=True)
 
     combined_path = log_dir / f"{name}.combined.log"
-    combined_f = Sink(combined_path)
+    combined_f = Sink(combined_path, Path(logs_root))
     out_path = err_path = combined_path
     out_f = err_f = None
 

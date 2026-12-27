@@ -1568,7 +1568,7 @@ class QtLauncherController:
         if time.time() >= getattr(self, "_next_log_check", 0):
             from .log_lifecycle import maintain
             try:
-                self.log_status = maintain(self.cfg)
+                self.log_status = maintain(self.cfg, apply=True)
             except Exception as exc:
                 self.log_status = dict(state="failed", reason=type(exc).__name__)
             self._next_log_check = time.time() + (60 if self.log_status["state"] != "ready" else 3600)
@@ -2284,8 +2284,8 @@ class QtLauncherController:
                     "KURO_MAIL_STATUS_FILE", "KURO_MAIL_WORK_FILE", "KURO_MAIL_POLLER_OWNER"):
             env.pop(key, None)
         log_path = self.cfg.logs_dir / "pet-electron" / f"{instance_id}.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        output = log_path.open("ab")
+        from .log_lifecycle import open_log
+        output = open_log(log_path, self.cfg.logs_dir, "ab")
         try:
             proc = subprocess.Popen(
                 [str(runtime_exe), "."],
