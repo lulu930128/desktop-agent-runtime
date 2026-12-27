@@ -71,6 +71,8 @@ def provider_error(status, code, raw):
         error = None
     if status == 400 and error == "invalid_grant":
         return Failure("authorization_expired", status, "invalid_grant")
+    if status in (400, 401) and error == "invalid_client":
+        return Failure("desktop_client_required", status, "invalid_client")
     if status != 403 or not isinstance(error, dict):
         return Failure(code, status)
     details = error.get("details")
@@ -107,6 +109,7 @@ def diagnostic(exc):
     code = exc.code if exc.code in GUIDANCE else "authorization_failed"
     stages = (
         "token_exchange",
+        "token_refresh",
         "calendar_setup",
         "calendar_list",
         "calendar_selection",
@@ -114,7 +117,8 @@ def diagnostic(exc):
         "state_store",
     )
     stage = exc.stage if exc.stage in stages else "consent"
-    reason = exc.reason if exc.reason in (*FORBIDDEN, "SERVICE_DISABLED", "invalid_grant") else None
+    reasons = (*FORBIDDEN, "SERVICE_DISABLED", "invalid_grant", "invalid_client", "client_changed")
+    reason = exc.reason if exc.reason in reasons else None
     status = exc.status if isinstance(exc.status, int) and 100 <= exc.status <= 599 else None
     parts = [stage, code]
     if status:
@@ -177,23 +181,45 @@ class Authorization:
         self.failure = None
         self.closed = False
 
-    def client_path(self):
+    @staticmethod
+    def _binding(client):
+        return hashlib.sha256(client["client_id"].encode()).hexdigest()
+
+    def _select(self, binding=None):
+        # Unbound legacy grants use exactly the previous configured path. Never
+        # try a refresh against multiple clients to discover which one works.
+        paths = [self.client]
         fallback = os.environ.get("KURO_CALENDAR_DESKTOP_CLIENT")
-        return self.client if self.client.exists() or not fallback else Path(fallback)
+        if fallback:
+            paths.append(Path(fallback))
+        for path in paths:
+            if not path.exists():
+                continue
+            try:
+                client = self._read_client(path)
+            except Failure:
+                if not binding:
+                    raise
+                continue
+            if not binding or self._binding(client) == binding:
+                return client, "calendar" if path == self.client else "mail_desktop_client"
+        raise Failure("desktop_client_required", reason="client_changed" if binding else None)
 
     def configuration(self):
         try:
-            self.credentials()
+            binding = self.load().get("clientBinding")
+        except Failure:
+            binding = None
+        try:
+            _, source = self._select(binding)
         except Failure:
             return dict(clientConfigured=False, clientSource="none")
-        return dict(
-            clientConfigured=True,
-            clientSource="calendar" if self.client_path() == self.client else "mail_desktop_client",
-        )
+        return dict(clientConfigured=True, clientSource=source)
 
-    def credentials(self):
+    @staticmethod
+    def _read_client(path):
         try:
-            c = json.loads(self.client_path().read_text(encoding="utf-8-sig"))["installed"]
+            c = json.loads(path.read_text(encoding="utf-8-sig"))["installed"]
             if not isinstance(c.get("client_id"), str) or not c["client_id"].strip():
                 raise ValueError()
             return {k: c[k] for k in ("client_id", "client_secret") if c.get(k)}
@@ -204,22 +230,28 @@ class Authorization:
         if not self.file.exists():
             raise Failure("unconnected")
         try:
-            return json.loads(kuro_dpapi.unprotect(self.file.read_bytes()))
+            token = json.loads(kuro_dpapi.unprotect(self.file.read_bytes()))
+            if not isinstance(token, dict):
+                raise ValueError()
+            return token
         except Exception:
             raise Failure("credential_unavailable") from None
 
-    def exchange(self, fields, previous=None):
+    def exchange(self, fields, previous=None, *, client=None):
         previous = previous or {}
+        if client is None:
+            client, _ = self._select(previous.get("clientBinding"))
         result = request(
             TOKEN,
             "POST",
-            urlencode({**self.credentials(), **fields}).encode(),
+            urlencode({**client, **fields}).encode(),
             {"Content-Type": "application/x-www-form-urlencoded"},
         )
         scopes = result.get("scope", previous.get("scope", ""))
         if not SCOPES.issubset(scopes.split()):
             raise Failure("missing_scope")
         token = dict(
+            clientBinding=self._binding(client),
             access=result.get("access_token"),
             refresh=result.get("refresh_token") or previous.get("refresh"),
             scope=scopes,
@@ -241,7 +273,10 @@ class Authorization:
         with self.lock:
             t = self.load()
             if refresh or t["expires"] <= time.time() + 60:
-                t = self.exchange(dict(grant_type="refresh_token", refresh_token=t["refresh"]), t)
+                if not t.get("refresh"):
+                    raise Failure("offline_access_required")
+                with authorization_stage("token_refresh"):
+                    t = self.exchange(dict(grant_type="refresh_token", refresh_token=t["refresh"]), t)
                 self.save(t)
             return t["access"]
 
@@ -255,7 +290,7 @@ class Authorization:
         with self.lock:
             if self.closed or self.pending:
                 raise Failure("authorization_busy")
-            client = self.credentials()
+            client, _ = self._select()
             state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
             challenge = (
                 base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
@@ -290,7 +325,8 @@ class Authorization:
                                     code=q["code"][0],
                                     redirect_uri=redirect,
                                     code_verifier=verifier,
-                                )
+                                ),
+                                client=client,
                             )
                         with authorization_stage("calendar_setup"):
                             accepted(state, token)

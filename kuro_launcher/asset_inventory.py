@@ -32,17 +32,42 @@ def classify_bundle(name, loaded, rollback):
     return _reasons(name, loaded, rollback, RELEASE_PIN, ())[0]
 
 
-def _verify_version(directory, candidate):
+def _legacy_payload(directory, entry, reason):
+    """Check the historical payload without conferring release trust."""
+    from .qt_web_host import AssetBundle
+    entry["reviewEvidence"] = "invalid_payload"
+    manifest = (directory / "candidate-manifest.json").read_bytes()
+    bundle = AssetBundle(directory, manifest_bytes=manifest)
+    expected = len(bundle.assets) + 1 + int(reason == "unsigned")
+    if entry["count"] == expected:
+        entry.update(manifestSha256=hashlib.sha256(manifest).hexdigest(),
+                     reviewEvidence="payload_only_" + reason)
+
+
+def _verify_version(directory, candidate, entry, loaded_bundle):
     """A historical self-signature proves consistency only, never adoption."""
     try:
-        record = json.loads((directory / "owner-build.json").read_bytes())
+        try:
+            build = (directory / "owner-build.json").read_bytes()
+        except FileNotFoundError:
+            _legacy_payload(directory, entry, "missing_build")
+            return "incomplete"
+        record = json.loads(build)
+        if "publicKey" not in record or "signature" not in record:
+            _legacy_payload(directory, entry, "unsigned")
+            return "invalid"
         pin = OwnerBundlePin(record["fingerprint"], record["manifestSha256"],
                              record["publicKey"], record["signature"])
         if pin.fingerprint != directory.name or record["lineage"]["contract"] != "kuro.qt.owner-build.v1":
             return "invalid"
         if candidate and pin.fingerprint == candidate.fingerprint and candidate != pin:
             return "pin_mismatch"
-        VerifiedOwnerBundle.load(directory, pin)
+        verified = VerifiedOwnerBundle.load(directory, pin)
+        if verified.build_sha256 != hashlib.sha256(build).hexdigest():
+            return "build_changed"
+        entry["manifestSha256"] = pin.manifest_sha256
+        if loaded_bundle and loaded_bundle.fingerprint == directory.name and loaded_bundle != pin:
+            return "loaded_pin_mismatch"
         return "source_verified" if pin == candidate else "self_signed"
     except FileNotFoundError:
         return "incomplete"
@@ -61,7 +86,10 @@ def allocated(path,info):
     return None if low==0xffffffff else (high.value<<32)+low
 
 
-def inventory(scopes, *, previous=None, loaded=(), rollback=(), candidate=RELEASE_PIN, references=()):
+def inventory(scopes, *, previous=None, loaded=(), rollback=(), candidate=RELEASE_PIN, references=(),
+              loaded_bundle=None):
+    if loaded_bundle:
+        loaded = (*loaded, loaded_bundle.fingerprint)
     seen=set()
     items={}
     gaps=[]
@@ -155,13 +183,22 @@ def inventory(scopes, *, previous=None, loaded=(), rollback=(), candidate=RELEAS
                 elif name in blocked:
                     entry["verification"] = "unreadable"
                 elif entry["verification"] == "pending":
-                    entry["verification"] = _verify_version(root / name, candidate)
+                    entry["verification"] = _verify_version(root / name, candidate, entry, loaded_bundle)
+                if entry["reasons"] == ["review"]:
+                    entry.setdefault("reviewEvidence", entry["verification"])
                 # Historical verification defects are not unread file sizes.
                 # Keep their review evidence without disabling capacity deltas.
                 if (entry["verification"] not in ("build", "self_signed", "source_verified")
                         and entry["reasons"] != ["review"]):
                     gaps.append((str(root / name), "bundle_" + entry["verification"]))
+            # Matching payloads can have different lineage and rollback obligations.
+            # Keep every owner identity and count its physical files exactly once.
+            matches = Counter(v["manifestSha256"] for v in versions.values() if "manifestSha256" in v)
+            for entry in versions.values():
+                if "manifestSha256" in entry:
+                    entry["matchingPayloads"] = matches[entry["manifestSha256"]]
         group["gaps"]=len(gaps)-gap_start
+        group["gapReasons"] = dict(Counter(reason for _, reason in gaps[gap_start:]))
         old=previous and previous["totals"].get(owner)
         if old and old["root"]==str(root):
             group["delta"]=group["bytes"]-old["bytes"]
@@ -285,7 +322,7 @@ def capacity(controller):
                 candidate = disk_pin(source.read_bytes())
             except (OSError, ValueError):
                 pass
-        report = inventory(roots, previous=old, loaded=(pin.fingerprint,) if pin else (),
+        report = inventory(roots, previous=old, loaded_bundle=pin,
                            candidate=candidate, rollback=verified.get("qtRollback", ()),
                            references=verified.get("qtReferences", ()))
         report.update(_previous=old, boot=boot,
@@ -295,6 +332,7 @@ def capacity(controller):
                 if unknown:
                     report["gaps"].append((str(roots["qt"]), reason))
                     report["totals"]["qt"]["gaps"] += 1
+                    report["totals"]["qt"]["gapReasons"][reason] = 1
         groups = {k:dict(count=r["count"],bytes=r["bytes"],delta=r["delta"],drive=r["drive"],
                          filePending=r["pending"],fileReview=r["review"],
                          pending=r["pending"],review=r["review"],gaps=r["gaps"],
@@ -302,7 +340,12 @@ def capacity(controller):
                   for k,r in report["totals"].items()}
         if "qt" in groups:
             versions = report["versions"].values()
+            evidence = Counter()
+            for entry in versions:
+                if "reviewEvidence" in entry and entry["reasons"] == ["review"]:
+                    evidence[entry["reviewEvidence"]] += entry["count"]
             groups["qt"].update(
+                reviewFilesByEvidence=dict(evidence),
                 disk=candidate.fingerprint if candidate else None, loaded=pin.fingerprint if pin else None,
                 diskManifest=candidate.manifest_sha256 if candidate else None,
                 loadedManifest=pin.manifest_sha256 if pin else None, loadedBoot=report["boot"] if pin else None,

@@ -66,6 +66,7 @@ function humanoid(vrm: VRM): AvatarRig {
   const blinks = supported("blink") ? ["blink"] : ["blinkLeft", "blinkRight"].filter(supported);
   const lips = supported("aa");
   if (vrm.lookAt) vrm.lookAt.autoUpdate = false;
+  let tilt = 0;
   return {
     kind: "vrm", model: vrm.scene,
     features: { blink: blinks.length > 0, lips, expressions: expressions.length > 0, clips: motion.count },
@@ -75,7 +76,8 @@ function humanoid(vrm: VRM): AvatarRig {
       // Animate the normalized humanoid so the rest-pose axes of the source
       // skeleton and the VRM 0.x forward convention stay inside the adapter.
       const breath = Math.sin(time * 2.28);
-      const tilt = activity === "thinking" ? -.105 : activity === "listening" ? .084 : 0;
+      const targetTilt = activity === "thinking" ? -.105 : activity === "listening" ? .084 : 0;
+      tilt += (targetTilt - tilt) * (1 - Math.exp(-delta * 7));
       if (head) head.rotation.set(-.17 * lookY + .019 * jaw, .26 * lookX, tilt + .014 * breath);
       if (neck) neck.rotation.set(-.055 * lookY, .088 * lookX, .035 * gesture);
       if (chest) chest.rotation.set(.012 * breath, .067 * lookX, .02 * Math.sin(time * 1.35));
@@ -92,7 +94,7 @@ function humanoid(vrm: VRM): AvatarRig {
           manager.setValue(cue, weight + (target - weight) * (1 - Math.exp(-delta * 9)));
         }
         blinks.forEach(key => manager.setValue(key, Math.max(blink, close)));
-        if (lips) manager.setValue("aa", activity === "speaking" ? jaw : Math.max(jaw, motion.details.mouth));
+        if (lips) manager.setValue("aa", activity === "idle" ? Math.max(jaw, motion.details.mouth) : jaw);
       }
       vrm.update(delta);
     },

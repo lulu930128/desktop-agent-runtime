@@ -58,7 +58,6 @@ const CONTROL_PORT = Number(process.env.KURO_PET_CONTROL_PORT || "23567");
 const PET_CURSOR_POLL_MS = 50;
 const PET_CURSOR_HEARTBEAT_MS = 750;
 const PET_INTERACTION_LEASE_TIMEOUT_MS = 1800;
-const PET_INTERACTION_LEASE_WATCHDOG_MS = 250;
 const PET_ANCHOR_SAVE_DELAY_MS = 240;
 const PET_HOST_SHRINK_DELAY_MS = 360;
 const PET_FIXED_DESKTOP_SHELL = process.env.KURO_PET_FIXED_DESKTOP_SHELL !== "0";
@@ -97,6 +96,24 @@ if (process.platform === "win32") {
 const { actorUrl, readBindings, startFleet } = require("./main-process/pet-fleet");
 let fleet = null;
 let controlServer = null;
+let cursorTimer = null;
+
+// Cursor coordinates are global DIPs. Sample once per fleet at the existing
+// tracking rate, keeping heartbeat and hover decisions local to each actor.
+function syncCursorTimer() {
+  let active = false;
+  fleet?.each(pet => { active ||= pet.tracking(); });
+  if (!active) {
+    clearInterval(cursorTimer);
+    cursorTimer = null;
+  } else if (!cursorTimer) {
+    cursorTimer = setInterval(() => {
+      const point = screen.getCursorScreenPoint();
+      fleet.each(pet => { if (pet.tracking()) pet.broadcastPetCursorPoint(point); });
+    }, PET_CURSOR_POLL_MS);
+    cursorTimer.unref?.();
+  }
+}
 
 function makePet(binding, statePath, appState, playback) {
 const presentationInstance = require("node:crypto").randomUUID();
@@ -157,7 +174,8 @@ let lastPetMousePolicy = null;
 let lastPetWindowPolicy = null;
 let petWindowLayerRefreshGeneration = 0;
 let petWindowLayerRepairScheduled = false;
-let petCursorBroadcastTimer = null;
+let tracking = false;
+let rendererUnavailable = false;
 let petInteractionLeaseTimer = null;
 let lastPetCursorPoint = null;
 let petAnchorSaveTimer = null;
@@ -923,21 +941,20 @@ function applyIgnoreMouseState() {
 
 function updateComponentHoverLease(componentName, hovered) {
   const normalizedName = String(componentName || "").trim();
-  if (!normalizedName) return;
+  if (!normalizedName || (hovered && !tracking)) return;
   hoveredComponents.set(normalizedName, Boolean(hovered));
   if (hovered) {
     componentHoverLeaseAt.set(normalizedName, Date.now());
+    startPetInteractionLeaseWatchdog();
   } else {
     componentHoverLeaseAt.delete(normalizedName);
+    if (!componentHoverLeaseAt.size) stopPetInteractionLeaseWatchdog();
   }
 }
 
 function failClosedPetInteraction(reason) {
   const hadInteractiveState = Array.from(hoveredComponents.values()).some(Boolean);
-  activeWindowDrag = null;
-  hoveredComponents.clear();
-  componentHoverLeaseAt.clear();
-  petInteractionState.dragActive = false;
+  clearPetInteractionState();
   if (hadInteractiveState) {
     petLog("pet-interaction-fail-closed", { reason });
   }
@@ -946,31 +963,27 @@ function failClosedPetInteraction(reason) {
 }
 
 function startPetInteractionLeaseWatchdog() {
-  if (petInteractionLeaseTimer) return;
-  petInteractionLeaseTimer = setInterval(() => {
-    if (!PET_FIXED_DESKTOP_SHELL || appState.mode !== "pet") return;
-    const now = Date.now();
-    const staleInteractive = Array.from(hoveredComponents.entries()).some(
-      ([componentName, hovered]) =>
-        hovered &&
-        now - (componentHoverLeaseAt.get(componentName) || 0) >
-          PET_INTERACTION_LEASE_TIMEOUT_MS
-    );
-    if (staleInteractive) {
-      failClosedPetInteraction("interaction-lease-expired");
-    }
-  }, PET_INTERACTION_LEASE_WATCHDOG_MS);
+  if (petInteractionLeaseTimer || !PET_FIXED_DESKTOP_SHELL || appState.mode !== "pet" ||
+      !componentHoverLeaseAt.size) return;
+  const oldest = Math.min(...componentHoverLeaseAt.values());
+  const delay = oldest + PET_INTERACTION_LEASE_TIMEOUT_MS + 1 - Date.now();
+  if (delay <= 0) return failClosedPetInteraction("interaction-lease-expired");
+  petInteractionLeaseTimer = setTimeout(() => {
+    petInteractionLeaseTimer = null;
+    startPetInteractionLeaseWatchdog();
+  }, delay);
   petInteractionLeaseTimer.unref?.();
 }
 
 function stopPetInteractionLeaseWatchdog() {
   if (petInteractionLeaseTimer) {
-    clearInterval(petInteractionLeaseTimer);
+    clearTimeout(petInteractionLeaseTimer);
     petInteractionLeaseTimer = null;
   }
 }
 
 function clearPetInteractionState() {
+  stopPetInteractionLeaseWatchdog();
   activeWindowDrag = null;
   hoveredComponents.clear();
   componentHoverLeaseAt.clear();
@@ -984,17 +997,6 @@ function setForceIgnoreMouse(enabled) {
   applyIgnoreMouseState();
   broadcast("force-ignore-mouse-changed", appState.forceIgnoreMouse);
   return appState.forceIgnoreMouse;
-}
-
-function applyPetFocusPolicy() {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return;
-  }
-
-  const policy = resolvePetWindowPolicy(appState);
-  if (mainWindow.isFocusable() !== policy.focusable) {
-    mainWindow.setFocusable(policy.focusable);
-  }
 }
 
 function applyPetWindowLayerPolicy({ reason = "unspecified", moveTop = false } = {}) {
@@ -1059,7 +1061,9 @@ function setPetGameMode(enabled) {
   appState.petGameMode = Boolean(enabled);
   clearPetInteractionState();
   saveCurrentState();
-  applyPetFocusPolicy();
+  petWindowLayerRefreshGeneration += 1;
+  applyPetWindowLayerPolicy({ reason: "game-mode" });
+  syncPetActivity();
   applyIgnoreMouseState();
   return appState.petGameMode;
 }
@@ -1084,8 +1088,9 @@ function showPetWindow({ focus = true } = {}) {
   }
 
   if (appState.mode === "pet") {
+    const alreadyVisible = isPetNativeWindowVisible();
     mainWindow.showInactive();
-    schedulePetWindowLayerRefresh("show-pet-window", { moveTop: true });
+    if (alreadyVisible) schedulePetWindowLayerRefresh("show-pet-window", { moveTop: true });
     return;
   }
 
@@ -1112,6 +1117,7 @@ function setAppearance(payload) {
     if (payload.opacity !== undefined) {
       appState.petOpacity = opacity;
       mainWindow.setOpacity(opacity / 100);
+      syncPetActivity();
       applyIgnoreMouseState();
     }
     if (payload.alwaysOnTop !== undefined) {
@@ -1250,23 +1256,18 @@ function broadcast(channel, payload) {
   mainWindow.webContents.send(channel, payload);
 }
 
-function broadcastPetCursorPoint(force = false) {
-  if (!mainWindow || mainWindow.isDestroyed() || appState.mode !== "pet") {
-    return;
-  }
-
-  const point = screen.getCursorScreenPoint();
+function broadcastPetCursorPoint(point) {
   const now = Date.now();
   const unchanged =
     lastPetCursorPoint &&
     lastPetCursorPoint.x === point.x &&
     lastPetCursorPoint.y === point.y;
-  if (!force && unchanged && now - lastPetCursorPoint.sentAt < PET_CURSOR_HEARTBEAT_MS) {
+  if (unchanged && now - lastPetCursorPoint.sentAt < PET_CURSOR_HEARTBEAT_MS) {
     return;
   }
 
   if (avatars?.status().kind === "vrm") {
-    broadcast("pet-command", {type:"vrm-paused",enabled:!vrmAvailable() || menuOpen});
+    broadcast("pet-command", {type:"vrm-paused",enabled:!vrmAvailable() || menuOpen,suspended:false});
   }
   lastPetCursorPoint = { x: point.x, y: point.y, sentAt: now };
   broadcast("pet-command", {
@@ -1275,16 +1276,21 @@ function broadcastPetCursorPoint(force = false) {
   });
 }
 
-function startPetCursorTracking() {
-  if (petCursorBroadcastTimer) {
-    return;
+function syncPetActivity(force = false) {
+  const active = !appIsQuitting && !rendererUnavailable && appState.mode === "pet" &&
+    !appState.hidden && !appState.petGameMode && appState.petOpacity > 0 && isPetNativeWindowVisible();
+  if (!force && tracking === active) return;
+  tracking = active;
+  lastPetCursorPoint = null;
+  syncCursorTimer();
+  if (!active) {
+    failClosedPetInteraction("pet-suspended");
+    if (appIsQuitting || rendererUnavailable) return;
   }
-  broadcastPetCursorPoint(true);
-  petCursorBroadcastTimer = setInterval(
-    () => broadcastPetCursorPoint(false),
-    PET_CURSOR_POLL_MS
-  );
-  petCursorBroadcastTimer.unref?.();
+  if (!active || avatars?.status().kind !== "vrm") {
+    broadcast("pet-command", {type:"vrm-paused",enabled:!active,suspended:!active});
+  }
+  if (active) broadcastPetCursorPoint(screen.getCursorScreenPoint());
 }
 
 async function executeRenderer(code) {
@@ -1928,7 +1934,7 @@ function createWindow() {
     resizable: false,
     skipTaskbar: true,
     focusable: false,
-    alwaysOnTop: appState.mode === "pet" && appState.petAlwaysOnTop !== false,
+    alwaysOnTop: resolvePetWindowPolicy(appState).alwaysOnTop,
     opacity: (appState.petOpacity ?? 100) / 100,
     fullscreenable: false,
     title: APP_NAME,
@@ -1959,19 +1965,23 @@ function createWindow() {
   applyPetWindow();
   reconcilePetNativeShell("startup");
   mainWindow.on("show", () => {
+    syncPetActivity();
     schedulePetWindowLayerRefresh("pet-window-show-event", { moveTop: appState.mode === "pet" });
   });
+  mainWindow.on("hide", () => syncPetActivity());
+  mainWindow.on("minimize", () => syncPetActivity());
   mainWindow.on("restore", () => {
+    syncPetActivity();
     schedulePetWindowLayerRefresh("pet-window-restore-event", { moveTop: appState.mode === "pet" });
   });
   mainWindow.on("always-on-top-changed", (_event, isAlwaysOnTop) => {
-    if (appState.mode !== "pet" || !appState.petAlwaysOnTop || isAlwaysOnTop || petWindowLayerRepairScheduled) {
+    if (!resolvePetWindowPolicy(appState).alwaysOnTop || isAlwaysOnTop || petWindowLayerRepairScheduled) {
       return;
     }
     petWindowLayerRepairScheduled = true;
     setTimeout(() => {
       petWindowLayerRepairScheduled = false;
-      if (mainWindow && !mainWindow.isDestroyed() && appState.mode === "pet" && appState.petAlwaysOnTop) {
+      if (isPetNativeWindowVisible() && resolvePetWindowPolicy(appState).alwaysOnTop) {
         schedulePetWindowLayerRefresh("always-on-top-lost", { moveTop: true });
       }
     }, 0);
@@ -2019,6 +2029,7 @@ function createWindow() {
     petWindowLayerRefreshGeneration += 1;
     petWindowLayerRepairScheduled = false;
     mainWindow = null;
+    syncPetActivity();
   });
 
   mainWindow.on("maximize", () => broadcast("window-maximized-change", true));
@@ -2028,7 +2039,8 @@ function createWindow() {
 
   mainWindow.webContents.on("did-finish-load", () => {
     petLog("did-finish-load");
-    broadcastPetCursorPoint(true);
+    rendererUnavailable = false;
+    syncPetActivity(true);
     mainWindow.webContents
       .executeJavaScript(
         `JSON.stringify({
@@ -2053,9 +2065,11 @@ function createWindow() {
     }, 180);
   });
 
-  mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL) => {
+  mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     petLog("did-fail-load", { errorCode, errorDescription, validatedURL });
-    failClosedPetInteraction("renderer-load-failed");
+    if (isMainFrame === false) return;
+    rendererUnavailable = true;
+    syncPetActivity();
     if (!rendererBuildAvailable) {
       mainWindow.loadURL(
         `data:text/html;charset=utf-8,${encodeURIComponent(
@@ -2083,12 +2097,18 @@ function createWindow() {
 
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
     petLog("render-process-gone", details);
-    failClosedPetInteraction("renderer-process-gone");
+    rendererUnavailable = true;
+    syncPetActivity();
   });
 
   mainWindow.webContents.on("unresponsive", () => {
     petLog("renderer-unresponsive");
-    failClosedPetInteraction("renderer-unresponsive");
+    rendererUnavailable = true;
+    syncPetActivity();
+  });
+  mainWindow.webContents.on("responsive", () => {
+    rendererUnavailable = false;
+    syncPetActivity(true);
   });
 
   mainWindow.webContents.on("before-input-event", (_event, input) => {
@@ -2328,11 +2348,11 @@ function registerIpc(ipcMain, avatars = null) {
     void refreshRuntimeCapabilities();
     const capabilityTimer = setInterval(() => { void refreshRuntimeCapabilities(); }, 5000);
     capabilityTimer.unref();
-    startPetCursorTracking();
-    startPetInteractionLeaseWatchdog();
     if (appState.petExplore) exploration.configure(true, false);
 
     return {
+      tracking: () => tracking,
+      broadcastPetCursorPoint,
       observeSpeaker,
       visibleBounds: () => isPetNativeWindowVisible() && !appState.hidden
         ? { id: binding.id, bounds: latestPetModelScreenBounds } : null,
@@ -2348,7 +2368,7 @@ function registerIpc(ipcMain, avatars = null) {
         clearPetHostShrinkTimer();
         clearPetInteractionTimer();
         clearInterval(capabilityTimer);
-        clearInterval(petCursorBroadcastTimer);
+        syncPetActivity();
         stopPetInteractionLeaseWatchdog();
       }
     };
@@ -2363,6 +2383,7 @@ function createWindows() {
     sample: voice => fs.readFileSync(previewPath(voice)).toString("base64"),
     log: petLog
   });
+  syncCursorTimer();
   controlServer = createControlServer({
     host: CONTROL_HOST, port: CONTROL_PORT, resolveAgent: fleet.resolve, agentSummary: fleet.summary, log: petLog
   });

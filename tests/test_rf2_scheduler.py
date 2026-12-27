@@ -66,11 +66,11 @@ class SchedulerTests(IsolatedAsyncioTestCase):
         original = life_budget.catalog
         turns = []
 
-        async def delayed(profile):
+        async def delayed(profile, **kwargs):
             if not turns and self.desk.active:
                 turns.append(self.chat())
                 self.now += 70_000
-            return await original(profile)
+            return await original(profile, **kwargs)
 
         self.override(patch.object(life_budget, "catalog", delayed))
         key = await self.enable(first=True, minutes=1, limitTime=True)

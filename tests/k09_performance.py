@@ -25,6 +25,19 @@ def serve(route):
     route.fulfill(status=404)
 
 
+MODEL_BRIDGE = BRIDGE + """
+          const translate = url => String(url).replace("kuro-model://local/", "https://fixture.invalid/models/");
+          const fetchLocal = window.fetch;
+          window.fetch = (url, options) => fetchLocal(translate(url), options);
+          const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+          Object.defineProperty(HTMLImageElement.prototype, 'src', {
+            ...src, set(value) {src.set.call(this, translate(value))}
+          });
+          window.inspectModel = () => __kuroLive2DInspector.getSnapshot().model;
+          window.valueOfId = id => inspectModel().parameters.find(p=>p.id===id).value;
+        """
+
+
 def main():
     body = io.BytesIO()
     with wave.open(body, "wb") as audio:
@@ -39,17 +52,7 @@ def main():
         page.set_default_timeout(15000)
         page.on("pageerror", lambda error: print("page error", error))
         page.route("**/*", serve)
-        page.add_init_script(BRIDGE + """
-          const translate = url => String(url).replace("kuro-model://local/", "https://fixture.invalid/models/");
-          const fetchLocal = window.fetch;
-          window.fetch = (url, options) => fetchLocal(translate(url), options);
-          const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
-          Object.defineProperty(HTMLImageElement.prototype, 'src', {
-            ...src, set(value) {src.set.call(this, translate(value))}
-          });
-          window.inspectModel = () => __kuroLive2DInspector.getSnapshot().model;
-          window.valueOfId = id => inspectModel().parameters.find(p=>p.id===id).value;
-        """)
+        page.add_init_script(MODEL_BRIDGE)
         page.goto("https://fixture.invalid/index.html")
         wait, js = page.wait_for_function, page.evaluate
         wait("window.__kuroPetRendererState?.wsConnected")

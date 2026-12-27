@@ -87,7 +87,6 @@ class W8IconTrayTests(unittest.TestCase):
             self.assertIs(window.centralWidget(), window.work_web_candidate)
 
     def test_minimize_and_x_hide_same_owner_tray_and_second_launch_reveal(self):
-        import launcher_qt
         with web_window() as window, patch.object(window.tray, 'isVisible', return_value=True), \
                 patch.object(QSystemTrayIcon, 'isSystemTrayAvailable', return_value=True):
             window.reveal()
@@ -102,10 +101,8 @@ class W8IconTrayTests(unittest.TestCase):
             window._tray_activated(QSystemTrayIcon.ActivationReason.DoubleClick)
             self.assertTrue(window.isVisible())
             window.hide()
-            with patch.object(launcher_qt, '_consume_qt_activation_event', return_value=True):
-                timer = launcher_qt._start_activation_timer(window)
-                timer.stop()
-                timer.timeout.emit()
+            from test_launcher_entrypoint import activate_window
+            activate_window(window)
             self.assertTrue(window.isVisible())
             self.assertEqual(window.windowType(), Qt.WindowType.Tool)
             window.controller.close.assert_not_called()

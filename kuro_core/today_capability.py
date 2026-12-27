@@ -58,6 +58,8 @@ class TodayCapability:
                 'limitations': list(o.limitations),
                 'evidenceCount': len(result.evidence) if o.availability.value in ('available', 'partial') else None,
                 'executionAvailable': o.details.get('executionAvailable')})
+            if o.integration_id in ("japanese_study", "english_study") and "studyPages" in o.details:
+                overview[-1]["studyPages"] = {k: dict(v) for k, v in o.details["studyPages"].items()}
             if o.integration_id == "mail":
                 overview[-1]["lastAttemptAt"] = o.details.get("lastAttemptAt")
                 if o.details.get("errorCode"):

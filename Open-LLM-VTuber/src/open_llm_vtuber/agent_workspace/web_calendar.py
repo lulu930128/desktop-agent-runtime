@@ -65,7 +65,11 @@ def _calendar(row):
     if "capabilities" in row:
         return _remote(row)
     out = {**_operation(row), **_pick(row, "status lastSync stale syncing intervalMinutes desktopReminders "
-                                       "authorization role timezone credentialPresent")}
+                                       "authorization role timezone credentialPresent clientConfigured clientSource syncStarted")}
+    if isinstance(row.get("syncFailure"), dict):
+        out["syncFailure"] = _pick(row["syncFailure"], "stage httpStatus reason")
+    if isinstance(row.get("coverage"), list):
+        out["coverage"] = [[day(start).isoformat(), day(end).isoformat()] for start, end in row["coverage"]]
     if "operations" in row:
         out["operations"] = [_operation(op) for op in row["operations"]]
     if row.get("account") and row.get("calendarId"):
@@ -96,7 +100,8 @@ def _item(raw):
 
 def _project(row):
     out = _pick(row, "ok code applied operationId projection id revision cancelled cutoff lineage state "
-                     "coverage total hasMore nextOffset version timezone asOf preferencesRevision")
+                     "coverage total hasMore nextOffset version timezone asOf preferencesRevision "
+                     "startDate endDateExclusive externalSync")
     if "calendar" in row:
         out["calendar"] = _calendar(row["calendar"])
     if "schedule" in row:

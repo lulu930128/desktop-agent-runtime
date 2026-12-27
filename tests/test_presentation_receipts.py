@@ -48,6 +48,10 @@ class PlaybackReceipts(unittest.IsolatedAsyncioTestCase):
 
         self.stream = PrimaryConversationOutput(receive, lambda: self.channel, scope)
         await self.stream(json.dumps(dict(type="control", text="conversation-chain-start", turn_id="now")))
+        await self.stream(json.dumps(dict(type="speech-status", status="preparing")))
+        self.assertEqual(view.state, "processing")
+        await self.stream(json.dumps(dict(type="control", text="audio-play-start")))
+        self.assertEqual(view.state, "processing")
         await self.audio(1)
         self.assertEqual(view.state, "processing")
         key = self.stream.request_id

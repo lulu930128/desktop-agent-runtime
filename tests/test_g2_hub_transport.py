@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from kuro_core.hub_integration import HUBS, PATHS, MAX_BYTES, HubClient, HubReadError, project_hub
+from kuro_core.hub_integration import HUBS, PATHS, MAX_BYTES, JP_PLAN_MAX_BYTES, HubClient, HubReadError, project_hub
 
 
 @contextmanager
@@ -28,10 +28,12 @@ def synthetic_hub(mode='ok', service='japanese-study-hub'):
                     'kind':'word','meaning_tc':'Synthetic','cefr_level':'B1','jlpt_level':'N3'}]}
                 if service.startswith('japanese'): payload['as_of']=datetime.now(timezone.utc).isoformat()
             raw=json.dumps(payload).encode()
+            if mode=='full_plan': raw=raw.ljust(235069)
+            if mode=='plan_overflow': raw=raw.ljust(JP_PLAN_MAX_BYTES + 1)
             if mode=='oversize': raw=b' '* (MAX_BYTES+1)
             if mode=='deadline': release.wait(.8)
             self.send_response(302 if mode=='redirect' else 200)
-            self.send_header('Content-Length',str(len(raw)))
+            self.send_header('Content-Length',str(len(raw) + int(mode == 'truncated')))
             self.send_header('Connection','close')
             self.end_headers(); entered.set()
             try:
@@ -53,6 +55,35 @@ def synthetic_hub(mode='ok', service='japanese-study-hub'):
 
 
 class HubTransportTests(unittest.TestCase):
+    def test_only_japanese_plan_accepts_large_review_content(self):
+        for mode in ('full_plan', 'plan_overflow'):
+            with synthetic_hub(mode) as (port, _, _, calls):
+                client = HubClient()
+                self.addCleanup(client.close)
+                with patch.dict(HUBS, {k: (v[0], port, 'SYNTHETIC_UNSET_TOKEN') for k, v in HUBS.items()}):
+                    for source, path in (('english_study', PATHS[3]), ('japanese_study', PATHS[2]),
+                                         ('japanese_study', PATHS[3])):
+                        if mode == 'full_plan' and source == 'japanese_study' and path == PATHS[3]:
+                            self.assertTrue(client.get(source, path, threading.Event())['ok'])
+                        else:
+                            with self.assertRaisesRegex(HubReadError, 'too_large'):
+                                client.get(source, path, threading.Event())
+                self.assertEqual(len(calls), 3)
+
+    def test_final_body_read_closes_socket_and_checks_declared_length(self):
+        for mode in ('ok', 'truncated'):
+            with self.subTest(mode=mode), synthetic_hub(mode) as (port, _, _, calls):
+                client = HubClient()
+                try:
+                    if mode == 'ok':
+                        self.assertTrue(self.client_call(port, client, threading.Event())['ok'])
+                    else:
+                        with self.assertRaises(HubReadError):
+                            self.client_call(port, client, threading.Event())
+                    self.assertEqual(len(calls), 1)
+                finally:
+                    client.close()
+
     def client_call(self,port,client,stop):
         with patch.dict(HUBS,japanese_study=('japanese-study-hub',port,'SYNTHETIC_UNSET_TOKEN')):
             return client.get('japanese_study',PATHS[0],stop)

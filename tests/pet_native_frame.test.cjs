@@ -5,6 +5,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const ts = require("../pet-electron/node_modules/typescript");
 const shell = require("../pet-electron/src/main-process/pet-fixed-shell");
+const { resolvePetWindowPolicy } = require("../pet-electron/src/main-process/pet-window-policy");
 const { normalizeHostBounds } = require("../pet-electron/src/main-process/pet-host-envelope");
 const root = path.join(__dirname, "..");
 const displays = [
@@ -75,11 +76,12 @@ const mainTree=ts.createSourceFile("main.js",mainSource,ts.ScriptTarget.Latest,t
 const functions=new Map(mainTree.statements.find(n => n.name?.text === "makePet").body.statements.filter(ts.isFunctionDeclaration).map(n=>[n.name.text,n.getText(mainTree)]));
 
 test("only a Windows pet starts as a tool window before any mouse-policy changes", () => {
-  function optionsFor(platform, mode) {
+  function optionsFor(platform, mode, petGameMode = false) {
     let options;
     const stop = new Error("captured BrowserWindow options");
     const ctx = {
-      process: { platform }, appState: { mode }, resolveTargetBoundsForMode: () => displays[0].bounds,
+      process: { platform }, appState: { mode, petGameMode }, resolvePetWindowPolicy,
+      resolveTargetBoundsForMode: () => displays[0].bounds,
       rendererEntry: "fixture", fs: { existsSync: () => true }, path, __dirname,
       MIN_PET_WINDOW_WIDTH: 280, MIN_PET_WINDOW_HEIGHT: 420, APP_NAME: "fixture", iconPath: "",
       BrowserWindow: class { constructor(value) { options = value; throw stop; } }
@@ -93,6 +95,7 @@ test("only a Windows pet starts as a tool window before any mouse-policy changes
   assert.equal(pet.transparent, true);
   assert.equal(pet.focusable, false);
   assert.equal(pet.alwaysOnTop, true);
+  assert.equal(optionsFor("win32", "pet", true).alwaysOnTop, false);
   assert.equal(pet.skipTaskbar, true);
   assert.equal(optionsFor("win32", "window").type, undefined);
   assert.equal(optionsFor("linux", "pet").type, undefined);

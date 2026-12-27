@@ -46,18 +46,18 @@ def _requests(db, actor, *, topic=None):
     # Match in one pass. The journal has no index on the JSON request field.
     replies = db.execute("""
         SELECT c.actor,c.finished,json_extract(c.result,'$.reply.request'),
-               json_extract(c.result,'$.reply.answer')
+               json_extract(c.result,'$.reply.answer'),c.job
         FROM steps c JOIN jobs j ON j.id=c.job
         WHERE c.seq=0 AND c.phase='choose' AND c.state='done' AND j.mode='explore'
           AND j.state='completed' AND j.actors=json_array(c.actor)
           AND c.finished IS NOT NULL AND json_type(c.result,'$.reply.request')='text'
         ORDER BY c.finished,c.job
     """)
-    for recipient, at, request, answer in replies:
+    for recipient, at, request, answer, job in replies:
         note = requests.get(request)
         if (note and note["to"] == recipient and note["answer"] is None
                 and answer in ANSWERS and at >= note["at"]):
-            note.update(answer=answer, replied=at)
+            note.update(answer=answer, replied=at, replyJob=job)
     selected = (n for n in requests.values() if topic is None or n["answer"] not in (None, "pass"))
     return sorted(selected, key=lambda n: (n["replied"] or n["at"], n["request"]), reverse=True)
 
@@ -77,10 +77,21 @@ def _letters(db, requests):
         source = next((r for r in items if r["label"] == note["source"]), None)
         if not source or source.get("source") not in ("arxiv", "crossref", "openalex"):
             continue
-        visible = {k: v for k, v in note.items() if k != "source"}
+        visible = {k: v for k, v in note.items() if k not in ("source", "replyJob")}
         letters.append(dict(visible, ref=source["ref"], title=source["title"][:300],
                             level=source["level"], excerpt=(source.get("abstract") or "")[:680]))
     return letters
+
+
+def cue_target(db, actor, job):
+    """Use the same public-source and first-reply checks as the reader."""
+    requests = _requests(db, actor)
+    for note in requests:
+        if note.get("replyJob") == job and note["answer"] != "pass" and _letters(db, [note]):
+            return note["sender"]
+        if note["request"] == job and not note["answer"] and _letters(db, [note]):
+            return note["to"]
+    return None
 
 
 def letters(j, actor):
@@ -102,7 +113,7 @@ def context(j, actor, phase, names, *, topic=None):
             # responder never sees the topic ID or any private project text.
             related = _letters(j.db, _requests(j.db, actor, topic=topic)[:3])
             if related:
-                result["peerFeedback"] = [{k: note[k] for k in ("to", "question", "ref", "title", "answer")}
+                result["peerFeedback"] = [{k: note[k] for k in ("to", "question", "ref", "title", "level", "answer")}
                                           for note in related]
         return result
     incoming, feedback = [], []

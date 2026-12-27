@@ -2,7 +2,7 @@
 # never share the live Electron userData, model directory or renderer-dist.
 # -Hardware allows the standard desktop GPU selection. The observed renderer
 # in graphics.json distinguishes actual hardware from a software fallback.
-param([switch] $Hardware)
+param([switch] $Hardware, [switch] $Live2D)
 
 $ErrorActionPreference = "Stop"
 $project = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -12,6 +12,7 @@ $project = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
     $env:NPM_CONFIG_CACHE = Join-Path $run "npm"
     $env:NPM_CONFIG_UPDATE_NOTIFIER = "false"
     $cases = @(
+        "tests/kuro_idle.test.cjs", "tests/k09_performance.test.cjs",
         "tests/pet_vrm_space.test.cjs", "tests/pet_vrm_gestures.test.cjs", "tests/pet_exploration.test.cjs",
         "tests/pet_3d.test.cjs", "tests/pet_3d_switch.test.cjs",
         "tests/g3_presentation.test.cjs", "pet-electron/tests/appearance.test.cjs",
@@ -34,6 +35,10 @@ $project = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
         # production config expects CommonJS __dirname when loaded by the CLI.
         node --input-type=module -e "import {build} from 'vite';globalThis.__dirname=process.cwd();const t=process.env.PROJECT_TEST_TEMP;await build({configLoader:'runner',configFile:'vite.renderer.config.ts',cacheDir:t+'/vite',build:{outDir:t+'/renderer-dist'}})"
         if ($LASTEXITCODE) { throw "Renderer build failed" }
+        if ($Live2D) {
+            py -3.12 -B ../tests/pi_presentation.py
+            if ($LASTEXITCODE) { throw "Live2D dialogue failed" }
+        }
         $exe = (Resolve-Path "node_modules/electron/dist/electron.exe").Path
         $flags = @(
             ('"--user-data-dir=' + $run + '/browser"'), ('"--disk-cache-dir=' + $run + '/chrome-cache"'),

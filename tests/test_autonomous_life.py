@@ -38,7 +38,7 @@ class LifeTests(IsolatedAsyncioTestCase):
         self.usage = dict(input_tokens=3, output_tokens=2, cached_tokens=2, reasoning_tokens=1)
         self.routes = []
 
-        async def choices(profile):
+        async def choices(profile, **kwargs):
             return (
                 [dict(id=m, name=m, provider="openai", levels=[], selectable=True) for m in ("one", "two")]
                 if self.available

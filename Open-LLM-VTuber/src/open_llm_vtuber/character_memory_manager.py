@@ -796,6 +796,9 @@ def _upsert_memory(
             and (not automatic or _at_or_after((evidence or {}).get("observed_at",""), conflict.get("valid_from","")))
         )
         if can_supersede:
+            # The dated record remains available for as-of queries. Its raw
+            # transcript must not compete with the replacement as a live fact.
+            _suppress(store, conflict)
             conflict["enabled"] = False
             conflict["status"] = "superseded"
             conflict["valid_to"] = (evidence or {}).get("observed_at") or now
@@ -1089,6 +1092,7 @@ def revise_character_memory(character, project, identity, content, *, expected_d
                  last_confirmed_at=now,supersedes=[identity],conflicts_with=[],source_history_uid="",
                  evidence={"source":"launcher","revises":identity,"reviewed_digest":expected_digest})
     authorize(current,"user_confirmation",expected_digest)
+    _suppress(store, old)
     old.update(enabled=False,status="superseded",valid_to=now,updated_at=now)
     store["entries"].append(current)
     _save_store(namespace,store)

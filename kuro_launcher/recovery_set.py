@@ -10,6 +10,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 import time
 from typing import Callable
@@ -49,7 +50,17 @@ def _write(path, value):
         os.fsync(output.fileno())
 
 
-def _model(vt, character):
+def _file(source, relative, plan):
+    digest = file_digest(_plain(source))
+    if plan is not None:
+        if relative.anchor or ".." in relative.parts or any(":" in p for p in relative.parts):
+            raise ValueError("unsafe asset destination")
+        if plan.setdefault(relative, (source, digest)) != (source, digest):
+            raise ValueError("conflicting asset sources")
+    return digest
+
+
+def _model(vt, character, plan=None):
     config = _plain(character.yaml_path)
     cc = read_yaml_file(config)["character_config"]
     if (cc["conf_uid"], cc["live2d_model_name"]) != (character.conf_uid, character.live2d_model_name):
@@ -74,12 +85,14 @@ def _model(vt, character):
         target = model.parent / name
         if not target.resolve().is_relative_to(model.parent) or not _plain(target).stat().st_size:
             raise ValueError("invalid model dependency")
-        files[name] = file_digest(target)
-    return dict(profile=file_digest(config), catalog=file_digest(catalog),
-                model=file_digest(model), dependencyCount=len(files), dependencies=_digest(files))
+        files[name] = _file(target, target.relative_to(vt.parent), plan)
+    return dict(profile=_file(config, Path("characters") / config.name, plan),
+                catalog=_file(catalog, catalog.relative_to(vt.parent), plan),
+                model=_file(model, model.relative_to(vt.parent), plan),
+                dependencyCount=len(files), dependencies=_digest(files))
 
 
-def _space(actor):
+def _space(actor, plan=None):
     # No file contents or user-selected paths leave the private owner.
     hashes = {}
 
@@ -90,7 +103,9 @@ def _space(actor):
                     visit(item, root)
                 else:
                     space_files._regular(item)
-                    hashes[item.relative_to(root).as_posix()] = file_digest(item)
+                    relative = item.relative_to(root)
+                    hashes[relative.as_posix()] = _file(
+                        item, Path("AgentSpaces") / SPACE_ACTORS[actor] / relative, plan)
 
     with ExitStack() as stack:
         folder = space_files.pin_actor(stack, actor)
@@ -109,7 +124,7 @@ class OwnerAssets:
     characters: tuple
     publication_evidence: Callable
 
-    def evidence(self, work):
+    def evidence(self, work, *, plan=None, legacy=False):
         actors = {record.conf_uid: record for record in self.characters}
         if set(actors) != set(SPACE_ACTORS) or len(self.characters) != len(actors):
             raise ValueError("expected both distinct actor profiles")
@@ -122,28 +137,40 @@ class OwnerAssets:
                 missing[key] = type(exc).__name__
                 return None
 
-        bundle = observe("signedQt", VerifiedOwnerBundle.load,
-                         self.root / "assets/qt-owner" / RELEASE_PIN.fingerprint, RELEASE_PIN)
-        models = {k: observe(f"profileModel/{k}", _model, self.root / VT, c) for k, c in actors.items()}
-        spaces = {k: observe(f"AgentSpaces/{k}", _space, k) for k in actors}
+        qt = self.root / "assets/qt-owner" / RELEASE_PIN.fingerprint
+        bundle = observe("signedQt", VerifiedOwnerBundle.load, qt, RELEASE_PIN)
+        if bundle and plan is not None:
+            for name in (*bundle.assets, "candidate-manifest.json", "owner-build.json"):
+                path = qt / name.lstrip("/")
+                _file(path, path.relative_to(self.root), plan)
+        models = {k: observe(f"profileModel/{k}", _model, self.root / VT, c, plan) for k, c in actors.items()}
+        spaces = {k: observe(f"AgentSpaces/{k}", _space, k, plan) for k in actors}
         with closing(stores.readonly(work)) as db:
             db.execute("BEGIN")
             publications = self.publication_evidence(db)
             expected = db.execute("SELECT count(*) FROM commands WHERE operation LIKE 'lab-run:%'").fetchone()[0]
-        unverified = sum(p["decision"] != "keep" for p in publications)
         if expected != len(publications):
             raise ValueError("incomplete publication audit")
+        failures = sum(p.get("confirmedFailure") is True and p["issues"] in (
+            ["missing_checkpoint"], ["missing_checkpoint", "project_not_found"]) for p in publications)
+        if legacy:
+            publications = [{k:v for k,v in p.items() if k != "confirmedFailure"} for p in publications]
+        summary = dict(count=expected, unverified=sum(p["decision"] != "keep" for p in publications),
+                       digest=_digest(publications))
+        if not legacy:
+            summary.update(confirmedFailures=failures, unverified=summary["unverified"] - failures)
         return dict(action="copy-required", qt=bundle.pin.fingerprint if bundle else None,
                     qtManifest=bundle.pin.manifest_sha256 if bundle else None,
                     models=models, spaces=spaces, missing=missing,
-                    publications=dict(count=expected, unverified=unverified, digest=_digest(publications)))
+                    publications=summary)
 
 
-def _evidence(assets, work):
+def _evidence(assets, work, *, plan=None, expected=None):
     if assets is None:
         return dict(action="copy-required", missing=["AgentSpaces", "profiles", "models", "signedQt"])
     try:
-        return assets.evidence(work)
+        legacy = expected is not None and "confirmedFailures" not in expected.get("publications", {})
+        return assets.evidence(work, plan=plan, legacy=legacy)
     except Exception as exc:
         # An absent optional owner must not hide an otherwise usable DB backup.
         return dict(action="copy-required", error=type(exc).__name__)
@@ -336,6 +363,47 @@ def _verified_stores(folder):
     return proof
 
 
+def _restore_assets(assets, work, expected, staging, issues):
+    """Use only files selected by the original owners. No recursive source copy."""
+    plan = {}
+    observed = _evidence(assets, work, plan=plan, expected=expected)
+    if observed != expected:
+        issues.append("assets-changed")
+        return 0
+    if not plan or observed.get("missing") or "publications" not in observed:
+        return 0
+    if any(staging.is_relative_to(src.parent) for src, _ in plan.values()):
+        raise ValueError("restore overlaps asset source")
+    for relative, (src, digest) in plan.items():
+        target = staging / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with _plain(src).open("rb") as stream, target.open("xb") as out:
+            shutil.copyfileobj(stream, out)
+        if file_digest(target) != digest:
+            raise ValueError("asset changed during restore")
+    VerifiedOwnerBundle.load(staging / "assets/qt-owner" / RELEASE_PIN.fingerprint, RELEASE_PIN)
+    return len(plan)
+
+
+def restore_separate_assets(source, destination, *, assets):
+    """Verify the original receipt and extract assets without duplicating any store."""
+    destination = Path(destination).absolute()
+    if os.path.lexists(destination) or destination.resolve() != destination:
+        raise ValueError("new isolated destination required")
+    folder, record, _ = _selected(source)
+    _verified_stores(folder)
+    issues = list(record["issues"])
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        staging = Path(tmp) / "assets-only"
+        work = folder / "stores" / Path(WORK).name
+        count = _restore_assets(assets, work, record["assets"], staging, issues)
+        if not count:
+            raise ValueError("assets missing or changed")
+        staging.rename(destination)
+    return dict(restoredAssets=count, issues=issues, dispatch=False, storesCopied=0,
+                collection=file_digest(Path(source) / "collection.json"))
+
+
 def restore_recovery_set(source, destination, *, assets=None):
     """Extract to a fresh isolated tree and reconcile before exposing it."""
     destination = Path(destination).absolute()
@@ -359,11 +427,10 @@ def restore_recovery_set(source, destination, *, assets=None):
         issues = list(record["issues"])
         if _revision() != record["sourceEnd"]:
             issues.append("source-changed")
-        if _evidence(assets, state / WORK) != record["assets"]:
-            issues.append("assets-changed")
+        copied = _restore_assets(assets, state / WORK, record["assets"], staging, issues)
         result = dict(restoredAt=time.time(), collection=file_digest(Path(source) / "collection.json"),
                       memory=info, links=links, stores={k: v["digest"] for k, v in dbs["stores"].items()},
-                      issues=issues, postBackup="unverified", dispatch=False)
+                      issues=issues, restoredAssets=copied, postBackup="unverified", dispatch=False)
         _write(staging / "restored.json", result)
         staging.rename(destination)
     return result
@@ -421,7 +488,7 @@ def _operation_delta(previous, current, table, fields):
     return result
 
 
-def post_backup_delta(source, root):
+def post_backup_delta(source, root, *, assets=None):
     """Read-only drift observation. An unchanged digest never authorizes replay."""
     folder, record, members = _selected(source)
     root = Path(root).absolute()
@@ -433,12 +500,17 @@ def post_backup_delta(source, root):
     with ExitStack() as stack:
         dbs = {k:stack.enter_context(closing(stores.readonly(state/k))) for k in stores.STORES}
         begin = _versions(dbs, state)
+        expected = record["assets"]
+        snapshot = _evidence(assets, state / WORK, expected=expected) if assets else None
         current = _memory_files(root / VT)
         result = {}
         for key, db in dbs.items():
             path = folder / "stores" / Path(key).name
             with closing(stores.readonly(path)) as archived:
                 archived.execute("BEGIN")
+                old_hashes = previous[key].get("tableDigests")
+                if old_hashes is None:
+                    old_hashes = stores.inspect(archived, key)["tableDigests"]
                 db.execute("BEGIN")
                 live = stores.inspect(db, key)
                 operations = {name: _operation_delta(archived, db, name, fields)
@@ -447,13 +519,24 @@ def post_backup_delta(source, root):
             before, after = previous[key]["counts"], live["counts"]
             rows = {k: after.get(k, 0) - before.get(k, 0)
                     for k in after.keys() | before.keys() if before.get(k) != after.get(k)}
+            new_hashes = live["tableDigests"]
             result[key] = dict(changed=previous[key]["digest"] != live["digest"], rows=rows,
+                               changedTables=sorted(k for k in old_hashes.keys() | new_hashes.keys()
+                                                    if old_hashes.get(k) != new_hashes.get(k)),
                                operations=operations)
         pending = _pending(root / VT)
         drift = ["memory"] if pending or current != _memory_files(root / VT) else []
+        asset_delta = None
+        if snapshot is not None:
+            if snapshot != _evidence(assets, state / WORK, expected=expected):
+                drift.append("assets")
+            asset_delta = dict(verified=(snapshot == expected and "assets" not in drift
+                                         and "publications" in snapshot and not snapshot.get("missing")),
+                               changed=sorted(k for k in expected.keys() | snapshot.keys()
+                                              if snapshot.get(k) != expected.get(k)))
         end = _versions(dbs, state)
         drift.extend(k for k in dbs if begin[k] != end[k])
-    return dict(at=time.time(), startedAt=started, stores=result, pendingHistory=pending,
+    return dict(at=time.time(), startedAt=started, stores=result, pendingHistory=pending, assets=asset_delta,
                 collection=file_digest(Path(source) / "collection.json"), changedDuringRead=drift,
                 added=len(current.keys() - members.keys()),
                 removed=len(members.keys() - current.keys()),

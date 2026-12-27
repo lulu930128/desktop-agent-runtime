@@ -869,7 +869,6 @@ class QtOwnerAdapter:
                 self.state = "thinking"; self.latest_assistant = ""; self.timeline = []
             elif control == "conversation-chain-end": self.state = "idle"
             elif control in {"interrupt", "interrupt-signal"}: self.state = "interrupted"
-            elif control == "audio-play-start": self.state = "speaking"
         self.event("onChatState", self.chat_state())
 
     def on_state(self, state, connected):

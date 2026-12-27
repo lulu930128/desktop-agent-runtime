@@ -57,8 +57,6 @@ export const llmVtuberAdapter: BackendProtocolAdapter = {
         events.push({ type: "conversation-end" });
       } else if (text === "interrupt" || text === "interrupt-signal") {
         events.push({ type: "interrupt" });
-      } else if (text === "audio-play-start") {
-        events.push({ type: "audio-play-start" });
       }
       return events;
     }

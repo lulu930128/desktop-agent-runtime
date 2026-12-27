@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from hashlib import sha256
 import inspect
 import json
 from pathlib import Path
@@ -453,7 +454,11 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
             if life and data["decision"].get("purpose") != "create":
                 # Nonfiction continues from attributed sources and the exact private path.
                 # A previous story is not a transcript, observation or failed tool receipt.
-                data["previousRevision"] = " ".join(f'[{r["label"]}]' for r in handoff["references"])
+                data["previousRevision"] = (" ".join(f'[{r["label"]}]' for r in handoff["references"])
+                                            or "No traceable citations in the preceding draft.")
+                system += (" A handoff identifies an earlier draft, not a read receipt. Do not infer its "
+                           "contents from its title. For continuity use the exact actorRelativePath if "
+                           "available and check the read receipt. Distinguish a new finding from a revision.")
             else:
                 data["previousRevision"] = exploration.previous_text(activity["previousRevision"])
                 if life:
@@ -461,6 +466,7 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         system += (" Only papers in the current papers array support [S…] labels. If empty, never use [S…]."
                    " Only handoff.references may be cited as [P.S…] for the preceding draft."
                    " When there are no references write your own reflections without source tags.")
+    revision_reads = {}
     if activity is not None and (local_ollama or personal):
         from .space_files import revision_reference
         for topic, original in zip(data["topics"], activity["topics"]):
@@ -469,6 +475,7 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
                 expect(path and path == f'{topic["topicId"]}/{original["revision"]}.md',
                        "activity_revision_conflict")
                 topic["actorRelativePath"] = path
+                revision_reads[path] = (original["revision"], original["digest"])
                 if phase == "write" and handoff and handoff["job"] == original["revision"]:
                     handoff["actorRelativePath"] = path
         system += (" actorRelativePath is the exact private read_personal_file path. "
@@ -634,6 +641,13 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         tool_events.append(dict(tool=name, ok=receipt["ok"], reason=receipt.get("reason"),
                                 outcome=receipt.get("outcome", "succeeded" if receipt["ok"] else "failed"),
                                 replay=receipt.get("replay", False)))
+        if name == "read_personal_file" and receipt["ok"] and isinstance(receipt.get("result"), str):
+            # Attribute a read only to a known revision of this actor whose bytes
+            # match. The receipt retains no file path, text or arbitrary digest.
+            path = output[name].get("path")
+            revision = revision_reads.get(path.replace("\\", "/")) if isinstance(path, str) else None
+            if revision and sha256(receipt["result"].encode("utf-8")).hexdigest() == revision[1]:
+                tool_events[-1]["readRevision"] = revision[0]
         if name in ("run_project", "implement_python"):
             for key in ("exit", "artifactCount"):
                 if key in receipt:

@@ -22,9 +22,9 @@ class TransportBudgetTests(unittest.TestCase):
             payload=parts(source,rows=False)
             if source=='japanese_study': payload[1]['as_of']=now.isoformat()
             for bucket in (1,2):
-                payload[bucket].update(count=20,items=[{
+                payload[bucket].update(count=100,items=[{
                     'item_id':f'{bucket}-{i}', 'title':'長標題'*100, 'meaning_tc':'長中文摘要'*100,
-                    'kind':'word','cefr_level':'B1','jlpt_level':'N3'} for i in range(20)])
+                    'kind':'word','cefr_level':'B1','jlpt_level':'N3'} for i in range(100)])
             sources.readonly_sources[source].snapshot=(payload,now)
         api=CoreApiServer(port=0,token=TOKEN)
         TodayCapability(sources).register_routes(api)
@@ -40,11 +40,11 @@ class TransportBudgetTests(unittest.TestCase):
             self.assertFalse(result['complete'])
             self.assertIn('source_limitations',result['limitations'])
             self.assertEqual({i['source'] for i in result['items']},set(HUBS))
-            self.assertEqual(len(result['items']),80)
+            self.assertEqual(len(result['items']),400)
             self.assertGreater(len(json.dumps(result, ensure_ascii=False).encode()),65536)
             for row in result['sourceOverview']:
                 if row['sourceId'] in HUBS:
-                    self.assertEqual((row['evidenceCount'],row['itemCount'],row['returnedCount']),(40,40,40))
+                    self.assertEqual((row['evidenceCount'],row['itemCount'],row['returnedCount']),(200,200,200))
                     self.assertNotIn('output_budget_exceeded',row['limitations'])
             self.assertEqual(result['counts']['total'],len(result['items']))
             ids={i['workId'] for i in result['items']}
@@ -60,7 +60,7 @@ class TransportBudgetTests(unittest.TestCase):
                     self.assertEqual(len(raw),int(response.getheader('Content-Length')))
                     data=json.loads(raw)
                     if route=='/v1/today':
-                        self.assertLess(len(data['items']),80)
+                        self.assertLess(len(data['items']),400)
                         self.assertFalse(data['complete'])
                         self.assertIn('source_limitations',data['limitations'])
                         shown = {i['workId'] for i in data['items']}
@@ -73,20 +73,20 @@ class TransportBudgetTests(unittest.TestCase):
                             name=row['sourceId']
                             if name in HUBS:
                                 self.assertEqual(row['returnedCount'],sum(i['source']==name for i in data['items']))
-                                self.assertEqual(row['itemCount'],40)
+                                self.assertEqual(row['itemCount'],200)
                                 self.assertEqual(states[name]['limitationCount'],len(row['limitations']))
                                 self.assertIn('output_budget_exceeded',row['limitations'])
                     if route=='/v1/observations':
                         for source in data['sources']:
                             if source['sourceId'] in HUBS:
                                 self.assertTrue(source['details']['hasMore'])
-                                self.assertEqual(source['details']['evidenceTotal'],40)
+                                self.assertEqual(source['details']['evidenceTotal'],200)
                     print(f'{route}: {len(raw)} bytes <= 65536')
                 finally:
                     connection.close()
                 self.assertTrue(runtime.request(route)['ok'])
             for source in HUBS:
-                self.assertEqual(len(sources.readonly_sources[source].work(now).evidence),40)
+                self.assertEqual(len(sources.readonly_sources[source].work(now).evidence),200)
                 self.assertEqual(sources.readonly_sources[source].client.calls,[])
         finally:
             api.stop(); sources.close()

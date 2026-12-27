@@ -139,7 +139,7 @@ class ScheduleCapability:
             result["coverage"]="incomplete"
             result["limitations"].append("google_coverage_incomplete")
         version=digest([getattr(self,"instance_id",""),snapshot["generation"],
-                        {k:status.get(k) for k in ("account","calendarId","role","status","coverage","operations","desktopReminders","authorization","authorizationFailure","credentialPresent")}])
+                        {k:status.get(k) for k in ("account","calendarId","role","status","coverage","operations","desktopReminders","authorization","authorizationFailure","credentialPresent","syncFailure")}])
         return {**result, "version":version,"instanceId":getattr(self,"instance_id",""),"source": "mixed" if status.get("account") else "local",
                 "externalSync": status["status"], "calendar": status}
 
@@ -150,6 +150,8 @@ class ScheduleCapability:
         result={k:view[k] for k in ("version","instanceId","asOf","timezone","startDate","endDateExclusive","coverage","limitations","total")}
         result.update(contract="kuro.core.agenda.v1",schema=SCHEMA_VERSION,
                       calendar={k:status.get(k) for k in ("destination","status","lastSync","stale","syncing","coverage","intervalMinutes")},items=[])
+        if "syncFailure" in status:
+            result["calendar"]["syncFailure"] = status["syncFailure"]
         for row in view["items"]:
             item=row["item"]
             identity=item.get("google",{})

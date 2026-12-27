@@ -76,15 +76,20 @@ def inspect(db, key):
         result["google"] = dict(db.execute(
             "SELECT json_extract(payload,'$.state'),count(*) FROM schedule_google_operations GROUP BY 1"))
     counts = {}
+    digests = {}
     h = sha256()
     for table in sorted(tables | {"sqlite_master"}):
         if not table.replace("_","").isalnum():
             raise ValueError("unexpected table")
         counts[table] = 0
+        table_hash = sha256()
         for row in db.execute(f'SELECT rowid,* FROM "{table}" ORDER BY rowid'):
             counts[table] += 1
-            h.update(repr((table,row)).encode())
-    result.update(schema=version,counts=counts,digest=h.hexdigest())
+            encoded = repr((table,row)).encode()
+            h.update(encoded)
+            table_hash.update(encoded)
+        digests[table] = table_hash.hexdigest()
+    result.update(schema=version,counts=counts,digest=h.hexdigest(),tableDigests=digests)
     return result
 
 
@@ -117,6 +122,8 @@ def _restore_one(source, target, key, expected):
     verify_member(target, expected)
     with closing(readonly(target)) as check:
         for field, value in inspect(check, key).items():
+            if field == "tableDigests" and field not in expected:
+                continue  # Earlier receipts still bind the same complete digest and file SHA.
             if expected.get(field) != value:
                 raise ValueError("restore mismatch")
 

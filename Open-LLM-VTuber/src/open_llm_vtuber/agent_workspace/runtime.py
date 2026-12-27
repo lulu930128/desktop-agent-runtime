@@ -317,6 +317,7 @@ class Workspace:
                     resume_links(gateway)
                 as_of = stamp()
                 deadlines = []
+                deadlines.append(self.pet_activity.resume(self, as_of))
                 for key in self.journal.ready(as_of):
                     try:
                         deadlines.append(self._dispatch(key, as_of))
@@ -354,7 +355,7 @@ class Workspace:
             self.journal.complete(job, items)
             if job["mode"] == "explore" and not job["outcome"]:
                 try:
-                    self.pet_activity.completed(self.journal, steps)
+                    self.pet_activity.completed(self.journal, steps, workspace=self)
                 except Exception as exc:
                     logger.debug("Pet activity unavailable ({})", type(exc).__name__)
             self.touch(key)

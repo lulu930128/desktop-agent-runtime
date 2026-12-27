@@ -126,6 +126,17 @@ test('interrupt reports interruption rather than successful playback', () => {
   assert.equal(client.playbackRequestId, undefined);
 });
 
+test('stop after a final receipt cannot replace it or replay the same segment', () => {
+  const { client, socket, timers, audios } = fixture();
+  const send = packet => client.handleMessage({request_id:"finished", ...packet});
+  send({type:"backend-synth-complete"});
+  timers.shift()();
+  send({type:"audio", segment_id:1, audio:"late"});
+  client.stopPlayback();
+  assert.equal(audios.length, 0);
+  assert.deepEqual(socket.sent.filter(m=>m.status).map(m=>m.status), ["completed"]);
+});
+
 
 test('audio error is failed even when synthesis finishes normally', () => {
   const {client, socket, timers, audios} = fixture(true);
@@ -158,6 +169,25 @@ test('standalone speech status reaches the presentation state', () => {
   const {client, state} = fixture();
   client.handleMessage({type: 'speech-status', status: 'unavailable', request_id: 't'});
   assert.equal(state.speechStatus, 'unavailable');
+});
+
+test('render preparation is scoped and cannot preempt actual playback', () => {
+  const {client, state, audios} = fixture();
+  const send = packet => client.handleMessage({request_id: 'now', ...packet});
+  send({type:'control', text:'conversation-chain-start'});
+  const prepare = {type:'speech-status', status:'preparing'};
+  send({...prepare, request_id:'old'});
+  assert.equal(state.aiState, 'thinking');
+  send(prepare);
+  send({type:'audio', display_text:{text:'caption'}});
+  assert.equal(state.aiState, 'preparing');
+  send({type:'audio', audio:'fixture', segment_id:1});
+  audios[0].events.playing();
+  send(prepare);
+  assert.equal(state.aiState, 'speaking');
+  send({type:'control', text:'interrupt'});
+  send(prepare);
+  assert.equal(state.aiState, 'interrupted');
 });
 
 test('Pet keeps repeated Display deltas and acknowledges only ended segments', () => {

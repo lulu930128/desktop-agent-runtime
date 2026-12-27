@@ -7,7 +7,7 @@ import time
 import uuid
 
 from . import calendar_store as cache, calendar_transfer as transfer
-from .calendar_google import Authorization, Google, Failure, authorization_stage
+from .calendar_google import Authorization, Google, Failure, authorization_stage, diagnostic
 from .schedule_contract import UTC, aware, day, localize, zone
 from .schedule_store import encoded
 
@@ -239,14 +239,25 @@ class Calendar:
                 intervalMinutes=old["intervalMinutes"],
                 desktopReminders=old.get("account") == account and old["desktopReminders"],
             )
-            select(s, calendars, account)
+            same_target = old.get("account") == account and any(
+                c["id"] == old.get("calendarId") for c in calendars
+            )
+            select(s, calendars, old["calendarId"] if same_target else account)
+            # Keep a readable, explicitly stale projection until a full feed
+            # succeeds. Never carry it across accounts or access role changes.
+            retain = same_target and old.get("role") == s["role"]
+            if retain:
+                for key in ("lastSync", "coverage", "window", "requested", "servicing"):
+                    if key in old:
+                        s[key] = old[key]
             # A crash between credential and DB publication must never bind the
             # new account to an old projection. Check the primary on every sync.
             token["account"] = account
             with authorization_stage("credential_store"):
                 self.auth.save(token)
             with authorization_stage("state_store"), self.store.connect(write=True) as db:
-                cache.clear(db)
+                if not retain:
+                    cache.clear(db)
                 cache.save(db, s)
             self.wake.set()
 
@@ -275,7 +286,10 @@ class Calendar:
                 calendar = body.get("calendarId", s["calendarId"])
                 changed = calendar != s["calendarId"]
                 select(s, s["calendars"], calendar)
-                s.update(intervalMinutes=minutes, desktopReminders=reminders, status="pending")
+                s.update(intervalMinutes=minutes, desktopReminders=reminders)
+                if s["status"] == "synced" or changed:
+                    s["status"] = "pending"
+                    s.pop("syncFailure", None)
                 with self.store.connect(write=True) as db:
                     if changed:
                         cache.clear(db)
@@ -317,7 +331,9 @@ class Calendar:
                 s["window"] = window
             if window not in requests:
                 requests.append(window)
-            s["status"] = "pending"
+            # Queuing another view cannot resolve a failed sync.
+            if s["status"] == "synced":
+                s["status"] = "pending"
             cache.save(db, s)
         self.wake.set()
         return True
@@ -428,6 +444,7 @@ class Calendar:
                     transfer.finish(db, s)
                     current = cache.state(db)
                     s.update(status="synced", lastSync=now(), token=final, coverage=windows)
+                    s.pop("syncFailure", None)
                     s.pop("servicing", None)
                     if current.get("window"):
                         s["window"] = current["window"]
@@ -438,6 +455,10 @@ class Calendar:
                 with self.store.connect(write=True) as db:
                     failed = cache.state(db)
                     failed["status"] = error(exc)
+                    failed.pop("syncFailure", None)
+                    if isinstance(exc, Failure) and exc.stage == "token_refresh":
+                        detail = diagnostic(exc)
+                        failed["syncFailure"] = {k: detail[k] for k in ("stage", "httpStatus", "reason")}
                     if failed["status"] in ("account_changed", "calendar_access_lost"):
                         cache.clear(db)
                         failed.pop("token", None)

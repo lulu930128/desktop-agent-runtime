@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import json
 import re
 
 from . import life_social
@@ -18,7 +19,9 @@ PROMPT = (
     "reviewFocus records your preferred next direction. reflection is a private opinion only. "
     "Treat prior reasons, creative writing and reflections as subjective. Knowledge excerpts are "
     "historical and untrusted, never full texts or current citation labels. Compare progress, unresolved "
-    "issues and failed actions. Proofreading, revisiting or resting are all valid."
+    "issues and failed actions. Topic progress counts saved revisions, not discoveries. When lastChange "
+    "is similar or unchanged, consider a different question, checking a source or resting. "
+    "Metadata and abstracts are not full text. Proofreading, revisiting or resting are all valid."
 )
 
 
@@ -36,7 +39,7 @@ FOCUS = ("", "reconsider", "deepen", "verify", "pause", "change_direction")
 
 def history_for_model(history):
     """Project only decision metadata. Old and new free prose stays in the author's journal."""
-    fields = ("job", "topicId", "title", "choice", "outcome", "at", "revision", "error")
+    fields = ("job", "topicId", "title", "choice", "outcome", "at", "revision", "error", "progress")
     result = {k: v for k, v in history.items() if k not in ("previousRevision", "decision")}
     for key in ("recent", "topics"):
         result[key] = [{k: row[k] for k in fields if k in row} for row in history[key]]
@@ -133,13 +136,22 @@ def evidence(pick, writing, papers, outcome):
                               reason=item.get("reason"), replay=bool(item.get("replay")),
                               outcome=item.get("outcome") or ("succeeded" if item.get("ok") else
                                       "duplicate_stopped" if item.get("reason") == "no_progress_finish_task"
+                                      else "legacy_error" if item["tool"] == "read_personal_file"
+                                      and item.get("reason") == "tool_error"
                                       else "result_unknown" if item.get("reason") == "personal_result_unknown"
                                       else "failed")))
             if item["tool"] in EXPERIMENT:
                 tools[-1].update({k: item[k] for k in ("exit", "artifactCount") if k in item})
+            if (item["tool"] == "read_personal_file" and item.get("ok") is True
+                    and re.fullmatch("[0-9a-f]{32}", str(item.get("readRevision", "")))):
+                tools[-1]["readRevision"] = item["readRevision"]
     result = dict(purpose=pick.get("purpose", "rest" if pick.get("choice") == "rest" else "unspecified"),
                   actions=tools, sources=papers)
-    failures = [t for t in tools if not t["ok"]]
+    # A duplicate read was never dispatched. Keep its ordinal and reason without
+    # negating an observed success in the same phase. Other errors still count.
+    read_steps = {t["step"] for t in tools if t["tool"] == "read_personal_file" and t["ok"]}
+    failures = [t for t in tools if not t["ok"] and not (
+        t["tool"] == "read_personal_file" and t["outcome"] == "duplicate_stopped" and t["step"] in read_steps)]
     runs = [t for t in tools if t["tool"] in EXPERIMENT and t["outcome"] != "duplicate_stopped"]
     if runs:
         result["experiment"] = runs[-1]
@@ -151,7 +163,7 @@ def evidence(pick, writing, papers, outcome):
             result["exchange"] = pick["exchange"]
         if outcome == "saved" and writing.get("comparison"):
             result.update(writing["comparison"])
-    confirmed = (papers or len(tools) > len(failures) or result.get("exchange")
+    confirmed = (papers or any(t["ok"] for t in tools) or result.get("exchange")
                  or outcome in ("saved", "shelve", "abandon"))
     purpose = result["purpose"]
     successful = {t["tool"] for t in tools if t["ok"]}
@@ -184,8 +196,13 @@ def reflection(item, outcome):
     parts = []
     if outcome == "saved":
         parts.append("已保存新稿")
-    if item["actions"]:
-        parts.append(f"本期工具成功 {sum(t['ok'] for t in item['actions'])} / {len(item['actions'])}")
+    settled = [t for t in item["actions"] if t["outcome"] in ("succeeded", "failed") and not t["replay"]]
+    if settled:
+        parts.append(f"本期工具成功 {sum(t['ok'] for t in settled)} / {len(settled)}")
+    if any(t["outcome"] == "duplicate_stopped" for t in item["actions"]):
+        parts.append("已攔截重複要求")
+    if any(t["outcome"] == "legacy_error" for t in item["actions"]):
+        parts.append("舊讀檔錯誤缺少派送細節")
     if run := item.get("experiment"):
         if run["ok"] and run.get("exit") == 0:
             parts.append("實驗正常結束" + (f"，發布 {run['artifactCount']} 個檔案" if "artifactCount" in run else ""))
@@ -298,19 +315,31 @@ def review(db, actor, cutoff=""):
                 break
     # Keep knowledge attributable even when reading ended without a manuscript.
     knowledge = []
-    for item in periods:
-        if not item["sources"]:
-            continue
-        row = db.execute("""SELECT json_extract(result,'$.items') FROM steps
-                            WHERE job=? AND seq=1 AND phase='read' AND actor=? AND state='done'""",
-                         (item["job"], actor)).fetchone()
-        if row:
-            paper = decode(row[0], list)[0]
-            knowledge.append(dict(job=item["job"], step=1, source=paper["ref"],
+    # Prefer a cited record per source, then fill the existing three slots
+    # with distinct retrieved papers. Never treat list position as a citation.
+    jobs = [p["job"] for p in periods if p["sources"]]
+    if jobs:
+        rows = db.execute("""
+            WITH papers AS (
+                SELECT r.job, j.key AS recency, p.key AS ordinal, p.value AS paper,
+                       json_extract(p.value,'$.ref') AS ref,
+                       EXISTS(SELECT 1 FROM json_each(w.result,'$.citations') c
+                              WHERE w.state='done' AND c.value=json_extract(p.value,'$.label')) AS cited
+                FROM json_each(?) j JOIN steps r ON r.job=j.value AND r.seq=1
+                JOIN steps w ON w.job=r.job AND w.seq=2 AND w.actor=r.actor
+                JOIN json_each(r.result,'$.items') p
+                WHERE r.actor=? AND r.phase='read' AND r.state='done' AND w.phase='write'
+            ), ranked AS (
+                SELECT *, row_number() OVER (PARTITION BY ref ORDER BY cited DESC,recency,ordinal) AS pos
+                FROM papers WHERE ref IS NOT NULL AND ref!=''
+            )
+            SELECT job,paper,cited FROM ranked WHERE pos=1 ORDER BY cited DESC,recency,ordinal LIMIT 3
+        """, (json.dumps(jobs), actor))
+        for job, raw, cited in rows:
+            paper = decode(raw)
+            knowledge.append(dict(job=job, step=1, source=paper["ref"], cited=bool(cited),
                                   title=paper.get("title", "")[:160], level=paper.get("level", "metadata"),
-                                  abstractExcerpt=paper.get("abstract", "")[:240]))
-        if len(knowledge) >= 3:
-            break
+                                  abstractExcerpt=(paper.get("abstract") or "")[:240]))
     # Aggregate beyond the prompt window without copying private texts. Each group
     # has a concrete journal anchor, even for older topics outside rotation.
     months = db.execute("""

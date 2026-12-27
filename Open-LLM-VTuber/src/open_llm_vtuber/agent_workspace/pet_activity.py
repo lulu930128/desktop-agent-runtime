@@ -2,6 +2,8 @@
 import asyncio
 import json
 
+from loguru import logger
+
 from kuro_launcher.agent_work_contract import SPACE_ACTORS
 
 
@@ -16,6 +18,7 @@ class PetActivity:
         self.desktop = desktop
         self.pending = {}
         self.timers = {}
+        self.check_deferred = True  # also check the original Journal once on startup
 
     def emit(self, actor, cue):
         if actor not in SPACE_ACTORS or cue not in CUES:
@@ -59,48 +62,98 @@ class PetActivity:
         if timer:
             timer.cancel()
 
-    def companion(self, journal, step):
-        from .voice import _owner
-        actor = step["actor"]
-        prefs = _owner(self.desktop).prefs
-        event = dict(kind="task", source="proactive", actor=actor, history="", project="")
-        reading, rank, reason = prefs.decide(event)
-        if not rank or reading == "mute":
-            status = reason
-        elif not self.desktop.recipients(actor):
-            status = "offline"
-        else:
-            self.emit(actor, "peer")
-            status = "queued"  # A socket enqueue does not prove display or attention.
-        with journal.write():
-            journal.log(step["job"], "companion", actor, step["seq"], step["attempt"], status)
+    @staticmethod
+    def _target(journal, steps):
+        from . import life_social, peer_review
+        step = steps[0]
+        actor, key, pick = step["actor"], step["job"], step["result"]
+        if pick.get("exchange"):
+            target = life_social.cue_target(journal.db, actor, key, pick["exchange"])
+            if target:
+                return target
+        if pick.get("reply") or steps[2]["result"].get("offer"):
+            return peer_review.cue_target(journal.db, actor, key)
+        return None
 
-    def completed(self, journal, steps):
+    def _cue(self, journal, steps, kind, workspace, *, deferred=False):
+        from . import life_budget
+        from .voice import _owner
+        step = steps[0]
+        key = step["job"]
+        if journal.db.execute("SELECT 1 FROM events WHERE job=? AND kind=?", (key, kind)).fetchone():
+            return
+        actor = step["actor"] if kind == "companion" else self._target(journal, steps)
+        if actor is None:
+            status = "superseded"
+        else:
+            prefs = _owner(self.desktop).prefs
+            event = dict(kind="task", source="proactive", actor=actor, history="", project="")
+            reading, rank, reason = prefs.decide(event)
+            if not rank or reading == "mute":
+                status = reason
+            elif actor in self.desktop.paused:
+                status = "paused"
+            elif not getattr(self.desktop, "recipients", lambda _: {})(actor):
+                status = "offline"
+            elif kind == "companion" and journal.db.execute("""
+                SELECT 1 FROM jobs j JOIN events e ON e.job=j.id
+                WHERE j.due=(SELECT due FROM jobs WHERE id=?) AND j.mode='explore'
+                  AND j.state='completed' AND e.kind='companion' AND e.reason='queued'
+                  AND e.actor<>?
+            """, (key, actor)).fetchone():
+                # One generic attention cue for a shared slot. Keep both works.
+                status = "coalesced"
+            else:
+                status = "queued"
+        if status == "queued":
+            busy = life_budget._foreground_turn(self.desktop, actor, False)
+            if busy or (workspace and workspace.playing):
+                self.check_deferred = True
+                if not deferred and not journal.db.execute(
+                        "SELECT 1 FROM events WHERE job=? AND kind='cue_wait' AND reason=?", (key, kind)).fetchone():
+                    with journal.write():
+                        journal.log(key, "cue_wait", step["actor"], step["seq"], step["attempt"], kind)
+                # Completion and playback release wake the same Workspace loop.
+                return bool(busy and not (workspace and workspace.watch_turn(busy)))
+        # Fence the best-effort cue before socket dispatch. Neither a crash nor a
+        # reconnect is authority to replay it. This is not a display ACK.
+        with journal.write():
+            journal.log(key, kind, step["actor"], step["seq"], step["attempt"], status)
+        if status == "queued":
+            self.emit(actor, "peer")
+
+    def resume(self, workspace, now):
+        if not self.check_deferred:
+            return
+        journal = workspace.journal
+        pending = journal.db.execute("""
+            SELECT e.job,e.reason FROM events e JOIN jobs j ON j.id=e.job
+            WHERE e.kind='cue_wait' AND e.reason IN ('peer_cue','companion')
+              AND j.state='completed' AND j.mode='explore'
+              AND NOT EXISTS (SELECT 1 FROM events d WHERE d.job=e.job AND d.kind=e.reason)
+            ORDER BY e.rowid""").fetchall()
+        self.check_deferred = False
+        fallback = None
+        for key, kind in pending:
+            try:
+                if self._cue(journal, journal.steps(key), kind, workspace, deferred=True):
+                    fallback = now + 3000  # same refresh-only fallback as life_budget
+            except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
+                logger.debug("Deferred pet activity unavailable ({})", type(exc).__name__)
+        return fallback
+
+    def completed(self, journal, steps, *, workspace=None):
         # A saved draft or reply becomes visible only after job publication.
         actor = steps[0]["actor"]
         decision = steps[0]["result"]
-        if decision.get("exchange"):
-            self.emit(actor, "peer")
-            self.emit(decision["exchange"]["to"], "peer")
-        if decision.get("purpose") == "companion":
-            self.companion(journal, steps[0])
+        if decision.get("exchange") or decision.get("reply") or steps[2]["result"].get("offer"):
+            self._cue(journal, steps, "peer_cue", workspace)
+        elif decision.get("purpose") == "companion":
+            self._cue(journal, steps, "companion", workspace)
         if decision["choice"] == "rest":
             self.emit(actor, "rest")
         if steps[3]["state"] == "done":
             self.emit(actor, "saved")
-            offer = steps[2]["result"].get("offer")
-            if offer:
-                self.emit(offer["to"], "peer")
-        if decision.get("reply"):
-            request = decision["reply"]["request"]
-            row = journal.db.execute("""
-                SELECT w.actor FROM steps w JOIN jobs j ON j.id=w.job
-                WHERE w.job=? AND w.phase='write' AND j.mode='explore'
-                  AND j.state='completed' AND j.outcome='saved'
-                  AND json_extract(w.result,'$.offer.to')=?
-            """, (request, actor)).fetchone()
-            if row:
-                self.emit(row[0], "peer")
 
     async def close(self):
         for actor in list(self.timers):

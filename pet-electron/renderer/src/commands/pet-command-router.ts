@@ -45,6 +45,7 @@ export function bindPetCommands({
       renderer.vrmWalking = payload.enabled === true;
     } else if (payload.type === "vrm-paused") {
       renderer.vrmPaused = payload.enabled === true;
+      if (typeof payload.suspended === "boolean") renderer.setSuspended(payload.suspended);
     } else if (payload.type === "pet-native") {
       renderer.previewNative(payload.id || "");
     } else if (payload.type === "pet-preview") {

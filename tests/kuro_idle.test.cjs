@@ -78,6 +78,31 @@ function rig() {
   return {idle, step, advance: ms => { time += ms; }};
 }
 
+test("dialogue attention leads with the eyes and yields to authored poses without touching lips", () => {
+  for (const role of ["kuro", "yumi"]) {
+    const { idle, step } = rig();
+    idle.life = new PetLife(role, () => 0, () => 0, () => 12);
+    idle.enabled = false;
+    idle.attention = "thinking";
+    const first = step(1/60);
+    if (role === "kuro") assert.equal(first.EyeBallX, 0); // performance.json owns ponder
+    else assert.ok(first.EyeBallX < -.04 && Math.abs(first.AngleX) < 1.1);
+    idle.attention = "listening";
+    for (let i = 0; i < 30; i++) step();
+    assert.equal(Math.round(step().AngleZ), role === "kuro" ? 0 : 5);
+    idle.attention = "preparing";
+    for (let i = 0; i < 30; i++) step();
+    const ready = step();
+    assert.ok(ready.AngleY > 2 && ready.AngleZ * (role === "kuro" ? -1 : 1) > 1);
+    assert.equal(ready.MouthOpenY, .7);
+    idle.attention = "";
+    const release = step();
+    assert.ok(release.AngleY > 0 && release.AngleY < ready.AngleY);
+    for (let i = 0; i < 30; i++) step();
+    assert.equal(step().AngleY, 0);
+  }
+});
+
 test("idle poses release, respect a closed lid and leave speech and costume channels untouched", () => {
   const { idle, step } = rig();
   const beats = new Set();

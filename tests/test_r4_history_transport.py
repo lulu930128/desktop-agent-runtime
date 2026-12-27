@@ -104,7 +104,8 @@ class HistoryTransportTests(unittest.TestCase):
             owner.chat_client = client = QtRuntimeChatClient(owner)
             owner.isVisible = lambda: True
             port = actual_port(owner, [])
-            cleanup.callback(lambda: port.pool.shutdown(wait=True, cancel_futures=True))
+            # ExitStack closes the port before draining the isolated Qt workers.
+            cleanup.callback(lambda: self.assertTrue(port.pool.waitForDone(7000)))
             cleanup.callback(port.shutdown)
             replies = []
             port.wire.response.connect(lambda raw: replies.append(json.loads(raw)))

@@ -128,6 +128,7 @@ export class Performance {
   get count() { return library.size; }
   play = (id:string) => this.director.play(id);
   hear = (text:string) => this.director.hear(text);
+  interrupt = () => this.director.interrupt();
   reset = () => {
     this.director=new Director();
     this.moving=0;this.stride=.25;

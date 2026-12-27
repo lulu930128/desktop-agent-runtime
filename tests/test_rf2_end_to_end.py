@@ -227,7 +227,8 @@ class FoundationFlow(unittest.TestCase):
             owner.chat_client = client = QtRuntimeChatClient(owner)
             owner.isVisible = lambda: True
             port = actual_port(owner, [])
-            stack.callback(port.pool.shutdown, wait=True, cancel_futures=True)
+            # ExitStack closes the port before draining the isolated Qt workers.
+            stack.callback(lambda: self.assertTrue(port.pool.waitForDone(7000)))
             stack.callback(port.shutdown)
             replies = []
             port.wire.response.connect(lambda raw: replies.append(json.loads(raw)))

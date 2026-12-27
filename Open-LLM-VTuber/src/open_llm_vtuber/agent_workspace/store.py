@@ -161,7 +161,9 @@ class Journal:
     def log(self, job, kind, actor=None, step=None, attempt=None, reason=None):
         now = stamp()
         self.db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?)", (job, actor, now, kind, step, attempt, reason))
-        self.db.execute("UPDATE jobs SET updated=? WHERE id=?", (now, job))
+        # Late presentation must not move a published work into another day.
+        if kind not in ("cue_wait", "peer_cue", "companion"):
+            self.db.execute("UPDATE jobs SET updated=? WHERE id=?", (now, job))
 
     def receipt(self, operation):
         row = self.db.execute("SELECT * FROM commands WHERE operation=?", (operation,)).fetchone()

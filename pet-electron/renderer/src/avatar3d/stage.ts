@@ -41,6 +41,7 @@ export class AvatarStage {
   private nextMeasure = 0;
   private gestureAt = -Infinity;
   private target = { x: 0, y: 0 };
+  private peer?: { side: number; until: number };
   private failed = false;
   private disposed = false;
   private metersPerDip = 1;
@@ -200,8 +201,16 @@ export class AvatarStage {
     this.time = time;
     p.time += p.delta;
     const follow = 1 - Math.exp(-p.delta * 8);
-    p.lookX += (this.target.x * Math.cos(this.yaw) - p.lookX) * follow;
-    p.lookY += (this.target.y - p.lookY) * follow;
+    const thinking = activity === "thinking";
+    const focus = activity === "listening" || activity === "preparing" || activity === "speaking";
+    const weight = thinking ? .15 : focus ? .35 : 1;
+    if (this.peer && (time >= this.peer.until || activity !== "idle" || !frame.automatic || frame.walking)) {
+      this.peer = undefined;
+    }
+    const x = this.peer ? this.peer.side * .62 : this.target.x * weight + (thinking ? .32 : 0);
+    const y = this.target.y * weight + (thinking ? .24 : activity === "preparing" ? .1 : 0);
+    p.lookX += (x * Math.cos(this.yaw) - p.lookX) * follow;
+    p.lookY += (y - p.lookY) * follow;
     p.jaw += (Math.max(0, clamp(lip || 0)) - p.jaw) * (1 - Math.exp(-p.delta * 24));
     p.emotion = emotionName(expression && expression !== "neutral" ? expression : speech || "neutral");
     p.activity = activity;
@@ -283,6 +292,7 @@ export class AvatarStage {
   }
 
   home() {
+    this.peer = undefined;
     this.heading = 0;
     this.gestureAt = -Infinity;
     this.cursor = undefined;
@@ -300,6 +310,12 @@ export class AvatarStage {
   get moving() { return !!this.rig.motion?.active; }
 
   hear(text: string) { this.rig.motion?.hear(text); }
+  interrupt() { this.rig.motion?.interrupt(); }
+  peerSpeaking(direction: number) {
+    if (Number.isFinite(direction) && direction) {
+      this.peer = {side: Math.sign(direction), until: performance.now() + 1200};
+    }
+  }
 
   gesture(group: string, index: number | null) {
     if (this.rig.motion?.play(group)) { this.nextMeasure=0; return; }

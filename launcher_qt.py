@@ -28,7 +28,6 @@ WINDOWS_INSTANCE_MUTEX_NAME = "Local\\KuroDesktopAgentLauncher"
 WINDOWS_QT_ACTIVATE_EVENT_NAME = "Local\\KuroDesktopAgentQtActivate"
 WINDOWS_ERROR_ALREADY_EXISTS = 183
 WINDOWS_EVENT_MODIFY_STATE = 0x0002
-WINDOWS_WAIT_OBJECT_0 = 0x00000000
 _instance_mutex_handle = None
 _qt_activate_event_handle = None
 
@@ -133,20 +132,6 @@ def _signal_existing_qt() -> bool:
     )
 
 
-def _consume_qt_activation_event() -> bool:
-    handle = _qt_activate_event_handle
-    if os.name != "nt" or not handle:
-        return False
-
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
-    kernel32.WaitForSingleObject.restype = wintypes.DWORD
-    return kernel32.WaitForSingleObject(handle, 0) == WINDOWS_WAIT_OBJECT_0
-
-
 def _close_launcher_activation_event() -> None:
     global _qt_activate_event_handle
     handles = (_qt_activate_event_handle,)
@@ -171,18 +156,32 @@ def _activate_existing_launcher() -> bool:
 
 
 def _start_activation_timer(window):
-    """Shared formal/native-fixture activation wiring on the existing owner."""
-    from PySide6.QtCore import QTimer
-    timer = QTimer(window)
-    timer.setInterval(250)
-    def reveal_qt_if_requested():
-        if _consume_qt_activation_event():
+    """Keep the native fixture's stop/isActive contract without polling."""
+    if os.name != "nt" or not _qt_activate_event_handle:
+        return None
+    from PySide6.QtCore import QWinEventNotifier, Slot
+    from shiboken6 import VoidPtr
+
+    class Activation(QWinEventNotifier):
+        # The auto-reset event is already consumed by Qt's Windows wait.
+        # A Qt slot avoids converting the native HANDLE into a Python argument.
+        @Slot()
+        def reveal_requested(self):
+            if not self.isEnabled():
+                return
             print("[launcher-qt] Qt activation signal received.", flush=True)
             window.reveal()
-    timer.timeout.connect(reveal_qt_if_requested)
-    timer.start()
-    window.activation_timer = timer
-    return timer
+
+        def stop(self):
+            self.setEnabled(False)
+
+        def isActive(self):
+            return self.isEnabled()
+
+    notifier = Activation(VoidPtr(_qt_activate_event_handle), window)
+    notifier.activated.connect(notifier.reveal_requested)
+    window.activation_timer = notifier
+    return notifier
 
 
 def _set_windows_app_user_model_id() -> None:
@@ -216,6 +215,20 @@ def _load_env() -> None:
 
 
 def main() -> int:
+    if not _acquire_launcher_instance():
+        print("[launcher-qt] an existing launcher instance is already running.", flush=True)
+        return 0 if _activate_existing_launcher() else 3
+
+    # Make a concurrent second launch observable during slow imports. The
+    # auto-reset handle retains the request until the native notifier attaches.
+    _create_qt_activation_event()
+    try:
+        return _run_owner()
+    finally:
+        _close_launcher_activation_event()
+
+
+def _run_owner() -> int:
     _set_windows_app_user_model_id()
     _load_env()
     from kuro_launcher.services import claim_experience_handoff
@@ -232,7 +245,6 @@ def main() -> int:
         return 2
 
     try:
-        from PySide6.QtCore import QTimer
         from PySide6.QtWidgets import QApplication, QMessageBox
     except ImportError as exc:
         print("[launcher-qt][ERROR] PySide6 is not installed in this environment.")
@@ -251,13 +263,6 @@ def main() -> int:
     print(f"[launcher-qt] log  : {log_path or 'no captured output'}")
     print(f"[launcher-qt] root : {cfg.root}")
 
-    if not _acquire_launcher_instance():
-        print("[launcher-qt] an existing launcher instance is already running.", flush=True)
-        activated = _activate_existing_launcher()
-        return 0 if activated else 3
-
-    _create_qt_activation_event()
-
     from kuro_launcher.qt_web_release import prepare_owner_presentation
     # The signed Git Web bundle is the only desktop presentation. Validate it
     # before QApplication; failure must never construct a fallback window.
@@ -266,7 +271,6 @@ def main() -> int:
         print(f"[launcher-qt] verified presentation pid={os.getpid()} bundle={web_bundle.pin.fingerprint}", flush=True)
     except Exception as exc:
         print(f"[launcher-qt][ERROR] Web assets unavailable: {type(exc).__name__}", flush=True)
-        _close_launcher_activation_event()
         return 2
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
@@ -284,7 +288,6 @@ def main() -> int:
     except Exception as exc:
         print(f"[launcher-qt][ERROR] window construction failed: {exc}", flush=True)
         QMessageBox.critical(None, "Kuro", f"啟動 Qt 視窗失敗：\n{exc}")
-        _close_launcher_activation_event()
         return 1
 
     if _instance_mutex_handle:
@@ -293,7 +296,6 @@ def main() -> int:
     _start_activation_timer(window)
 
     app.aboutToQuit.connect(window.cleanup)
-    app.aboutToQuit.connect(_close_launcher_activation_event)
 
     window.reveal()
     print(

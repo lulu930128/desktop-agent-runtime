@@ -75,14 +75,17 @@ def verify_history(state):
     result = dict(state="verified", latest=scan["scanId"], scans=0, partial=0, compared=0)
     loaded = None
     seen = set()
+    days = set()
     while True:
         if scan["scanId"] in seen:
             raise ValueError("capacity cycle")
         seen.add(scan["scanId"])
+        days.add(datetime.fromtimestamp(scan["startedAt"]).date())
         result["scans"] += 1
         result["partial"] += int(bool(scan["gaps"]))
         if not scan["previous"]:
             result["since"] = scan["startedAt"]
+            result["localDays"] = len(days)
             return result
         path = _day_file(state, scan["previousAt"])
         if path != loaded:
@@ -173,6 +176,7 @@ def _lifecycle(state):
 
 def _backfill(state, previous):
     """Consume only complete verified owner receipts. Do not infer cross-drive moves."""
+    from .log_lifecycle import receipt_row
     path = state / "logs.jsonl"
     cursor = previous.get("cursor")
     result = dict(cursor=cursor, verified=0, bytes=0, gaps=0, baseline=not previous)
@@ -198,10 +202,13 @@ def _backfill(state, previous):
                     break
                 result["cursor"][2] = stream.tell()
                 try:
-                    row = json.loads(line)
+                    row = receipt_row(line, metrics_only=True)
                     if row["reason"] == "backfill" and row["state"] == "verified":
                         result["bytes"] += row["size"]
-                        result["verified"] += 1
+                        if "id" in row:
+                            result["verified"] += 1
+                        else:
+                            result["gaps"] += 1
                 except (ValueError, KeyError, TypeError):
                     result["gaps"] += 1
     except (OSError, ValueError):
@@ -225,6 +232,7 @@ def _summarize(state, report, groups, old, previous):
         unread = file_gaps - (qt_checks if name == "qt" else 0)
         pending, review = row.get("pending", 0), row.get("review", 0)
         summary = owners[name] = dict(filePending=pending, fileReview=review, fileGaps=file_gaps, unread=unread,
+            gapReasons=row.get("gapReasons", {}),
             dbPending=None if db_gaps else group.get("dbPending", group["pending"] - pending),
             dbReview=None if db_gaps else group.get("dbReview", group["review"] - review), dbGaps=db_gaps,
             workload=group.get("workload"), workloadUnit=group.get("workloadUnit"),

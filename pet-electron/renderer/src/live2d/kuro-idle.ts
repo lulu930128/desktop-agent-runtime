@@ -38,6 +38,7 @@ export function kuroContact(x: number, y: number, box: ModelScreenBounds | null,
 
 export class KuroIdle {
   life?: PetLife;
+  attention = "";
   nativePreview = false;
   private touching = false;
   private previewing = false;
@@ -383,6 +384,26 @@ export class KuroIdle {
       if (this.beat === "pat" || this.beat === "stroke") {
         tilt *= 1 + life.familiarity * .27;
         blush += life.familiarity * .19 * settle;
+      }
+    }
+    // Kuro's profile already supplies listen/ponder. Yumi's native library
+    // has no dialogue tracks. Use the bound axes and their existing damping
+    // while idle is parked, never the mouth or the blink channels.
+    if (!this.enabled && life) {
+      if (this.attention === "preparing") {
+        y = 2.4;
+        gazeY = .1;
+        tilt = life.role === "yumi" ? 2 : -2;
+      } else if (life.role === "yumi" && this.attention === "listening") {
+        tilt = 5;
+        gazeY = .08;
+        y = 1.8 + .7 * Math.sin(this.phase * 2);
+      } else if (life.role === "yumi" && this.attention === "thinking") {
+        const glance = .8 + .2 * Math.cos(this.phase * 1.6);
+        gazeX = -.34 * glance;
+        gazeY = .21 * glance;
+        x = -6 * glance;
+        tilt = -3;
       }
     }
     const procedural = this.enabled && life?.role !== "yumi";

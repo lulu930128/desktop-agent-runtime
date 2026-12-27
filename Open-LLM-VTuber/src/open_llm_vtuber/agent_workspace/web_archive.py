@@ -123,6 +123,26 @@ def _delete(gateway, actor, payload, request, *, recover=False):
 
 async def handle(gateway, actor, action, payload, request, write):
     expect(actor in gateway.desktop.workspace.configurations(), "REJECTED")
+    if action == "classifyReceipt":
+        expect(not write and payload.keys() == {"request"}, "INVALID")
+        return gateway.store.classification_receipt(actor, payload["request"])
+    if action == "classifyHistory":
+        expect(write and payload.keys() == {"history", "from", "to", "confirmed"}
+               and payload["confirmed"] is True, "INVALID")
+        history, previous, category = payload["history"], payload["from"], payload["to"]
+        expect(previous in chat_history_manager.HISTORY_CATEGORIES
+               and category in chat_history_manager.HISTORY_CATEGORIES and previous != category, "INVALID")
+        _idle(gateway, actor)
+        check_history(actor, history)
+        try:
+            chat_history_manager.classify_history(actor, history, previous, category)
+        except chat_history_manager.HistoryChanged:
+            raise WorkError("CONFLICT") from None
+        except FileNotFoundError:
+            raise WorkError("HISTORY_UNAVAILABLE") from None
+        await gateway.changed(dict(actor=actor, history=history, request=request, state="classified"))
+        return dict(ok=True, actor=actor, history=history, category=category, previous=previous,
+                    project=gateway.store.binding(actor, history))
     if action == "deleteHistory":
         expect(write, "INVALID")
         result = _delete(gateway, actor, payload, request)

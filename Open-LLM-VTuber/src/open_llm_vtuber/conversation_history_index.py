@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from contextlib import closing
+from uuid import uuid4
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,12 +17,12 @@ from loguru import logger
 
 from .character_memory_repository import CharacterMemoryRepository
 from .character_memory_retriever import clean_text, estimate_tokens, keyword_terms, query_terms, query_cutoff, suppressed_turn_ids
-from .chat_history_manager import _event_row, _get_safe_history_path
+from .chat_history_manager import _event_row, _get_safe_history_path, history_category, is_acceptance
 from .history_transcript import order, stamp as source_stamp
 from .history_lifecycle import locked
 
 
-_TIMELINE_FORMAT = 2
+_TIMELINE_FORMAT = 3
 _PAGE_SIZE = 120
 
 
@@ -32,24 +33,33 @@ def _versions(path):
     return source_stamp(path.stat()), source_stamp(events.stat()) if events.is_file() else None
 
 
-def _view_row(row, kind, ordinal):
+def _web_visible(row):
+    return row.get("role") in ("human", "ai") and isinstance(row.get("content"), str)
+
+
+def _view_row(row, kind, ordinal, number=None):
     # Keep only what the page can display. Never index hidden tool detail.
     identity = row.get("id" if kind else "message_id") or f"{kind}:{ordinal}"
     if kind:
         row = _event_row(row)
     content = row.get("content", "")
-    display = json.dumps((row.get("role"), row.get("timestamp"), content),
+    fields = [row.get("role"), row.get("timestamp"), content]
+    if number is not None:
+        fields.extend([row.get("message_id"), row.get("turn_id", ""), row.get("completion", ""), number])
+    display = json.dumps(fields,
                          ensure_ascii=False, separators=(",", ":"))
     return order(row), kind, ordinal, str(identity), str(content).casefold(), display
 
 
-def _messages(raw):
-    messages = json.loads(raw)
+def _messages(messages):
     if not isinstance(messages, list) or not all(isinstance(r, dict) for r in messages):
         raise ValueError("Invalid History source")
+    number = 0
     for ordinal, row in enumerate(r for r in messages if r.get("role") != "metadata"):
         if row.get("role") not in {"system", "episode"}:
-            yield _view_row(row, 0, ordinal)
+            visible = _web_visible(row)
+            number += visible
+            yield _view_row(row, 0, ordinal, number if visible else None)
 
 
 def _event_delta(raw, old):
@@ -69,6 +79,65 @@ def _events(raw, start):
         if not isinstance(event, dict):
             raise ValueError("Invalid history event")
         yield _view_row(event, 1, ordinal)
+
+
+def _web_count(conn, source):
+    return conn.execute("SELECT coalesce(max(json_extract(display,'$[6]')),0) FROM timeline_rows "
+                        "WHERE source=? AND kind=0", (source,)).fetchone()[0]
+
+
+def _web_page(conn, source, stamp, *, size=60, previous="", before=None, receipts="", needle="", turn=None):
+    # Qt orders by instant and includes events. Web retains the original JSON
+    # array order and anchors even for equal timestamps and missing message IDs.
+    if needle:
+        return dict(found=bool(conn.execute(
+            "SELECT 1 FROM timeline_rows WHERE source=? AND kind=0 AND json_extract(display,'$[6]') IS NOT NULL "
+            "AND instr(folded,?) LIMIT 1", (source, needle)).fetchone()))
+    if turn is not None:
+        row = conn.execute(
+            "SELECT display FROM timeline_rows WHERE source=? AND kind=0 AND json_extract(display,'$[4]')=? "
+            "AND json_extract(display,'$[0]')='ai' ORDER BY ordinal DESC LIMIT 1", (source, turn)).fetchone()
+        if not row:
+            return dict(answer=None)
+        display = json.loads(row[0])
+        return dict(answer=dict(content=display[2], completion=display[5]))
+
+    generation, category, total = conn.execute(
+        "SELECT generation,category,total FROM timeline_web WHERE source=?", (source,)).fetchone()
+    # A rebuild (including edits and truncations) mints a new generation.
+    # Only the transcript owner's atomic append can extend a generation.
+    revision = f"{generation}.{total}.{stamp}.{receipts}"
+    mode, end = "replace", total
+    start = max(1, end-size+1) if size else 1
+    if previous == revision:
+        if before is None:
+            mode, start = "unchanged", end+1
+        elif before <= total:
+            mode, end = "prepend", before-1
+            start = max(1, end-size+1)
+    elif previous.startswith(generation + "."):
+        parts = previous.split(".")
+        if len(parts) == 4 and parts[1].isascii() and parts[1].isdigit():
+            old = int(parts[1])
+            if 0 <= total-old <= size:
+                mode, start = "append", old+1
+
+    rows = []
+    if start <= end:
+        records = conn.execute(
+            "SELECT ordinal,display FROM timeline_rows WHERE source=? AND kind=0 "
+            "AND json_extract(display,'$[6]') BETWEEN ? AND ? ORDER BY json_extract(display,'$[6]')",
+            (source, start, end))
+        for ordinal, display in records:
+            role, timestamp, content, identity, turn_id, completion, number = json.loads(display)
+            if number != start + len(rows):
+                raise ValueError("Incorrect history position")
+            rows.append(dict(role=role, timestamp=timestamp, content=content, message_id=identity,
+                             turn=turn_id, completion=completion, ordinal=ordinal))
+        if len(rows) != end-start+1:
+            raise ValueError("Incomplete history projection")
+    return dict(revision=revision, category=category, total=total, mode=mode,
+                before=start if start > 1 and mode in ("replace", "prepend") else None, timeline=rows)
 
 
 def _page_keys(conn, source, earliest=None):
@@ -133,7 +202,7 @@ def _select_page(conn, scope, page, digest, needle):
         matches = enumerate((record[0] for record in page_rows), start+1)
     rows = []
     for n, display in matches:
-        role, timestamp, content = json.loads(display)
+        role, timestamp, content = json.loads(display)[:3]
         rows.append(dict(role=role, timestamp=timestamp, content=content, number=n,
                          contextPage=(count-n)//_PAGE_SIZE))
     if len(rows) != end-start:
@@ -195,11 +264,39 @@ class ConversationHistoryIndex:
     def _timeline(conn, ids):
         return conn.execute("SELECT * FROM timelines WHERE actor=? AND history=?", ids).fetchone()
 
-    def read_page(self, actor, history, page, revision, query):
-        path = Path(_get_safe_history_path(actor, history))
-        ids = (actor, history)
+    def match_bodies(self, actor, stamps, needle):
+        """One connection and one warm query for the already scoped list snapshot."""
+        found = set()
         with closing(self._connect()) as conn:
             self._ensure_schema(conn)
+            # Main stamps were taken while reading each listing under the
+            # transcript lock. Web never matches tool/memory event content.
+            rows = conn.execute("""
+                SELECT input.key, t.id, EXISTS (
+                    SELECT 1 FROM timeline_rows r WHERE r.source=t.id AND r.kind=0
+                    AND json_extract(r.display,'$[6]') IS NOT NULL AND instr(r.folded,?)
+                )
+                FROM json_each(?) input LEFT JOIN timelines t
+                  ON t.actor=? AND t.history=input.key AND t.main_stamp=input.value AND t.format=?
+            """, (needle, json.dumps(stamps), actor, _TIMELINE_FORMAT)).fetchall()
+            for history, source, hit in rows:
+                if source is None:
+                    result = self.read_page(actor, history, 0, "", "", web=dict(needle=needle),
+                                            connection=conn)
+                    if result.get("changed") or result.get("main") != stamps[history]:
+                        from .chat_history_manager import HistoryChanged
+                        raise HistoryChanged
+                    hit = result["found"]
+                if hit:
+                    found.add(history)
+        return found
+
+    def read_page(self, actor, history, page, revision, query, *, web=None, connection=None):
+        path = Path(_get_safe_history_path(actor, history))
+        ids = (actor, history)
+        with (nullcontext(connection) if connection is not None else closing(self._connect())) as conn:
+            if connection is None:
+                self._ensure_schema(conn)
             with locked(path):
                 versions = _versions(path)
                 digest = hashlib.sha256(repr((*ids, versions)).encode()).hexdigest()
@@ -216,12 +313,17 @@ class ConversationHistoryIndex:
                 # Prepare ordered rows in a connection-private table outside
                 # both the History lock and the shared WAL write transaction.
                 conn.execute("PRAGMA temp_store=MEMORY")
+                if connection is not None:
+                    conn.execute("DROP TABLE IF EXISTS temp.staged")
                 conn.execute("CREATE TEMP TABLE staged AS SELECT instant,kind,ordinal,identity,folded,display "
                              "FROM timeline_rows WHERE 0")
                 insert = "INSERT INTO staged VALUES(?,?,?,?,?,?)"
                 with conn:
                     if raw is not None:
-                        conn.executemany(insert, _messages(raw))
+                        messages = json.loads(raw)
+                        conn.executemany(insert, _messages(messages))
+                        category = history_category(messages[0] if messages else {})
+                        del messages
                     if new_events:
                         delta, start = _event_delta(event_data, before if valid else None)
                         event_count = start + conn.executemany(insert, _events(delta, start)).rowcount
@@ -249,6 +351,9 @@ class ConversationHistoryIndex:
                                 (*ids, _TIMELINE_FORMAT, main, events, event_digest, event_count)).lastrowid
                         conn.execute("INSERT INTO timeline_rows SELECT ?,* FROM staged ORDER BY instant,kind,ordinal",
                                      (source,))
+                        if raw is not None:
+                            conn.execute("INSERT OR REPLACE INTO timeline_web VALUES(?,?,?,?)",
+                                         (source, uuid4().hex, category, _web_count(conn, source)))
                         delta_only = raw is None and (start > 0 or not before["event_count"])
                         first = conn.execute("SELECT instant,kind,ordinal FROM staged "
                                              "ORDER BY instant,kind,ordinal LIMIT 1").fetchone()
@@ -270,7 +375,12 @@ class ConversationHistoryIndex:
                 if (not source or source["format"] != _TIMELINE_FORMAT
                         or source["main_stamp"] != main or source["event_stamp"] != events):
                     return {"changed": True}
-                result = _select_page(conn, source, page, digest, query.strip().casefold())
+                if web is None:
+                    result = _select_page(conn, source, page, digest, query.strip().casefold())
+                else:
+                    result = _web_page(conn, source["id"], digest, **web)
+                    if "needle" in web:
+                        result["main"] = main
             with locked(path):
                 if _versions(path) != versions:
                     return {"changed": True}
@@ -283,7 +393,11 @@ class ConversationHistoryIndex:
             return
         visible = row is not None and row.get("role") not in {"system", "metadata", "episode"}
         if visible:
-            data = _view_row(row, 0, ordinal)
+            number = None
+            if _web_visible(row):
+                conn.execute("UPDATE timeline_web SET total=total+1 WHERE source=?", (view["id"],))
+                number = conn.execute("SELECT total FROM timeline_web WHERE source=?", (view["id"],)).fetchone()[0]
+            data = _view_row(row, 0, ordinal, number)
             conn.execute("INSERT INTO timeline_rows VALUES(?,?,?,?,?,?,?)", (view["id"], *data))
             _page_keys(conn, view["id"], data[:3])
         conn.execute("UPDATE timelines SET main_stamp=?,visible=visible+? WHERE id=?",
@@ -480,6 +594,8 @@ class ConversationHistoryIndex:
                     raise ValueError("Invalid History source; repair required")
                 metadata = next((m for m in messages if m.get("role") == "metadata"), {})
                 messages = [m for m in messages if m.get("role") != "metadata"]
+                if is_acceptance(metadata) or history_category(metadata) != "normal":
+                    messages = []
                 first = next((m for m in messages if m.get("role") in ("human", "user")), None)
                 title = history_title(first, str(metadata.get("title") or ""))
             else:
@@ -508,7 +624,7 @@ class ConversationHistoryIndex:
             conn.commit()
             (path.parent / ".index-pending" / path.name).unlink(missing_ok=True)
 
-    def record_append(self, conf_uid, history_uid, previous_stat, path, messages, title, previous_title, *, start=0):
+    def record_append(self, conf_uid, history_uid, previous_stat, path, messages, title, previous_title, *, start=0, excluded=False):
         """Fast path called inside the History owner's lock after atomic publication."""
         if not previous_stat or not self.db_path().exists():
             return
@@ -520,7 +636,7 @@ class ConversationHistoryIndex:
             self._ensure_schema(conn)
             self._advance_timeline(conn, conf_uid, history_uid, previous_stat, path,
                                    messages[-1], start+len(messages)-1)
-            if title != previous_title:
+            if excluded or title != previous_title:
                 return
             known = conn.execute("SELECT revision FROM history_sources WHERE conf_uid=? AND history_uid=?",
                                  (conf_uid,history_uid)).fetchone()
@@ -590,6 +706,8 @@ class ConversationHistoryIndex:
             conn.execute("INSERT OR REPLACE INTO history_sources VALUES(?,?,?)", (conf_uid,history_uid,revision))
         else:
             conn.execute("DELETE FROM history_sources WHERE conf_uid=? AND history_uid=?", (conf_uid,history_uid))
+            conn.execute("DELETE FROM timeline_web WHERE source IN "
+                         "(SELECT id FROM timelines WHERE actor=? AND history=?)", (conf_uid, history_uid))
             conn.execute("DELETE FROM timeline_keys WHERE source IN "
                          "(SELECT id FROM timelines WHERE actor=? AND history=?)", (conf_uid, history_uid))
             conn.execute("DELETE FROM timeline_rows WHERE source IN "
@@ -675,6 +793,13 @@ class ConversationHistoryIndex:
                 display TEXT NOT NULL,
                 PRIMARY KEY(source,instant,kind,ordinal)
             ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS timeline_web (
+                source INTEGER PRIMARY KEY, generation TEXT NOT NULL, category TEXT NOT NULL, total INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS timeline_number ON timeline_rows(source,json_extract(display,'$[6]'))
+                WHERE kind=0;
+            CREATE INDEX IF NOT EXISTS timeline_turn ON timeline_rows(source,json_extract(display,'$[4]'))
+                WHERE kind=0;
             CREATE TABLE IF NOT EXISTS timeline_keys (
                 source INTEGER NOT NULL, n INTEGER NOT NULL, instant REAL NOT NULL,
                 kind INTEGER NOT NULL, ordinal INTEGER NOT NULL,

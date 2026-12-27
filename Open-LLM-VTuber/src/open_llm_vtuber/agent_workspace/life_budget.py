@@ -80,6 +80,7 @@ def local_lab(config):
 
 
 async def catalog(profile, *, only_local=False, target=None):
+    """List selectable settings or revalidate the exact model of a locked round."""
     from . import turn_models, local_choices
     from ..agent.stateless_llm.reasoning import capability
     from ..agent.stateless_llm_factory import LLMFactory
@@ -101,7 +102,7 @@ async def catalog(profile, *, only_local=False, target=None):
             finally:
                 await close_model(llm)
             for name in configured:
-                if fixed and fixed != name:
+                if (fixed and fixed != name) or (target is not None and name != target):
                     continue
                 cap = capability(provider, name, endpoint)
                 reason = (
@@ -123,6 +124,10 @@ async def catalog(profile, *, only_local=False, target=None):
                         reason=reason,
                     )
                 )
+    # A cloud job must not wait behind a peer's Ollama /tags and /show calls.
+    # Settings still ask for the complete catalog by omitting target.
+    if target is not None and not local_lab({"model": target}):
+        return items
     if not fixed or profile.local_only or getattr(spec, "local_only", False) or fixed in local_choices.CONTEXT:
         try:
             local = await local_choices.discover(target=target) if target else await local_choices.discover()
@@ -229,8 +234,7 @@ class Session:
 
         local = local_lab(self.c)
         try:
-            rows = (await catalog(profile, only_local=True, target=self.c["model"]) if local
-                    else await catalog(profile))
+            rows = await catalog(profile, only_local=local, target=self.c["model"])
         except httpx.TransportError:
             raise unavailable("model_connection_unavailable") from None
         except (httpx.HTTPStatusError, KeyError, TypeError, ValueError):

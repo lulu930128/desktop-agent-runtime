@@ -15,8 +15,13 @@ from .work_evidence import WorkEvidenceRead, bounded_text, identity, stable_id
 
 HUBS = {'japanese_study': ('japanese-study-hub', 18791, 'JSTUDY_API_TOKEN'),
         'english_study': ('english-study-hub', 18887, 'ESTUDY_API_TOKEN')}
-PATHS = ('/health', '/api/v1/summary', '/api/v1/reviews/due?limit=20', '/api/v1/study/plan?limit=20')
+# Both Hub APIs accept at most 100 per ranked query and have no offset.
+# A full response proves neither exhaustion nor the existence of a next row.
+FETCH_LIMIT = 100
+PATHS = ('/health', '/api/v1/summary', f'/api/v1/reviews/due?limit={FETCH_LIMIT}',
+         f'/api/v1/study/plan?limit={FETCH_LIMIT}')
 MAX_BYTES = 131072
+JP_PLAN_MAX_BYTES = 512 * 1024  # Full study items include review content and examples.
 
 
 def validate_hubs(value):
@@ -62,6 +67,7 @@ class HubClient:
 
     def get(self, source, path, stop):
         if source not in HUBS or path not in PATHS: raise ValueError('Hub request not allowlisted')
+        budget = JP_PLAN_MAX_BYTES if source == 'japanese_study' and path == PATHS[3] else MAX_BYTES
         connection = http.client.HTTPConnection('127.0.0.1', HUBS[source][1], timeout=1)
         transport=[None]
         expired=threading.Event()
@@ -97,16 +103,18 @@ class HubClient:
             if response.status != 200: raise HubReadError('http_failure')
             if response.getheader('Content-Encoding', 'identity') != 'identity': raise HubReadError('encoding_rejected')
             data = bytearray()
-            while True:
+            # read1 may close a Connection: close socket on the final chunk.
+            while not response.isclosed():
                 check_cancelled()
                 # Windows shutdown may not wake an in-flight select immediately.
                 # A 200ms body-idle bound also makes close cooperative within 500ms.
                 transport[0].settimeout(min(.2,max(.001,deadline-time.monotonic())))
-                part = response.read1(min(4096, MAX_BYTES+1-len(data)))
+                part = response.read1(min(4096, budget+1-len(data)))
                 check_cancelled()
                 data.extend(part)
-                if len(data)>MAX_BYTES: raise HubReadError('too_large')
+                if len(data)>budget: raise HubReadError('too_large')
                 if not part: break
+            if response.length: raise HubReadError('transport_or_payload_failure')
             payload = json.loads(data.decode('utf-8'))
             if not isinstance(payload, dict) or payload.get('ok') is not True: raise HubReadError('invalid_contract')
             check_cancelled()
@@ -168,7 +176,7 @@ class HubIntegration:
             if stop.is_set() or self.closed: return
             if not self.pending and part.get('service') != HUBS[self.source][0]: raise HubReadError('source_identity_mismatch')
             self.pending.append(part)
-            if len(self.pending)==4:
+            if len(self.pending)==len(PATHS):
                 received = datetime.now(timezone.utc)
                 # Validate before publication; malformed data never replaces a usable snapshot.
                 project_hub(self.source,self.pending[1:],received,received,self.options['ttl_seconds'])
@@ -242,9 +250,14 @@ def project_hub(source, responses, received, now, ttl):
     summary,due,plan=responses
     if any(not isinstance(p,dict) or p.get('ok') is not True for p in responses): raise ValueError('Hub response invalid')
     if not isinstance(summary.get('summary'),dict): raise ValueError('Hub summary invalid')
-    for p in (due,plan):
-        if not isinstance(p.get('items'),list) or len(p['items'])>20 or type(p.get('count')) is not int or p['count']!=len(p['items']):
+    buckets = (('due_reviews', due), ('plan', plan))
+    pages = {}
+    for bucket, p in buckets:
+        if (not isinstance(p.get('items'), list) or len(p['items']) > FETCH_LIMIT
+                or type(p.get('count')) is not int or p['count'] != len(p['items'])):
             raise ValueError('Hub items/count invalid')
+        pages[bucket] = {'returned': p['count'], 'limit': FETCH_LIMIT,
+                         'hasMore': None if p['count'] == FETCH_LIMIT else False}
     limits=[]; metrics={}
     for key in ('items','attempts','due_reviews','practice_sessions'):
         value=summary['summary'].get(key)
@@ -254,13 +267,14 @@ def project_hub(source, responses, received, now, ttl):
         if type(value) is int and 0<=value<=10000000: metrics[key]=value
         elif key in summary['summary']: limits.append('summary_'+key+'_invalid')
     stamp=timestamp(due.get('as_of'))
-    if stamp and stamp>received: raise ValueError('Hub future timestamp')
+    plan_stamp=timestamp(plan.get('as_of'))
+    if any(t and t>received for t in (stamp,plan_stamp)): raise ValueError('Hub future timestamp')
     if stamp is None: limits.append('source_observed_at_missing')
-    if len(due['items'])==20 or len(plan['items'])==20: limits.append('bounded_page_may_be_partial')
+    if any(page['hasMore'] is None for page in pages.values()): limits.append('bounded_page_may_be_partial')
     until=(stamp or received)+timedelta(seconds=ttl)
     freshness=F.STALE if now>until else F.CURRENT if stamp else F.UNKNOWN
     facts=[]
-    for bucket,body in (('due_reviews',due),('plan',plan)):
+    for bucket,body in buckets:
         seen=set()
         for rank,item in enumerate(body['items']):
             if not isinstance(item,dict): raise ValueError('Hub item invalid')
@@ -273,7 +287,9 @@ def project_hub(source, responses, received, now, ttl):
             if source=='japanese_study' and bucket=='plan' and isinstance(item.get('srs'),dict): raw_due=item['srs'].get('due_at')
             due_at=timestamp(raw_due)
             if raw_due not in (None,'') and due_at is None: raise ValueError('Hub due timestamp invalid')
-            source_stamp=stamp if bucket=='due_reviews' else item_stamp
+            # updated_at belongs to the learning material, not the ranking.
+            # A due-review timestamp cannot attest a separate plan response.
+            source_stamp=stamp if bucket=='due_reviews' else plan_stamp
             item_until=(source_stamp or received)+timedelta(seconds=ttl)
             if source_stamp is None and 'item_observed_at_missing' not in limits: limits.append('item_observed_at_missing')
             metadata={'bucket':bucket,'sourceRank':rank,'sourceObservedAt':isoformat_utc(source_stamp),
@@ -290,7 +306,7 @@ def project_hub(source, responses, received, now, ttl):
                 connection=C.CONNECTED,metadata=metadata))
     availability=A.PARTIAL if limits else A.AVAILABLE
     obs=observation(source,received,stamp=stamp,until=until,availability=availability,freshness=freshness,
-        connection=C.CONNECTED,limitations=limits,details={'metrics':metrics,'snapshotReceivedAt':isoformat_utc(received),
+        connection=C.CONNECTED,limitations=limits,details={'metrics':metrics,'studyPages':pages,'snapshotReceivedAt':isoformat_utc(received),
             'fetchedAt':isoformat_utc(received),'enabled':True,
             'countsAreNotTasks':True,'schemaOwner':HUBS[source][0]})
     return WorkEvidenceRead(tuple(SourceEvidence(**f,availability=availability) for f in facts),obs)

@@ -20,6 +20,33 @@ function load(file) {
   return out;
 }
 const {Performance} = load("performance");
+test("VRM parks the thinking pose for preparation and never replays interrupted speech", () => {
+  const { Director } = load("director");
+  const d = new Director(() => 0);
+  const tick = activity => d.advance(.05, {activity, emotion:"neutral", hour:12, automatic:true}).upper;
+  assert.equal(tick("thinking").id, "ponder");
+  for (let i = 0; i < 8; i++) tick("thinking");
+  d.hear("hello");
+  const attack = tick("preparing");
+  assert.ok(attack.fade > 0 && attack.fade < 1);
+  for (let i = 0; i < 5; i++) tick("preparing");
+  assert.equal(tick("preparing"), undefined);
+  assert.equal(tick("speaking").id, "wave");
+  d.hear("sorry");
+  const release = tick("interrupted");
+  assert.equal(release.id, "wave");
+  assert.ok(release.fade < 1);
+  for (let i = 0; i < 6; i++) tick("interrupted");
+  assert.equal(tick("idle"), undefined);
+  assert.equal(tick("listening").id, "listen");
+  d.hear("sorry");
+  d.interrupt(); // No render between stop and the next turn.
+  for (let i = 0; i < 6; i++) tick("thinking");
+  assert.notEqual(d.snapshot().upper, "bow");
+  const explicit = new Director();
+  explicit.play("wave");
+  assert.equal(explicit.advance(.05, {activity:"interrupted",emotion:"neutral",automatic:true}).upper.fade, undefined);
+});
 function mannequin(scale=1, fingers=true) {
   const bones = {}, weights = {};
   function add(id,parent,x,y,z=0) {

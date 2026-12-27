@@ -217,6 +217,11 @@ async function run() {
   const status = () => pet.getShellStatus().avatar;
   await until(async () => (await snapshot())?.ready && status().kind === "demo", "initial demo");
   assert.ok(!win.isVisible() && win.webContents.isAudioMuted());
+  // Exercise presentation pacing without showing the native window.
+  send({type:"vrm-paused", enabled:true, suspended:true});
+  await until(async () => (await snapshot()).renderPerformance.targetFps === 2, "hidden budget");
+  send({type:"vrm-paused", enabled:false, suspended:false});
+  await until(async () => (await snapshot()).renderPerformance.targetFps === 60, "resume");
   const first = await snapshot();
   assert.equal(first.hitTestMode, "rendered-alpha");
   assert.equal(first.avatar.kind, "demo");
@@ -338,6 +343,23 @@ async function run() {
     await until(async () => (await stage())?.motion?.base === "idle", "VRM reset");
     await probeStage("vrm-" + version);
     await capture("vrm-" + version);
+    send({type:"vrm-paused", enabled:false, suspended:false});
+    send({type:"peer-speaking", direction:-1});
+    await until(async () => (await stage()).lookX < -.14, "peer glance");
+    const receive = data => evaluate("socket.dispatchEvent(new MessageEvent('message',{data:" +
+      JSON.stringify(JSON.stringify({...data, actor:"synthetic", request_id:"vrm"+version})) + "}))");
+    await receive({type:"control", text:"conversation-chain-start"});
+    await until(async () => (await stage()).lookX > .16, "VRM thinking gaze");
+    await receive({type:"audio", audio:tone(), emotion:"joy", segment_id:1});
+    await until(async () => {
+      const p = await stage();
+      return p.jaw > .04 && p.emotion === "happy";
+    }, "VRM audio");
+    await receive({type:"control", text:"interrupt"});
+    await until(async () => {
+      const p = await stage();
+      return p.jaw < .025 && p.emotion === "neutral" && !p.motion.upper;
+    }, "VRM stop and release");
     console.log("VRM", version, info);
   }
   // Restart the renderer from the copied asset after its source is gone.

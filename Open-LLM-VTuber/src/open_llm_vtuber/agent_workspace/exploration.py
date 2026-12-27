@@ -242,12 +242,16 @@ def history(db, actor, cutoff="", *, bibliography=None):
     rows = db.execute("""
         SELECT j.rowid AS ordinal,j.id,j.outcome,r.error,c.result AS decision,
                substr(json_extract(w.result,'$.text'),1,700) AS excerpt,
-               substr(json_extract(w.result,'$.takeaway'),1,600) AS takeaway,f.result AS artifact,c.finished
+               substr(json_extract(w.result,'$.takeaway'),1,600) AS takeaway,f.result AS artifact,c.finished,
+               json_extract(w.result,'$.comparison.change') AS last_change,
+               json_array_length(w.result,'$.citations') AS citations,
+               json_array_length(w.result,'$.priorCitations') AS inherited
         FROM jobs j JOIN steps c ON c.job=j.id AND c.phase='choose'
         JOIN steps w ON w.job=j.id AND w.phase='write'
         JOIN steps f ON f.job=j.id AND f.phase='save'
         JOIN steps r ON r.job=j.id AND r.phase='read'
         WHERE j.mode='explore' AND j.state='completed' AND c.state='done' AND c.actor=? AND w.actor=? AND f.actor=?
+          AND r.actor=c.actor AND j.actors=json_array(c.actor)
           AND (?='' OR date(j.updated/1000,'unixepoch','localtime')<=?)
         ORDER BY j.rowid DESC""", (actor, actor, actor, cutoff, cutoff))
     topics, recent, first = {}, [], {}
@@ -266,21 +270,34 @@ def history(db, actor, cutoff="", *, bibliography=None):
         if topic:
             first[topic] = row["ordinal"]
             current = topics.setdefault(topic, entry.copy())
-            if "revision" not in current and row["artifact"]:
+            if row["outcome"] == "saved" and row["artifact"]:
                 saved = decode(row["artifact"])
-                if row["outcome"] == "saved" and saved.get("revision"):
+                if saved.get("revision") != row["id"]:
+                    continue
+                # Anchor progress to the saved job, even after a later non-draft decision.
+                if "revision" not in current:
                     current.update(revision=saved["revision"], digest=saved["digest"], address=saved["address"],
-                                   takeaway=row["takeaway"] or "", excerpt=row["excerpt"])
+                                   takeaway=row["takeaway"] or "", excerpt=row["excerpt"],
+                                   progress=dict(saved=0, lastSaved=row["id"], citations=row["citations"],
+                                                 inherited=row["inherited"], lastChange=row["last_change"]
+                                                 if row["last_change"] in ("similar", "unchanged", "changed",
+                                                                           "proofread") else None))
+                current["progress"]["saved"] += 1
     available = [t for t in topics.values() if t["choice"] != "abandon"]
     older = sorted(available[10:], key=lambda item: first[item["topicId"]])
     start = next((i for i, t in enumerate(older) if first[t["topicId"]] > cursor), 0)
     rotating = (older[start:] + older[:start])[:6]
     selected = available[:10] + rotating
+    # A resumed write must retain the selected topic even if the choice window rotated.
+    if bibliography and bibliography in topics and topics[bibliography] not in selected:
+        expect(topics[bibliography]["choice"] != "abandon", "activity_revision_unavailable")
+        selected = [*selected, topics[bibliography]]
     for topic in selected:
         if "revision" in topic and topic["topicId"] == bibliography:
             evidence = db.execute("""SELECT r.result, json_extract(w.result,'$.citations')
                 FROM steps r JOIN steps w ON r.job=w.job AND w.actor=r.actor
-                WHERE r.job=? AND r.actor=? AND r.phase='read' AND w.phase='write' AND r.state='done'""",
+                WHERE r.job=? AND r.actor=? AND r.phase='read' AND w.phase='write'
+                  AND r.state='done' AND w.state='done'""",
                 (topic["revision"], actor)).fetchone()
             if evidence:
                 cited = decode(evidence[1] or "[]", list)

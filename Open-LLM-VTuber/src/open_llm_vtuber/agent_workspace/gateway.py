@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from copy import deepcopy
 import re
 from uuid import uuid4, UUID
 
@@ -15,7 +16,7 @@ from .projects import Projects
 from .receipts import Receipts, digest, token_at
 from .records import expect, WorkError
 from .store import pack
-from .turns import Turns, check_history, timeline
+from .turns import Turns, check_history, history_view, timeline
 
 FAMILIES = ("work", "archive", "memory", "toolPolicy", "calendar", "speech", "media")
 FAMILY_OPS = {f"ai.{family}{verb}": family for family in FAMILIES for verb in ("Read", "Write")}
@@ -201,35 +202,62 @@ class Gateway(Turns, controls.Controls):
         return dict(project=item)
 
     async def history(self, actor, args):
-        rows = await asyncio.to_thread(history_owner.get_history_list, actor, strict=True)
+        category = args.get("category", "normal")
+        expect(category in (*history_owner.HISTORY_CATEGORIES, "all"), "INVALID")
         bindings = self.store.bindings(actor)
+        try:
+            rows = await asyncio.to_thread(
+                history_owner.history_summaries, actor, category=category, query=args.get("q", ""),
+                include=lambda key: "project" not in args or args["project"] == bindings.get(key, ""))
+        except history_owner.HistoryChanged:
+            raise WorkError("CONFLICT") from None
+        expect(bindings == self.store.bindings(actor), "CONFLICT")
         latest = self.store.latest(actor)
         items = []
-        query = args.get("q", "").casefold().strip()
         for row in rows:
             key = row["uid"]
             project = bindings.get(key, "")
-            if args.get("project", project) != project:
-                continue
-            if query and not any(query in str(row.get(k, "")).casefold() for k in ("title", "summary_short", "last_preview")):
-                messages = await asyncio.to_thread(timeline, actor, key)
-                if not any(query in msg["content"].casefold() for msg in messages):
-                    continue
             last = latest.get(key, {})
-            items.append(dict(id=key, title=row["title"], at=row["timestamp"], project=project,
+            items.append(dict(id=key, category=row["category"], title=row["title"], at=row["timestamp"], project=project,
                               request=last.get("request"), state=last.get("state")))
         return dict(histories=items)
 
-    async def conversation(self, actor, history):
-        rows = await asyncio.to_thread(timeline, actor, history)
-        receipts = self.store.turns(actor, history)
+    async def conversation(self, actor, history, args=None):
+        args = args or {}
+        paged = bool({"page", "revision", "before"}.intersection(args))
+        options = dict(size=None)
+        project = self.store.binding(actor, history)
+        running = self.active.get(actor)
+        live = deepcopy(running[1]) if running and running[1]["history"] == history else None
+        if paged:
+            size, previous, before = args.get("page", 60), args.get("revision", ""), args.get("before")
+            expect(type(size) is int and 1 <= size <= 120 and isinstance(previous, str) and len(previous) <= 256
+                   and (before is None or (type(before) is int and before > 0 and previous)), "INVALID")
+            latest = self.store.latest(actor, history)
+            options.update(size=size, previous=previous, before=before,
+                           receipts=digest([project, latest, live]))
+        view = await asyncio.to_thread(history_view, actor, history, **options)
+        expect(self.store.binding(actor, history) == project, "CONFLICT")
+        rows = view["timeline"]
+        result = dict(actor=actor, history=history, project=project, receipts=[], timeline=rows)
+        if paged:
+            result.update(view)
+            if view["mode"] == "unchanged":
+                return result
+            receipts = self.store.turns(actor, history, turn_ids=[row["turn"] for row in rows],
+                                        latest=latest.get("id"))
+        else:
+            receipts = self.store.turns(actor, history)
         from kuro_launcher.tool_policy_settings import tool_action
         for receipt in receipts:
+            if live and receipt.get("request") == live["request"]:
+                receipt.update(live)
             for tool in receipt.get("tools", []):
                 tool.setdefault("label", tool_action(tool["name"]))
         turns = {r["turn"]: r for r in receipts}
         # Keep request identities even outside the recent receipt window.
-        metadata = self.store.turn_metadata(actor, history)
+        metadata = ({key: (r["request"], r.get("tools", [])) for key, r in turns.items()} if paged
+                    else self.store.turn_metadata(actor, history))
         for row in rows:
             entry = metadata.get(row["turn"])
             if entry:
@@ -237,22 +265,18 @@ class Gateway(Turns, controls.Controls):
                 if row["role"] == "ai" and row["turn"] not in turns:
                     row["tools"] = [dict(t, label=t.get("label") or tool_action(t["name"])) for t in entry[1]]
             record = turns.get(row["turn"])
-            if record and row["role"] == "ai":
+            if record and row["role"] == "ai" and (not live or record["request"] != live["request"]):
                 record["text"] = row["content"]
-        running = self.active.get(actor)
-        if running and running[1]["turn"] in turns:
-            turns[running[1]["turn"]].update(running[1])
-        return dict(actor=actor, history=history, project=self.store.bindings(actor).get(history, ""),
-                    receipts=receipts, timeline=rows)
+        result["receipts"] = receipts
+        return result
 
     async def receipt(self, actor, request):
         running = self.active.get(actor)
         if running and running[1]["id"] == request:
             return dict(running[1])
         result = self.store.receipt(actor, request)
-        rows = await asyncio.to_thread(timeline, actor, result["history"])
-        result["text"] = next((row["content"] for row in reversed(rows)
-                               if row["role"] == "ai" and row["turn"] == result["turn"]), "")
+        answer = (await asyncio.to_thread(history_view, actor, result["history"], turn=result["turn"]))["answer"]
+        result["text"] = answer["content"] if answer else ""
         return result
 
     def notify_task(self, key):
@@ -350,7 +374,7 @@ class Gateway(Turns, controls.Controls):
                     return await self.receipt(actor, request if op == "ai.send" else args["request"])
                 return replay
             if not self.store.erasing(request):
-                self.store.claim(request, signature, op, actor, history)
+                self.store.claim(request, signature, op, actor, history, action=args.get("action"))
         try:
             result = await self.dispatch(op, args, actor, history, request, local, native)
         except WorkError as exc:
@@ -410,11 +434,13 @@ class Gateway(Turns, controls.Controls):
                 await asyncio.gather(running[0], return_exceptions=True)
             return await self.receipt(actor, args["request"])
         if op == "ai.get":
-            return await self.conversation(actor, history)
+            return await self.conversation(actor, history, args)
         if op == "ai.history":
             return await self.history(actor, args)
         if op == "ai.send":
             from . import turn_models
+            if "origin" in args:
+                expect(local and not history and args["origin"] == "acceptance", "INVALID")
             expect(not local or not {"turn", "settingsVersion"}.intersection(args), "INVALID")
             uid, context = self.target(actor)
             catalog = await turn_models.choices(actor, context, probe="turn" in args, local_source=local)

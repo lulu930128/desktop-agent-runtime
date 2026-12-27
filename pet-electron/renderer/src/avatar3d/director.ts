@@ -70,6 +70,12 @@ export class Director {
     const cue = dialogueCue(text);
     if (cue) { this.cue = cue; this.cueUntil = this.now + 4; }
   }
+  interrupt() {
+    this.cue = "";
+    this.previous = "";
+    this.nextSpeech = this.now;
+    if (this.autoUpper) this.finishUpper();
+  }
   get canTravel() {
     // An upper-body gesture does not consume the lower-body travel track.
     return this.base.clip.id === "idle" && !this.pending.length;
@@ -112,16 +118,26 @@ export class Director {
     return true;
   }
   private choose(signals: Signals) {
-    if (!signals.automatic || ["offline", "connecting"].includes(signals.activity)) {
-      this.cue = "";
-      if (this.autoUpper) this.finishUpper();
+    if (!signals.automatic || ["offline", "connecting", "interrupted"].includes(signals.activity)) {
+      this.interrupt();
       if (this.autoBase && this.base.clip.id !== "idle" && !this.pending.length) this.play("idle");
+      return;
+    }
+    // Keep a pending text cue for the actual speech. Never make an
+    // explanatory gesture while the audio is still being prepared.
+    if (signals.activity === "preparing") {
+      if (this.autoUpper) this.finishUpper();
+      this.nextSpeech = this.now;
       return;
     }
     const state = signals.activity + "/" + signals.emotion;
     const changed = this.previous !== state;
-    this.previous = state;
+    if (this.autoUpper && this.upper && changed && !this.previous.startsWith(signals.activity + "/")) {
+      this.finishUpper();
+      this.nextSpeech = this.now;
+    }
     if (this.upper || this.nextUpper || this.pending.length || this.base.clip.kind !== "loop" || this.base.clip.to === "bed") return;
+    this.previous = state;
     const busy = signals.activity !== "idle";
     const hour = signals.hour ?? new Date().getHours();
     const tired = hour >= 23 || hour < 6 || this.energy < .28;

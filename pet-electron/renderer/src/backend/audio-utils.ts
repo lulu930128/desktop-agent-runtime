@@ -174,7 +174,9 @@ export function buildSpeechLipSyncEnvelope(audioBase64: string): SpeechLipSyncEn
     const sorted = [...rmsValues].sort((a, b) => a - b);
     const noiseFloor = sorted[Math.floor(sorted.length * 0.18)] || 0;
     const peak = sorted[sorted.length - 1] || 0;
-    const gate = Math.max(0.006, noiseFloor * 2.8, peak * 0.06);
+    // A short fully voiced segment may contain no room tone. Its lower
+    // percentile is speech, so it cannot set a threshold above the peak.
+    const gate = Math.max(0.006, Math.min(noiseFloor * 2.8, peak * 0.5), peak * 0.06);
     const range = Math.max(0.001, peak - gate);
     const values: number[] = [];
     let smoothed = 0;

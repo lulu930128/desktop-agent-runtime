@@ -115,7 +115,7 @@ export class BackendClient {
   private assistantTurnParts: string[];
   private assistantTurnText: string;
   private backendSynthComplete: boolean;
-  private playbackCompleteSent: boolean;
+  private completion: "open" | "scheduled" | "sent" = "open";
   private playbackRequestId: string | undefined;
   private playbackStatus: "completed" | "failed" | "interrupted" = "completed";
   private playbackWatchdog: number | null = null;
@@ -129,16 +129,10 @@ export class BackendClient {
   private screenStream: MediaStream | null;
   private cameraVideo: HTMLVideoElement | null;
   private screenVideo: HTMLVideoElement | null;
-  private speechAudioContext: AudioContext | null;
-  private speechAnalyser: AnalyserNode | null;
-  private speechSource: MediaElementAudioSourceNode | null;
-  private speechData: Uint8Array<ArrayBuffer> | null;
   private speechEnvelope: SpeechLipSyncEnvelope | null;
   private lipSyncAudio: HTMLAudioElement | null = null;
   private lipSyncFrameId: number | null;
-  private lipSyncTimerId: number | null;
   private lipSyncLevel: number;
-  private speechFallbackStartedAt: number;
 
   private static presentationWsUrl(wsUrl: string): string {
     const value = String(wsUrl || "").trim();
@@ -171,7 +165,6 @@ export class BackendClient {
     this.assistantTurnParts = [];
     this.assistantTurnText = "";
     this.backendSynthComplete = false;
-    this.playbackCompleteSent = false;
     this.micStream = null;
     this.micAudioContext = null;
     this.micSource = null;
@@ -182,15 +175,9 @@ export class BackendClient {
     this.screenStream = null;
     this.cameraVideo = null;
     this.screenVideo = null;
-    this.speechAudioContext = null;
-    this.speechAnalyser = null;
-    this.speechSource = null;
-    this.speechData = null;
     this.speechEnvelope = null;
     this.lipSyncFrameId = null;
-    this.lipSyncTimerId = null;
     this.lipSyncLevel = 0;
-    this.speechFallbackStartedAt = 0;
   }
 
   public connect(): void {
@@ -246,7 +233,7 @@ export class BackendClient {
       );
       this.updateState({
         wsConnected: true,
-        aiState: "idle"
+        aiState: this.restingState()
       });
     });
 
@@ -302,8 +289,6 @@ export class BackendClient {
     this.removePreviewVideo(this.screenVideo);
     this.cameraVideo = null;
     this.screenVideo = null;
-    void this.speechAudioContext?.close().catch(() => undefined);
-    this.speechAudioContext = null;
     this.updateState({ cameraEnabled: false, screenEnabled: false });
     if (this.socket) {
       this.socket.close();
@@ -333,13 +318,19 @@ export class BackendClient {
 
   public stopPlayback(): void {
     if (this.previewAudio) { this.stopPreview(); return; }
+    this.interruptPlayback();
+  }
+
+  private interruptPlayback(): void {
     this.conversationActive = false;
+    if (this.completion === "sent") return;
     this.stopAudioPlayback(true);
     if (this.playbackRequestId) {
       this.playbackStatus = "interrupted";
       this.stoppedRequest = this.playbackRequestId;
       this.sendPlaybackComplete();
     }
+    this.resetPlaybackTurn();
     this.updateState({ aiState: "interrupted" });
   }
 
@@ -439,10 +430,12 @@ export class BackendClient {
     }
 
     if (this.currentAudio) {
-      this.renderer.setSpeechEmotion?.(null);
-      this.currentAudio.pause();
-      this.currentAudio.src = "";
+      const audio = this.currentAudio;
       this.currentAudio = null;
+      audio.pause();
+      audio.removeAttribute?.("src");
+      audio.load?.();
+      this.renderer.setSpeechEmotion?.(null);
     }
     this.stopSpeechLipSync(true);
   }
@@ -464,17 +457,7 @@ export class BackendClient {
     this.stopSpeechLipSync(false);
     this.lipSyncAudio = audio;
     this.speechEnvelope = envelope;
-    this.startSpeechLipSyncFallback();
-  }
-
-  private startSpeechLipSyncFallback(): void {
-    this.speechSource = null;
-    this.speechAnalyser = null;
-    this.speechData = null;
-    this.lipSyncLevel = this.speechEnvelope ? 0 : 0.34;
-    this.speechFallbackStartedAt = performance.now();
-    this.renderer.setLipSyncValue(this.lipSyncLevel);
-    this.scheduleSpeechLipSyncFrame();
+    this.updateSpeechLipSync();
   }
 
   private stopSpeechLipSync(resetMouth: boolean): void {
@@ -483,29 +466,8 @@ export class BackendClient {
       window.cancelAnimationFrame(this.lipSyncFrameId);
       this.lipSyncFrameId = null;
     }
-    if (this.lipSyncTimerId !== null) {
-      window.clearTimeout(this.lipSyncTimerId);
-      this.lipSyncTimerId = null;
-    }
-
-    try {
-      this.speechSource?.disconnect();
-    } catch {
-      // Ignore disconnect failures.
-    }
-
-    try {
-      this.speechAnalyser?.disconnect();
-    } catch {
-      // Ignore disconnect failures.
-    }
-
-    this.speechSource = null;
-    this.speechAnalyser = null;
-    this.speechData = null;
     this.speechEnvelope = null;
     this.lipSyncLevel = 0;
-    this.speechFallbackStartedAt = 0;
 
     if (resetMouth) {
       this.renderer.setLipSyncValue(0);
@@ -513,23 +475,19 @@ export class BackendClient {
   }
 
   private scheduleSpeechLipSyncFrame(): void {
-    if (this.lipSyncFrameId !== null || this.lipSyncTimerId !== null) {
+    if (this.lipSyncFrameId !== null) {
       return;
     }
 
-    this.lipSyncTimerId = window.setTimeout(() => {
-      this.lipSyncTimerId = null;
-      this.lipSyncFrameId = window.requestAnimationFrame(() => {
-        this.lipSyncFrameId = null;
-        this.updateSpeechLipSync();
-      });
-    }, 33);
+    this.lipSyncFrameId = window.requestAnimationFrame(() => {
+      this.lipSyncFrameId = null;
+      this.updateSpeechLipSync();
+    });
   }
 
   private getSpeechFallbackTarget(): number {
-    const elapsed =
-      this.lipSyncAudio?.currentTime ||
-      Math.max(0, (performance.now() - this.speechFallbackStartedAt) / 1000);
+    const elapsed = this.lipSyncAudio?.currentTime || 0;
+    if (!elapsed) return 0;
     return Math.min(
       0.92,
       0.34 +
@@ -568,31 +526,11 @@ export class BackendClient {
     }
 
     if (this.lipSyncAudio.ended) {
-      this.lipSyncLevel *= 0.55;
-      this.renderer.setLipSyncValue(this.lipSyncLevel);
-      if (this.lipSyncLevel > 0.01) {
-        this.scheduleSpeechLipSyncFrame();
-      }
+      this.stopSpeechLipSync(true);
       return;
     }
 
-    let target = this.lipSyncAudio.paused ? 0 : this.getSpeechEnvelopeTarget();
-
-    if (target === null && this.speechAnalyser && this.speechData) {
-      this.speechAnalyser.getByteTimeDomainData(this.speechData);
-      let sumSquares = 0;
-      for (const sample of this.speechData) {
-        const centered = (sample - 128) / 128;
-        sumSquares += centered * centered;
-      }
-
-      const rms = Math.sqrt(sumSquares / this.speechData.length);
-      target = Math.min(1, Math.max(0, (rms - 0.006) * 26));
-    }
-
-    if (target === null) {
-      target = this.lipSyncAudio.paused ? 0 : this.getSpeechFallbackTarget();
-    }
+    const target = this.lipSyncAudio.paused ? 0 : this.getSpeechEnvelopeTarget() ?? this.getSpeechFallbackTarget();
 
     this.lipSyncLevel += (target - this.lipSyncLevel) * 0.58;
     this.renderer.setLipSyncValue(Math.min(1, Math.pow(this.lipSyncLevel, 0.78)));
@@ -691,6 +629,18 @@ export class BackendClient {
   }
 
 
+  private restingState(): string {
+    return this.micStream && !this.micPaused ? "listening" : "idle";
+  }
+
+  private reportMicrophone(): void {
+    this.updateState({
+      micEnabled: !!this.micStream, micPaused: this.micPaused,
+      ...(!this.currentAudio && !this.conversationActive && this.socket?.readyState === WebSocket.OPEN
+        ? { aiState: this.restingState() } : {})
+    });
+  }
+
   private async startMicrophoneCapture(): Promise<MicrophoneControlResult> {
     if (this.micStream) {
       if (this.micPaused) {
@@ -745,7 +695,7 @@ export class BackendClient {
       this.micSource = source;
       this.micProcessor = processor;
       this.micPaused = false;
-      this.updateState({ micEnabled: true, micPaused: false, aiState: "listening" });
+      this.reportMicrophone();
       return { ok: true, micEnabled: true, micPaused: false };
     } catch (error) {
       console.warn("[pet-renderer] Microphone capture failed", error);
@@ -763,9 +713,11 @@ export class BackendClient {
       return { ok: true, micEnabled: true, micPaused: true };
     }
     try {
-      await this.micAudioContext.suspend();
+      const context = this.micAudioContext;
+      await context.suspend();
+      if (context !== this.micAudioContext) return { ok: false, error: "microphone-not-active" };
       this.micPaused = true;
-      this.updateState({ micEnabled: true, micPaused: true, aiState: "listening" });
+      this.reportMicrophone();
       return { ok: true, micEnabled: true, micPaused: true };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -780,9 +732,11 @@ export class BackendClient {
       return { ok: true, micEnabled: true, micPaused: false };
     }
     try {
-      await this.micAudioContext.resume();
+      const context = this.micAudioContext;
+      await context.resume();
+      if (context !== this.micAudioContext) return { ok: false, error: "microphone-not-active" };
       this.micPaused = false;
-      this.updateState({ micEnabled: true, micPaused: false, aiState: "listening" });
+      this.reportMicrophone();
       return { ok: true, micEnabled: true, micPaused: false };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -813,7 +767,7 @@ export class BackendClient {
     const samples = this.micSamples;
     this.micSamples = [];
     this.stopMicrophoneNodes();
-    this.updateState({ micEnabled: false, micPaused: false });
+    this.reportMicrophone();
     if (!submit || samples.length === 0) {
       return { ok: true, micEnabled: false, micPaused: false,
         discarded: !submit, empty: submit && samples.length === 0 };
@@ -842,7 +796,7 @@ export class BackendClient {
     this.playbackStatus = "completed";
     this.audioQueue = [];
     this.backendSynthComplete = false;
-    this.playbackCompleteSent = false;
+    this.completion = "open";
   }
 
   private resetAssistantTurn(): void {
@@ -904,17 +858,12 @@ export class BackendClient {
   }
 
   private playAudioPayload(audioBase64: string | null, segmentId?: number, emotion?: string): void {
-    if (!audioBase64) {
-      this.maybeNotifyPlaybackComplete();
-      return;
-    }
+    // Caption-only deltas carry no playback transition.
+    if (!audioBase64) return;
 
     this.stopPreview();
     this.audioQueue.push({data: audioBase64, segmentId, emotion});
-    this.playbackCompleteSent = false;
-    this.updateState({
-      aiState: "speaking"
-    });
+    this.completion = "open";
     this.playNextQueuedAudio();
   }
 
@@ -933,8 +882,7 @@ export class BackendClient {
     const audioBase64 = item.data;
     const audio = new Audio(`data:audio/wav;base64,${audioBase64}`);
     this.currentAudio = audio;
-    this.startAudioLipSync(audio, audioBase64);
-    this.updateState({ aiState: "speaking" });
+    this.updateState({ aiState: "preparing" });
     const reportSegment = (phase: "playing" | "ended" | "failed") => {
       if (item.segmentId !== undefined && this.socket?.readyState === WebSocket.OPEN) {
         this.socket.send(JSON.stringify({ type: "audio-play-start", request_id: requestId, segment_id: item.segmentId, phase }));
@@ -966,12 +914,15 @@ export class BackendClient {
     };
     audio.addEventListener("ended", () => finishPlayback());
     audio.addEventListener("timeupdate", armWatchdog);
+    let started = false;
     audio.addEventListener("playing", () => {
-      if (settled || this.currentAudio !== audio || requestId !== this.playbackRequestId) return;
+      if (started || settled || this.currentAudio !== audio || requestId !== this.playbackRequestId) return;
+      started = true;
+      this.updateState({ aiState: "speaking" });
       this.renderer.setSpeechEmotion?.(item.emotion ?? null, requestId);
       reportSegment("playing");
       console.info("[speech-timing] " + JSON.stringify({event: "electron_playing", at_ms: Date.now(), request_id: requestId, segment_id: item.segmentId}));
-      this.scheduleSpeechLipSyncFrame();
+      this.startAudioLipSync(audio, audioBase64);
     });
     audio.addEventListener("error", () => finishPlayback(true));
     armWatchdog();
@@ -993,20 +944,20 @@ export class BackendClient {
       return;
     }
 
-    this.updateState({
-      aiState: "idle"
-    });
+    this.updateState({ aiState: this.conversationActive && !this.backendSynthComplete
+      ? "thinking" : this.restingState() });
 
-    if (!this.backendSynthComplete || this.playbackCompleteSent) {
+    if (!this.backendSynthComplete || this.completion !== "open") {
       return;
     }
 
-    this.playbackCompleteSent = true;
+    this.completion = "scheduled";
     const requestId = this.playbackRequestId;
     window.setTimeout(() => {
-      if (requestId !== this.playbackRequestId || this.currentAudio || this.audioQueue.length > 0 || !this.backendSynthComplete || !this.playbackCompleteSent) {
+      if (requestId !== this.playbackRequestId || this.currentAudio || this.audioQueue.length > 0 || !this.backendSynthComplete || this.completion !== "scheduled") {
         return;
       }
+      this.completion = "sent";
       this.sendPlaybackComplete();
     }, 50);
   }
@@ -1020,10 +971,9 @@ export class BackendClient {
       return;
     }
     if (payload.type === "set-model-and-conf" && this.presentation && payload.conf_uid !== this.presentation.confUid) return;
-    if (payload.request_id && payload.request_id === this.stoppedRequest) {
-      if (payload.type === "backend-synth-complete") this.sendPlaybackComplete();
-      return;
-    }
+    // The interrupted request was already acknowledged. Late synthesis must
+    // never borrow a newer request's identity or its ended segment set.
+    if (payload.request_id && payload.request_id === this.stoppedRequest) return;
     if (payload.type === "control" && payload.text !== "conversation-chain-start" && payload.request_id &&
         this.playbackRequestId && payload.request_id !== this.playbackRequestId) return;
     if (typeof payload.request_id === "string" && payload.type !== "control") {
@@ -1056,23 +1006,23 @@ export class BackendClient {
         confUid: event.confUid
       });
     } else if (event.type === "speech-status") {
-      this.updateState({ speechStatus: event.status });
+      const preparing = event.status === "preparing" && this.conversationActive &&
+        !this.currentAudio && !this.backendSynthComplete;
+      this.updateState({ speechStatus: event.status, ...(preparing ? { aiState: "preparing" } : {}) });
     } else if (event.type === "assistant-audio") {
+      if (event.audioBase64 && this.completion === "sent") return;
       if (event.speechStatus) this.updateState({ speechStatus: event.speechStatus });
       if (event.displayText) {
         const assistantText = event.appendDisplay
           ? (this.assistantTurnText += event.displayText)
           : this.appendAssistantTextFragment(event.displayText);
-        this.updateState({
-          latestAssistantText: assistantText,
-          aiState: event.audioBase64 ? "speaking" : "idle"
-        });
+        this.updateState({ latestAssistantText: assistantText });
       }
       const matchesActor = !event.actor || event.actor === this.presentation?.confUid;
       if (matchesActor && event.displayText) this.renderer.motionText?.(event.displayText);
       this.playAudioPayload(event.audioBase64, event.segmentId, matchesActor ? event.emotion : undefined);
     } else if (event.type === "synth-complete") {
-      this.markBackendSynthComplete();
+      if (this.completion !== "sent") this.markBackendSynthComplete();
     } else if (event.type === "conversation-start") {
       this.conversationActive = true;
       this.stopAudioPlayback(true);
@@ -1081,19 +1031,9 @@ export class BackendClient {
       this.updateState({ latestAssistantText: "", aiState: "thinking" });
     } else if (event.type === "conversation-end") {
       this.conversationActive = false;
-      this.updateState({
-        aiState: this.currentAudio || this.audioQueue.length > 0 ? "speaking" : "idle"
-      });
+      if (!this.currentAudio && !this.audioQueue.length) this.updateState({ aiState: this.restingState() });
     } else if (event.type === "interrupt") {
-      this.conversationActive = false;
-      this.playbackStatus = "interrupted";
-      this.stoppedRequest = this.playbackRequestId;
-      this.sendPlaybackComplete();
-      this.stopAudioPlayback(true);
-      this.resetPlaybackTurn();
-      this.updateState({ aiState: "interrupted" });
-    } else if (event.type === "audio-play-start") {
-      this.updateState({ aiState: "speaking" });
+      this.interruptPlayback();
     } else if (event.type === "assistant-text") {
       this.renderer.motionText?.(event.text);
       const text = this.setAssistantText(event.text);

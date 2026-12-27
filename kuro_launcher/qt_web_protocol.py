@@ -333,7 +333,7 @@ class Completion:
 
 class RequestBroker:
     """Called only on the GUI thread. Worker completions must be queued to that thread."""
-    def __init__(self, adapter, confirm, emit, *, clock=time.monotonic, timeout=20):
+    def __init__(self, adapter, confirm, emit, *, clock=time.monotonic, timeout=20, watch=None):
         self.adapter, self.confirm, self.emit = adapter, confirm, emit
         self.clock, self.timeout = clock, timeout
         self.pending = {}
@@ -343,6 +343,17 @@ class RequestBroker:
         self.mutation_pending = False
         self.uncertain = False
         self.calendar_unknown = None
+        self.watch = watch
+
+    def _deferred_switch(self, pending):
+        return (pending.request["method"] == "applyProfile"
+                and getattr(self.adapter, "has_pending_switch", False))
+
+    def _update_watch(self):
+        if self.watch:
+            # A deferred profile switch may still settle after a visible timeout.
+            self.watch(any(not row.timed_out or self._deferred_switch(row)
+                           for row in self.pending.values()))
 
     def response(self, request, result):
         if self.closed: return
@@ -408,6 +419,7 @@ class RequestBroker:
                     self.complete(rid, error("confirmation_context_changed"))
                     return
             self.pending[rid].started = self.clock()
+            self._update_watch()
             self.adapter.dispatch(request["method"], prepared, Completion(self, rid, self.pending[rid]))
         except (ValueError, TypeError, KeyError, RecursionError) as exc:
             code = str(exc) if isinstance(exc, Rejected) else "invalid_request"
@@ -456,6 +468,7 @@ class RequestBroker:
     def complete(self, rid, result):
         pending = self.pending.pop(rid, None)
         if pending is None or self.closed: return
+        self._update_watch()
         pending.cancelled.set()
         if pending.mutation: self.mutation_pending = False
         if not isinstance(result, dict) or type(result.get("ok")) is not bool:
@@ -490,8 +503,7 @@ class RequestBroker:
     def expire(self):
         if self.closed: return
         for pending in list(self.pending.values()):
-            deferred = (pending.request["method"] == "applyProfile"
-                        and getattr(self.adapter, "has_pending_switch", False))
+            deferred = self._deferred_switch(pending)
             if deferred:
                 # A lost HTTP receipt can be resolved by the launcher after
                 # the WS change. Only settle this particular deferred switch.
@@ -516,11 +528,13 @@ class RequestBroker:
                 unknown = pending.changes_state
                 self.response(pending.request, error("timeout_result_unknown" if unknown else "read_timeout", unknown=unknown))
                 if not pending.mutation: self.pending.pop(pending.request["id"], None)
+        self._update_watch()
 
     def close(self):
         if self.closed: return
         self.closed = True
         for pending in self.pending.values(): pending.cancelled.set()
         self.pending.clear()
+        self._update_watch()
         close = getattr(self.adapter, "close", None)
         if callable(close): close()

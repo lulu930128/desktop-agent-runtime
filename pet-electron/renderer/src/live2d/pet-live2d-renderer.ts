@@ -141,6 +141,24 @@ export class PetLive2DRenderer {
   private avatar: AvatarStage | null = null;
   public vrmWalking = false;
   public vrmPaused = false;
+  private suspended = false;
+  private interruptedUntil = 0;
+
+  public setSuspended(value: boolean): void {
+    if (this.suspended === value) return;
+    this.suspended = value;
+    if (!value) {
+      this.lastRenderedAtMs = 0;
+      this.bumpActivity(600);
+    }
+  }
+
+  // A stop receipt may be the last event of the turn. Release the pose
+  // without publishing a fictitious backend transition or running a timer.
+  private get activity(): string {
+    return this.aiState === "interrupted" && performance.now() >= this.interruptedUntil
+      ? "idle" : this.aiState;
+  }
   public motionText(text: string) {
     if (this.idleEnabled && !this.vrmPaused) this.avatar?.hear(text);
   }
@@ -313,8 +331,15 @@ export class PetLive2DRenderer {
     this.deferLive2D = false;
     const model = this.modelDescriptor;
     if (!this.model && model) this.loadModel(model.modelUrl, model.sizeHint);
-    this.model?.performance.setActivity(this.aiState);
-    this.model?.setExternalLipSyncValue(this.lipSync);
+    else this.syncPerformance();
+  }
+
+  private syncPerformance() {
+    if (!this.model) return;
+    this.model.setExternalLipSyncValue(this.lipSync);
+    if (!this.automaticExpressionEnabled()) return;
+    this.model.performance.setActivity(this.activity);
+    if (this.speechEmotion) this.model.performance.setEmotion(this.speechEmotion);
   }
 
   private frame3D(stage: AvatarStage, time: number, viewport: CanvasViewportBounds) {
@@ -326,8 +351,8 @@ export class PetLive2DRenderer {
       workArea,
       time, viewport, anchor: this.anchorScreenPoint, zoom: this.zoomScale,
       expression: this.expressionId || "neutral", speech: this.speechEmotion,
-      activity: this.aiState, lip: this.lipSync,
-      automatic: this.idleEnabled && !this.vrmPaused && !this.anchorDrag && !document.hidden,
+      activity: this.activity, lip: this.lipSync,
+      automatic: this.idleEnabled && !this.suspended && !this.vrmPaused && !this.anchorDrag && !document.hidden,
       walking: this.vrmWalking && !this.anchorDrag
     });
   }
@@ -378,6 +403,7 @@ export class PetLive2DRenderer {
     this.subdelegate.getTextureManager().releaseTextures();
     console.info("[pet-renderer] Loading model assets", { modelDir, fileName });
     nextModel.loadAssets(modelDir, fileName);
+    this.syncPerformance();
   }
 
   public resize(): void {
@@ -679,6 +705,11 @@ export class PetLive2DRenderer {
       return;
     }
     this.aiState = normalized;
+    // A stop immediately followed by the next turn may fall between frames.
+    if (normalized === "interrupted" || normalized === "offline" || normalized === "connecting") {
+      this.avatar?.interrupt();
+    }
+    if (normalized === "interrupted") this.interruptedUntil = performance.now() + 360;
     if (normalized === "offline" || normalized === "connecting") this.workActivity("idle");
     if (this.automaticExpressionEnabled()) this.model?.performance.setActivity(normalized);
     this.bumpActivity(
@@ -867,6 +898,7 @@ export class PetLive2DRenderer {
     }
 
     this.expressionParameters = nextParameters;
+    this.syncPerformance();
     for (const [parameterId, value] of Object.entries(nextParameters)) {
       this.model?.setExternalParameterTarget(parameterId, value, 0.35);
     }
@@ -882,6 +914,7 @@ export class PetLive2DRenderer {
 
     this.expressionId = normalizedExpressionId;
     this.model?.setExpression(normalizedExpressionId);
+    this.syncPerformance();
     this.bumpActivity(900);
   }
 
@@ -925,23 +958,24 @@ export class PetLive2DRenderer {
   }
 
   public peerSpeaking(direction: number) {
-    if (!this.avatar && this.aiState === "idle" && this.idleEnabled)
-      this.model?.kuroIdle?.life?.peer(direction);
+    if (this.activity !== "idle" || !this.idleEnabled || this.suspended || this.speechEmotion) return;
+    if (this.avatar) this.avatar.peerSpeaking(direction);
+    else this.model?.kuroIdle?.life?.peer(direction);
   }
 
   public previewNative(id: string) {
-    if (this.avatar || !this.model || this.aiState !== "idle" || !this.automaticExpressionEnabled()) return;
+    if (this.avatar || !this.model || this.activity !== "idle" || !this.automaticExpressionEnabled()) return;
     if (this.model.native.play(id)) this.model.kuroIdle?.prepareNativePreview();
   }
 
   public previewBeat(beat: string) {
-    if (!this.avatar && this.aiState === "idle" && this.automaticExpressionEnabled())
+    if (!this.avatar && this.activity === "idle" && this.automaticExpressionEnabled())
       this.model?.kuroIdle?.life?.preview(beat);
   }
 
   public contactAt(x: number, y: number) {
     const idle = this.model?.kuroIdle;
-    if (this.avatar || !idle?.enabled || this.aiState !== "idle" ||
+    if (this.avatar || !idle?.enabled || this.activity !== "idle" ||
         this.speechEmotion || !this.automaticExpressionEnabled()) return null;
     const contact = kuroContact(x, y, this.latestModelScreenBounds, idle.life?.role === "kuro" && this.outfitValue > .5);
     return contact && { ...contact, idle };
@@ -1140,12 +1174,9 @@ export class PetLive2DRenderer {
   }
 
   private getTargetFps(): number {
+    if (this.suspended || document.hidden) return HIDDEN_RENDER_FPS;
     if (this.debugOverlay.isEnabled()) {
       return ACTIVE_RENDER_FPS;
-    }
-
-    if (document.hidden) {
-      return HIDDEN_RENDER_FPS;
     }
 
     const now = performance.now();
@@ -1153,15 +1184,8 @@ export class PetLive2DRenderer {
       return ACTIVE_RENDER_FPS;
     }
 
-    if (
-      this.aiState === "speaking" ||
-      this.aiState === "listening" ||
-      this.aiState === "thinking" ||
-      this.aiState === "connecting" ||
-      this.aiState === "interrupted"
-    ) {
-      return ACTIVE_RENDER_FPS;
-    }
+    // setActivityState already accelerates the attack of a new pose.
+    if (this.aiState === "speaking") return ACTIVE_RENDER_FPS;
     return IDLE_RENDER_FPS;
   }
 
@@ -1185,7 +1209,9 @@ export class PetLive2DRenderer {
       return false;
     }
 
-    this.lastRenderedAtMs = frameTimeMs - (elapsedMs % targetIntervalMs);
+    // An early tick accepted within tolerance must advance the frame clock
+    // too. Modulo of the raw elapsed time would charge that frame twice.
+    this.lastRenderedAtMs += Math.floor((elapsedMs + FRAME_INTERVAL_TOLERANCE_MS) / targetIntervalMs) * targetIntervalMs;
     return true;
   }
 
@@ -1451,9 +1477,14 @@ export class PetLive2DRenderer {
         }
       }
 
-      if (readyModel.kuroIdle?.life) readyModel.kuroIdle.life.automatic = this.idleEnabled;
-      readyModel.update(this.aiState === "idle" && !this.speechEmotion && !this.pointerActive &&
-        !this.anchorDrag && this.automaticExpressionEnabled());
+      const activity = this.activity;
+      const automatic = !this.suspended && !this.speechEmotion && !this.pointerActive &&
+        !this.anchorDrag && this.automaticExpressionEnabled();
+      if (readyModel.kuroIdle) {
+        if (readyModel.kuroIdle.life) readyModel.kuroIdle.life.automatic = this.idleEnabled;
+        readyModel.kuroIdle.attention = automatic ? activity : "";
+      }
+      readyModel.update(activity === "idle" && automatic);
 
       let modelBounds: DrawableBounds | null = null;
       const matrix = readyModel.getModelMatrix();

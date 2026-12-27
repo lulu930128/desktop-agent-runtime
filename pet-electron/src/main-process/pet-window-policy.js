@@ -1,16 +1,18 @@
 const PET_ALWAYS_ON_TOP_LEVEL = "screen-saver";
 
-function resolvePetWindowPolicy({ mode, petAlwaysOnTop = true }) {
+function resolvePetWindowPolicy({ mode, petAlwaysOnTop = true, petGameMode = false }) {
   if (mode === "pet") {
+    // Keep the actor's saved preference when yielding the fullscreen layer.
+    const top = petAlwaysOnTop && !petGameMode;
     return {
-      mode: petAlwaysOnTop ? "pet-topmost" : "pet-normal",
+      mode: petGameMode ? "pet-game" : top ? "pet-topmost" : "pet-normal",
       focusable: false,
-      alwaysOnTop: petAlwaysOnTop,
-      alwaysOnTopLevel: petAlwaysOnTop ? PET_ALWAYS_ON_TOP_LEVEL : "normal",
-      visibleOnAllWorkspaces: true,
-      visibleOnFullScreen: true,
+      alwaysOnTop: top,
+      alwaysOnTopLevel: top ? PET_ALWAYS_ON_TOP_LEVEL : "normal",
+      visibleOnAllWorkspaces: !petGameMode,
+      visibleOnFullScreen: !petGameMode,
       skipTaskbar: true,
-      moveTopOnShow: petAlwaysOnTop
+      moveTopOnShow: top
     };
   }
 

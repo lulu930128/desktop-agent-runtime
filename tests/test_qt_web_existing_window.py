@@ -10,7 +10,6 @@ import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
-from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -176,7 +175,7 @@ def actual_port(owner, audits):
     classes = [n for n in host.body if isinstance(n, ast.ClassDef) and n.name in {"Wire", "Port"}]
     scope = dict(__name__="kuro_launcher.qt_web_host", __package__="kuro_launcher",
         QObject=QObject, QTimer=QTimer, QThread=QThread, Qt=Qt, Signal=Signal, Slot=Slot,
-        ThreadPoolExecutor=ThreadPoolExecutor, QtOwnerAdapter=QtOwnerAdapter, RequestBroker=RequestBroker,
+        QtOwnerAdapter=QtOwnerAdapter, RequestBroker=RequestBroker,
         today_diagnostics=today_diagnostics,
         CONTRACT=CONTRACT, error=error, json=json, owner=owner, audit=lambda *a, **kw: audits.append(kw))
     exec(compile(ast.Module(body=classes, type_ignores=[]), "actual-host-port", "exec"), scope)
@@ -273,6 +272,47 @@ class QueueTests(unittest.TestCase):
         self.assertTrue(started.wait(1)); self.port.shutdown(); release.set()
         self.wait(lambda: bool(self.audits))
         self.assertEqual(values, [])
+
+    def test_twelve_rebuilds_retain_one_owner_pool(self):
+        from PySide6.QtCore import QThreadPool
+        pool = self.port.pool
+        self.port.shutdown()
+        for _ in range(12):
+            replacement = actual_port(self.owner, [])
+            try:
+                self.assertIs(replacement.pool, pool)
+                self.assertEqual(self.app.findChildren(QThreadPool, "kuro-web-owner"), [pool])
+            finally:
+                replacement.shutdown()
+                replacement.deleteLater()
+                self.app.processEvents()
+        self.assertEqual(self.app.findChildren(QThreadPool, "kuro-web-owner"), [pool])
+
+    def test_rebuilt_port_shares_workers_but_cancels_only_its_own_queue(self):
+        release = threading.Event()
+        started = [threading.Event() for _ in range(4)]
+        results = []
+        old_work = Mock()
+        pool = self.port.pool
+        self.assertEqual(pool.maxThreadCount(), 4)
+        try:
+            for event in started:
+                self.port.run_worker(lambda e=event: (e.set(), release.wait(5)), results.append)
+            self.assertTrue(all(e.wait(2) for e in started))
+            self.port.run_worker(old_work, results.append)
+            replacement = actual_port(self.owner, [])
+            self.addCleanup(replacement.shutdown)
+            self.assertIs(replacement.pool, pool)
+            replacement.run_worker(lambda: "new", results.append)
+            self.port.shutdown()
+            self.assertTrue(all(e.is_set() for e in started))
+        finally:
+            release.set()
+        self.wait(lambda: results == ["new"])
+        self.assertTrue(pool.waitForDone(3000))
+        self.app.processEvents()
+        self.assertEqual(results, ["new"])
+        old_work.assert_not_called()
 
     def test_transport_identity_change_revokes_work_before_gui_delivery(self):
         chat = self.owner.chat_client
@@ -427,7 +467,7 @@ class RealOwnerIOTests(unittest.TestCase):
 
     def close_owner(self):
         self.port.shutdown(); self.owner.chat_client.disconnect()
-        self.port.pool.shutdown(wait=True, cancel_futures=True)
+        self.assertTrue(self.port.pool.waitForDone(7000))
         if self.owner.chat_client._thread: self.owner.chat_client._thread.join(4)
         self.fixture.controller.close()
 

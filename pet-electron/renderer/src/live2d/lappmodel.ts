@@ -2260,14 +2260,12 @@ export class LAppModel extends CubismUserModel {
       return;
     }
 
-    const time = this._userTimeSeconds;
-    const drive = Math.max(0.45, value);
-    const primaryWave = 0.5 + 0.5 * Math.sin(time * 18.0);
-    const secondaryWave = 0.5 + 0.5 * Math.sin(time * 31.0 + 0.7);
-    const speechPulse = 0.2 + 0.58 * primaryWave + 0.22 * secondaryWave;
-    const mouthOpenValue = Math.min(2.1, drive * speechPulse * 2.1);
+    // BackendClient has already smoothed the envelope on the media clock.
+    // Preserve soft syllables and pauses, including on rigs with >1 travel.
     for (const parameterId of this.getMouthParameterIds()) {
-      this.setExistingParameterValue(parameterId, mouthOpenValue, 1.0);
+      const index = this._model.getParameterIndex(parameterId);
+      if (index < 0 || index >= this._model.getParameterCount()) continue;
+      this._model.setParameterValueByIndex(index, value * this._model.getParameterMaximumValue(index));
     }
   }
 

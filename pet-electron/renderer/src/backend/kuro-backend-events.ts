@@ -32,9 +32,6 @@ export type KuroBackendEvent =
     }
   | {
       type: "interrupt";
-    }
-  | {
-      type: "audio-play-start";
     };
 
 export type BackendProtocolAdapter = {

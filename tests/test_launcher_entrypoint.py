@@ -11,6 +11,22 @@ from unittest.mock import Mock, patch
 import launcher_qt
 
 
+def activate_window(window):
+    """Anonymous auto-reset event. Never signal the user's running instance."""
+    import win32event
+    from PySide6.QtCore import QEventLoop, QTimer
+    handle = win32event.CreateEvent(None, False, True, None)
+    with patch.object(launcher_qt, "_qt_activate_event_handle", int(handle)):
+        listener = launcher_qt._start_activation_timer(window)
+        loop = QEventLoop()
+        listener.activated.connect(loop.quit)
+        QTimer.singleShot(1500, loop.quit)
+        try:
+            loop.exec()
+        finally:
+            listener.stop()
+
+
 class LauncherEntrypointTests(unittest.TestCase):
     def test_desktop_vbs_targets_qt_without_work_panel_build(self):
         script = (Path(__file__).resolve().parents[1] / '桌寵啟動器.vbs').read_text(encoding='ascii')
@@ -25,6 +41,17 @@ class LauncherEntrypointTests(unittest.TestCase):
         with patch.object(launcher_qt, '_signal_existing_qt', return_value=True) as signal:
             self.assertTrue(launcher_qt._activate_existing_launcher())
         signal.assert_called_once_with()
+
+    def test_second_launch_does_not_rebuild_owner(self):
+        with patch.object(launcher_qt, "_acquire_launcher_instance", return_value=False), \
+             patch.object(launcher_qt, "_load_env") as load, \
+             patch.object(launcher_qt, "_create_qt_activation_event") as create, \
+             patch.object(launcher_qt, "_activate_existing_launcher", side_effect=[True,False]) as signal:
+            self.assertEqual(launcher_qt.main(), 0)
+            self.assertEqual(launcher_qt.main(), 3)
+            self.assertEqual(signal.call_count, 2)
+            create.assert_not_called()
+            load.assert_not_called()
 
     def test_failed_activation_reports_failure(self):
         with patch.object(launcher_qt, '_signal_existing_qt', return_value=False) as signal:
@@ -95,13 +122,11 @@ class LauncherEntrypointTests(unittest.TestCase):
              patch('kuro_launcher.utils.build_logs_dir', return_value=cfg.logs_dir), \
              patch('kuro_launcher.runtime_logging.setup_runtime_logging'), \
              patch('PySide6.QtWidgets.QApplication', return_value=app), \
-             patch('PySide6.QtCore.QTimer') as timer, \
+             patch.object(launcher_qt, '_start_activation_timer') as activation, \
              patch('kuro_launcher.qt_app.KuroQtLauncherWindow') as window:
             self.assertEqual(launcher_qt.main(), 0)
             window.return_value.reveal.assert_called_once_with()
-            with patch.object(launcher_qt, '_consume_qt_activation_event', return_value=True):
-                timer.return_value.timeout.connect.call_args.args[0]()
-            self.assertEqual(window.return_value.reveal.call_count, 2)
+            activation.assert_called_once_with(window.return_value)
         from kuro_launcher.qt_web_release import RELEASE_PIN, VerifiedOwnerBundle
         window.assert_called_once()
         self.assertEqual(window.call_args.args, (cfg,))

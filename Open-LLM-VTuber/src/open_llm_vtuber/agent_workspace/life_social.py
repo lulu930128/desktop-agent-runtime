@@ -89,6 +89,33 @@ def exchanges(db, actor, cutoff=""):
     return sorted(threads.values(), key=lambda t: t["at"], reverse=True)
 
 
+def cue_target(db, actor, job, exchange):
+    """Only signal a published letter. Keep duplicate content in its own thread."""
+    if exchange.get("action") in ("later", "decline"):
+        return None
+    threads = exchanges(db, actor)
+    for thread in threads:
+        last = thread["letters"][-1]
+        if last["job"] != job or last["actor"] != actor:
+            continue
+        if exchange["action"] in OPEN:
+            # Two authors can independently open the same unanswered subject.
+            # Coalesce exact duplicates only, never infer intent from similarity.
+            for other in threads:
+                first = other["letters"][0]
+                if (other is not thread and not other["answer"] and other["action"] == thread["action"]
+                        and other["subject"] == thread["subject"] and first["text"] == last["text"]
+                        and db.execute("""
+                            SELECT 1 FROM events WHERE job=? AND
+                              ((kind='peer_cue' AND reason='queued') OR
+                               (kind='cue_wait' AND reason='peer_cue' AND NOT EXISTS
+                                (SELECT 1 FROM events WHERE job=? AND kind='peer_cue')))
+                        """, (first["job"], first["job"])).fetchone()):
+                    return None
+        return exchange["to"]
+    return None
+
+
 def context(j, actor, names):
     from . import life
     threads = exchanges(j.db, actor)

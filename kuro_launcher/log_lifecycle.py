@@ -270,6 +270,22 @@ def archive_one(cfg, source, target, digest, reason):
     _emit(cfg, row, "verified", dest)
 
 
+def receipt_row(line, *, metrics_only=False):
+    """Validate journal measurements before either reconciliation or aggregation."""
+    row = json.loads(line)
+    if (not line.endswith(b"\n") or not isinstance(row, dict)
+            or type(row.get("size")) is not int or row["size"] < 0
+            or row.get("state") not in ("planned", "unconfirmed", "verified")):
+        raise ValueError("invalid log receipt")
+    if metrics_only and set(row) == {"state", "reason", "size"}:
+        return row
+    if (not all(isinstance(row[k], str) for k in
+                ("id", "state", "source", "destination", "sha256", "reason"))
+            or not all(re.fullmatch("[0-9a-f]{64}", row[k]) for k in ("id", "sha256"))):
+        raise ValueError("invalid log identity")
+    return row
+
+
 def _outstanding(cfg):
     """Read old and new journal rows. Unknown records never grant permission to retire."""
     journal = _journal(cfg)
@@ -279,14 +295,7 @@ def _outstanding(cfg):
         with journal.open("rb") as stream:
             for line in stream:
                 try:
-                    row = json.loads(line)
-                    if (not line.endswith(b"\n") or not isinstance(row, dict)
-                            or not all(isinstance(row[k], str) for k in
-                                       ("id", "state", "source", "destination", "sha256", "reason"))
-                            or not all(re.fullmatch("[0-9a-f]{64}", row[k]) for k in ("id", "sha256"))
-                            or not isinstance(row["size"], int)
-                            or row["state"] not in ("planned", "unconfirmed", "verified")):
-                        raise ValueError
+                    row = receipt_row(line)
                     if row["state"] == "verified":
                         pending.pop(row["id"], None)
                     else:

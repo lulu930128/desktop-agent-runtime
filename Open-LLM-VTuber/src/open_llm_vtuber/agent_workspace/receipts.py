@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from hashlib import sha256
+from uuid import UUID
 import json
 import re
 import secrets
@@ -32,6 +33,16 @@ def token_at(path):
     return token
 
 
+# The stored turn is authoritative, including pre-UUID identities.
+# Early records without a turn used the request's unhyphenated UUID.
+_TURN = """coalesce(nullif(json_extract(result,'$.turn'),''),
+           CASE WHEN id GLOB '????????-????-????-????-????????????' THEN replace(id,'-','') ELSE id END)"""
+_SEND = "op='ai.send' AND state!='rejected' AND result IS NOT NULL"
+
+
+_CLASSIFY = "classifyHistory:"
+
+
 class Receipts:
     """Under the existing Workspace lifespan and single-writer lease."""
     def __init__(self, path):
@@ -40,13 +51,15 @@ class Receipts:
         try:
             db.execute("PRAGMA trusted_schema=OFF")
             expect(db.execute("PRAGMA user_version").fetchone()[0] in (0, 1), "SCHEMA_UNKNOWN")
-            db.executescript("""
+            db.executescript(f"""
                 BEGIN IMMEDIATE;
                 CREATE TABLE IF NOT EXISTS requests(
                     id TEXT PRIMARY KEY, signature TEXT, op TEXT, actor TEXT, history TEXT,
                     state TEXT, result TEXT, updated TEXT
                 );
                 CREATE INDEX IF NOT EXISTS conversation ON requests(actor,history,updated);
+                CREATE INDEX IF NOT EXISTS conversation_turn ON requests(actor,history,{_TURN})
+                    WHERE {_SEND};
                 CREATE TABLE IF NOT EXISTS bindings(
                     actor TEXT, history TEXT, project TEXT, PRIMARY KEY(actor,history)
                 );
@@ -72,7 +85,10 @@ class Receipts:
         row = self.db.execute("SELECT * FROM requests WHERE id=?", (request,)).fetchone()
         if row is None:
             return None
-        expect(row["signature"] == signature, "CONFLICT")
+        stored = row["signature"]
+        if row["op"] == "ai.archiveWrite" and stored:
+            stored = stored.removeprefix(_CLASSIFY)
+        expect(stored == signature, "CONFLICT")
         if self.erasing(request):
             return None
         expect(row["result"], "UNKNOWN")
@@ -84,7 +100,11 @@ class Receipts:
     def erasing(self, request):
         return self.db.execute("SELECT * FROM erasures WHERE id=?", (request,)).fetchone()
 
-    def claim(self, request, signature, op, actor, history):
+    def claim(self, request, signature, op, actor, history, *, action=None):
+        # Preserve the action across a crash before save(), without storing
+        # arguments or changing the legacy journal layout and replay digest.
+        if op == "ai.archiveWrite" and action == "classifyHistory":
+            signature = _CLASSIFY + signature
         self.db.execute("INSERT INTO requests VALUES (?,?,?,?,?,'pending',NULL,?)",
                         (request, signature, op, actor, history, now()))
 
@@ -99,29 +119,82 @@ class Receipts:
                         history=coalesce(nullif(?,''),history) WHERE id=? AND state!='deleted'""",
                         (pack(result) if result is not None else None, state, stamp, history, request))
 
-    def receipt(self, actor, request):
-        row = self.db.execute("SELECT result FROM requests WHERE actor=? AND id=? AND op='ai.send' "
-                              "AND state!='rejected'", (actor, request)).fetchone()
-        expect(row and row[0], "UNKNOWN")
-        return json.loads(row[0])
+    def classification_receipt(self, actor, request):
+        from ..chat_history_manager import HISTORY_CATEGORIES
 
-    def turns(self, actor=None, history=None, limit=50):
-        rows = self.db.execute("""SELECT result FROM requests WHERE op='ai.send' AND state!='rejected'
-            AND result IS NOT NULL AND (? IS NULL OR actor=?) AND (? IS NULL OR history=?)
-            ORDER BY updated DESC LIMIT ?""", (actor, actor, history, history, limit))
-        return [json.loads(row[0]) for row in rows]
+        try:
+            expect(isinstance(request, str) and str(UUID(request)) == request, "INVALID")
+        except ValueError:
+            raise WorkError("INVALID") from None
+        row = self.db.execute("""SELECT signature,state,result FROM requests
+            WHERE id=? AND actor=? AND op='ai.archiveWrite'""", (request, actor)).fetchone()
+        expect(row and re.fullmatch(_CLASSIFY + "[0-9a-f]{64}", row["signature"] or ""), "UNKNOWN")
+        state = row["state"]
+        response = dict(ok=True, actor=actor, request=request, state=state)
+        if state in ("pending", "unknown"):
+            return response
+        try:
+            result = json.loads(row["result"])
+        except (ValueError, TypeError):
+            raise WorkError("UNKNOWN") from None
+        expect(isinstance(result, dict), "UNKNOWN")
+        if state == "rejected":
+            expect(result.get("error") in ("INVALID", "CONFLICT", "HISTORY_UNAVAILABLE", "OFFLINE",
+                                           "REJECTED", "BUSY"), "UNKNOWN")
+            return dict(response, error=result["error"])
+        expect(state == "done" and result.get("ok") is True and result.get("actor") == actor
+               and isinstance(result.get("history"), str) and result["history"]
+               and isinstance(result.get("project"), str)
+               and result.get("previous") in HISTORY_CATEGORIES and result.get("category") in HISTORY_CATEGORIES
+               and result["previous"] != result["category"], "UNKNOWN")
+        return dict(response, **{k: result[k] for k in ("history", "project", "previous", "category")})
+
+    def receipt(self, actor, request):
+        row = self.db.execute(f"SELECT id,actor,history,result,{_TURN} AS turn FROM requests "
+                              f"WHERE actor=? AND id=? AND {_SEND}", (actor, request)).fetchone()
+        expect(row, "UNKNOWN")
+        return self._turn(row)
+
+    @staticmethod
+    def _turn(row):
+        result = json.loads(row["result"])
+        result.update(turn=row["turn"], request=row["id"], actor=row["actor"], history=row["history"])
+        return result
+
+    def turns(self, actor=None, history=None, limit=50, *, turn_ids=None, latest=None):
+        fields = f"id,actor,history,result,{_TURN} AS turn,updated,rowid AS seq"
+        if turn_ids is None:
+            rows = self.db.execute(f"""SELECT {fields} FROM requests WHERE {_SEND}
+                AND (? IS NULL OR actor=?) AND (? IS NULL OR history=?)
+                ORDER BY updated DESC,rowid DESC LIMIT ?""", (actor, actor, history, history, limit))
+        else:
+            # Seek this page regardless of age, plus the latest request even
+            # before its first message has been written.
+            params = (actor, history, pack(sorted(set(filter(None, turn_ids)))), actor, history, latest)
+            rows = self.db.execute(f"""SELECT {fields} FROM requests WHERE {_SEND}
+                AND actor=? AND history=? AND {_TURN} IN (SELECT value FROM json_each(?))
+                UNION SELECT {fields} FROM requests WHERE {_SEND} AND actor=? AND history=? AND id=?
+                ORDER BY updated DESC,seq DESC""", params)
+        return [self._turn(row) for row in rows]
 
     def turn_metadata(self, actor, history):
-        rows = self.db.execute("""SELECT id,json_extract(result,'$.tools') AS tools
-            FROM requests WHERE actor=? AND history=? AND op='ai.send'
-            AND result IS NOT NULL AND state!='rejected'""", (actor, history))
-        return {row["id"].replace("-", ""): (row["id"], json.loads(row["tools"] or "[]")) for row in rows}
+        rows = self.db.execute(f"""SELECT id,{_TURN} AS turn,json_extract(result,'$.tools') AS tools
+            FROM requests WHERE actor=? AND history=? AND {_SEND} ORDER BY updated,rowid""", (actor, history))
+        return {row["turn"]: (row["id"], json.loads(row["tools"] or "[]")) for row in rows}
 
-    def latest(self, actor):
-        rows = self.db.execute("""SELECT history, id, state FROM requests
-            WHERE actor=? AND op='ai.send' AND result IS NOT NULL AND state!='rejected'
-            ORDER BY updated, rowid""", (actor,))
+    def latest(self, actor, history=None):
+        if history is not None:
+            row = self.db.execute(f"""SELECT id,updated,state FROM requests
+                WHERE actor=? AND history=? AND {_SEND} ORDER BY updated DESC,rowid DESC LIMIT 1""",
+                (actor, history)).fetchone()
+            return dict(row) if row else {}
+        rows = self.db.execute(f"""SELECT history,id,state FROM requests
+            WHERE actor=? AND {_SEND} ORDER BY updated,rowid""", (actor,))
         return {history: dict(request=request, state=state) for history, request, state in rows}
+
+    def binding(self, actor, history):
+        row = self.db.execute("SELECT project FROM bindings WHERE actor=? AND history=?", (actor, history)).fetchone()
+        return row[0] if row else ""
 
     def bindings(self, actor):
         return dict(self.db.execute("SELECT history,project FROM bindings WHERE actor=?", (actor,)))
@@ -143,7 +216,6 @@ class Receipts:
 def observation_plan(db, actors, references=()):
     """Fail closed on unknown result shapes, fault evidence or control traffic."""
     from collections import Counter
-    from uuid import UUID
     counts, candidates, latest = Counter(), {}, set()
     references = set(references)
     for table, cols in (("requests", "id,result"), ("preferences", "key,value")):

@@ -117,11 +117,47 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(self.replies[-1]["result"]["historyUid"], "new")
 
     def test_timeout_mutation_poison_prevents_retries(self):
+        watch = []
+        self.broker.watch = watch.append
         self.send("createHistory"); self.clock = 21; self.broker.expire()
+        self.assertEqual(watch, [True, False])
         self.assertTrue(self.replies[-1]["result"]["unknownResult"])
         self.chat.history_pending = False
         self.assertEqual(self.send("sendText", {"text": "retry", "attachments": []})["error"], "busy_or_unknown_result")
         self.assertEqual(len(self.chat.calls), 1)
+
+    def test_deadline_watch_tracks_pending_reads_and_close(self):
+        watch, tasks = [], []
+        self.broker.watch = watch.append
+        self.worker = lambda work, done: tasks.append(done)
+        self.send("getData")
+        self.send("getData")
+        tasks[0]({"ok": True})
+        self.assertTrue(watch[-1])
+        tasks[1]({"ok": True})
+        self.assertFalse(watch[-1])
+        self.send("getData")
+        self.assertTrue(watch[-1])
+        self.broker.close()
+        self.assertFalse(watch[-1])
+
+    def test_deferred_switch_remains_watched_until_owner_settles(self):
+        watch = []
+        self.broker.watch = watch.append
+        self.adapter.dispatch = Mock()
+        self.send("applyProfile", {"character_id":"actor", "project_id":"project",
+                                   "model":"synthetic-model","thinking_power":"normal"})
+        self.adapter.profile_wait = {"switch_id":"pending"}
+        self.adapter.profile_outcome = Mock(return_value=None)
+        self.clock = 96
+        self.broker.expire()
+        self.assertTrue(watch[-1])
+        self.assertTrue(self.broker.uncertain)
+        self.adapter.profile_outcome.return_value = {"ok":True}
+        self.broker.expire()
+        self.assertFalse(watch[-1])
+        self.assertFalse(self.broker.uncertain)
+        self.assertEqual(len(self.replies), 1)
 
     def test_late_read_result_does_not_replace_timeout(self):
         tasks = []; self.worker = lambda w, d: tasks.append((w, d))
@@ -167,9 +203,10 @@ class CandidateTests(unittest.TestCase):
         self.assertEqual(self.adapter.latest_assistant, ""); self.assertEqual(self.adapter.timeline, [])
 
     def test_profile_options_from_controller(self):
+        from kuro_launcher.local_chat_models import CONTEXT
         result = self.send("getProfile")
         self.assertEqual(result["thinking_options"], ["fast", "normal", "deep"])
-        self.assertEqual(result["models"], ["synthetic-model"])
+        self.assertEqual(result["models"], ["synthetic-model", *CONTEXT])
 
     def test_profile_waits_for_effective_runtime_identity(self):
         self.send("applyProfile", {"character_id": "actor", "project_id": "project", "model": "synthetic-model", "thinking_power": "normal"})

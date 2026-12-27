@@ -597,8 +597,6 @@ class QtRuntimeChatClient(QObject):
             elif text in {"interrupt", "interrupt-signal"}:
                 self._active_speech_request = ""
                 self.state_changed.emit("interrupted", True)
-            elif text == "audio-play-start":
-                self.state_changed.emit("speaking", True)
             return
 
         if message_type == "error":

@@ -85,12 +85,18 @@ def publication_evidence(db):
                 raise WorkError("invalid_reference")
             row.update(actor=actor, projectHash=sha256(project.encode()).hexdigest(),
                        job=ref["job"], seq=ref["seq"])
-            if not isinstance(ref["seq"], int) or not db.execute("""
+            if type(ref["seq"]) is not int or not db.execute("""
                     SELECT 1 FROM steps JOIN jobs ON steps.job=jobs.id
                     WHERE job=? AND seq=? AND actor=?""", (ref["job"],ref["seq"],actor)).fetchone():
                 issues.append("job_step_conflict")
             if not ref.get("manifestHash"):
                 row["state"] = "legacyOrUnconfirmed"
+                # A terminal failure is recoverable as a receipt only. Neither an
+                # absent project nor a missing checkpoint proves that outcome.
+                if (not issues and set(ref) == {"job", "seq", "actor", "project"}
+                        and receipt.get("ok") is False and set(receipt) == {"ok", "reason"}
+                        and reason == "lab_unavailable_or_invalid_project"):
+                    row["confirmedFailure"] = True
                 issues.append("missing_checkpoint")
             with lab_runner.project_folder(actor, project) as folder:
                 row["projectVerified"] = True
@@ -302,6 +308,18 @@ def _read_consumers(root):
     return dict(actors=actors, sharedStores=shared, scheduleSample=len(view["items"]), coverage=view["coverage"])
 
 
+def _asset_reader(root, characters, spaces):
+    """Bind this offline CLI process to an explicit asset tree, including on readback."""
+    from types import SimpleNamespace
+    from kuro_launcher.qt_controller import QtLauncherController
+    from kuro_launcher.recovery_set import OwnerAssets
+    os.environ["KURO_AGENT_SPACES_ROOT"] = str(spaces.absolute())
+    reader = SimpleNamespace(cfg=SimpleNamespace(characters_dir=characters.absolute()), log=lambda message: None)
+    records = QtLauncherController._load_character_records(reader)
+    actors = tuple(c for c in records.values() if c.conf_uid in SPACE_ACTORS)
+    return OwnerAssets(root.absolute(), actors, publication_evidence)
+
+
 def recovery(args, parser):
     """Explicit offline command. Do not fall through to the live audit."""
     from kuro_launcher import recovery_set
@@ -310,13 +328,18 @@ def recovery(args, parser):
     if args.recovery == "check":
         if args.into or args.from_root or not os.environ.get("PROJECT_TEST_TEMP"):
             parser.error("check runs in ProjectTestTemp without --into or --from-root")
-    elif args.recovery == "restore":
+    elif args.recovery in ("restore", "assets"):
         if not args.into or args.from_root:
             parser.error("restore requires --into NEW_DIRECTORY only")
     elif not args.from_root or args.into:
         parser.error("specify --from-root explicitly")
+    assets = None
+    if any((args.assets_root, args.characters, args.spaces)) or args.recovery == "assets":
+        if not all((args.assets_root, args.characters, args.spaces)):
+            parser.error("use --assets-root, --characters and --spaces together")
+        assets = _asset_reader(args.assets_root, args.characters, args.spaces)
     if args.recovery == "delta":
-        report = recovery_set.post_backup_delta(args.set_dir, args.from_root)
+        report = recovery_set.post_backup_delta(args.set_dir, args.from_root, assets=assets)
         if args.delta_proof:
             if args.delta_proof.resolve() != args.delta_proof.absolute():
                 parser.error("redirected proof path")
@@ -326,19 +349,15 @@ def recovery(args, parser):
                 store["operations"][name] = {kind:len(rows) for kind,rows in changes.items()}
         return report
 
-    assets = None
-    if any((args.assets_root, args.characters, args.spaces)):
-        if not all((args.assets_root, args.characters, args.spaces)):
-            parser.error("use --assets-root, --characters and --spaces together")
-        from types import SimpleNamespace
-        from kuro_launcher.qt_controller import QtLauncherController
-        os.environ["KURO_AGENT_SPACES_ROOT"] = str(args.spaces.absolute())
-        # Use the Launcher's reader without starting a controller or invoking recovery.
-        reader = SimpleNamespace(cfg=SimpleNamespace(characters_dir=args.characters.absolute()),
-                                 log=lambda message: None)
-        records = QtLauncherController._load_character_records(reader)
-        characters = tuple(c for c in records.values() if c.conf_uid in SPACE_ACTORS)
-        assets = recovery_set.OwnerAssets(args.assets_root.absolute(), characters, publication_evidence)
+    if args.recovery == "assets":
+        result = recovery_set.restore_separate_assets(args.set_dir, args.into, assets=assets)
+        folder, record, _ = recovery_set._selected(args.set_dir)
+        work = folder / "stores" / Path(recovery_set.WORK).name
+        staged = _asset_reader(args.into, args.into / "characters", args.into / "AgentSpaces")
+        if recovery_set._evidence(staged, work, expected=record["assets"]) != record["assets"]:
+            raise ValueError("restored owner evidence mismatch")
+        result["assetReadback"] = staged.evidence(work)["publications"]
+        return result
     if args.recovery == "restore":
         return recovery_set.restore_recovery_set(args.set_dir, args.into, assets=assets)
     if args.recovery == "check":
@@ -346,6 +365,12 @@ def recovery(args, parser):
         with tempfile.TemporaryDirectory(dir=os.environ["PROJECT_TEST_TEMP"]) as tmp:
             scratch = Path(tmp) / "readback"
             result = recovery_set.restore_recovery_set(args.set_dir, scratch, assets=assets)
+            if result["restoredAssets"]:
+                staged = _asset_reader(scratch, scratch / "characters", scratch / "AgentSpaces")
+                work = scratch / "local_state" / recovery_set.WORK
+                _, record, _ = recovery_set._selected(args.set_dir)
+                if recovery_set._evidence(staged, work, expected=record["assets"]) != record["assets"]:
+                    result["issues"].append("asset-readback-mismatch")
             result["consumers"] = checks = _read_consumers(scratch)
             for actor, sample in checks["actors"].items():
                 if not sample["histories"] or sample["memoryEntries"] is None:
@@ -363,7 +388,7 @@ if __name__=="__main__":
     mode.add_argument("--recheck",type=Path)
     mode.add_argument("--retention-only",action="store_true")
     mode.add_argument("--verify-capacity", type=Path, metavar="LIFECYCLE_DIRECTORY")
-    mode.add_argument("--recovery", choices=("create", "resume", "restore", "check", "delta"),
+    mode.add_argument("--recovery", choices=("create", "resume", "restore", "check", "delta", "assets"),
                       help="offline only, use an isolated or quiesced source (History may recover intents)")
     parser.add_argument("--set-dir", type=Path)
     parser.add_argument("--from-root", type=Path)

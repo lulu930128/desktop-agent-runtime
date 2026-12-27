@@ -93,6 +93,7 @@ declare global {
           avatar?: AvatarSelection;
           presentation?: { modelUrl: string; confUid: string; confName: string; scaleWidth: number };
           enabled?: boolean;
+          suspended?: boolean;
           outfitId?: string;
           parameterId?: string;
           parameterIndex?: number | null;

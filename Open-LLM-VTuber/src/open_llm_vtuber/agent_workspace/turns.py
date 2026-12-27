@@ -22,22 +22,32 @@ from .store import pack
 def check_history(actor, history):
     expect(isinstance(history, str) and history and not re.search(r'[\\/:*?"<>|\x00]', history), "INVALID")
     path = Path(history_owner._get_safe_history_path(actor, history))
-    expect(path.stem == history and path.is_file() and not path.is_symlink()
+    expect(path.stem == history and path.is_file() and not path.is_symlink() and not path.parent.is_symlink()
            and path.name in os.listdir(path.parent), "HISTORY_UNAVAILABLE")
 
 
-def timeline(actor, history):
+def history_view(actor, history, **options):
+    from ..conversation_history_index import _CONVERSATION_HISTORY_INDEX
+
     check_history(actor, history)
-    result = []
-    for i, row in enumerate(history_owner.get_history(actor, history, strict=True)):
-        if row["role"] not in ("ai", "human") or not isinstance(row["content"], str):
+    for _ in range(3):
+        try:
+            result = _CONVERSATION_HISTORY_INDEX.read_page(actor, history, 0, "", "", web=options)
+        except FileNotFoundError:
+            raise WorkError("HISTORY_UNAVAILABLE") from None
+        if result.get("changed"):
             continue
-        msg = dict(role=row["role"], timestamp=row.get("timestamp"), content=row["content"])
-        msg["message_id"] = row.get("message_id") or digest([actor, history, i, msg])
-        msg["turn"] = row.get("turn_id", "")
-        msg["completion"] = row.get("completion", "")
-        result.append(msg)
-    return result
+        for row in result.get("timeline", ()):
+            ordinal = row.pop("ordinal")
+            if not row["message_id"]:
+                original = {key: row[key] for key in ("role", "timestamp", "content")}
+                row["message_id"] = digest([actor, history, ordinal, original])
+        return result
+    raise WorkError("CONFLICT")
+
+
+def timeline(actor, history):
+    return history_view(actor, history, size=None)["timeline"]
 
 
 def capture(receipt, event):
@@ -187,7 +197,7 @@ class Turns:
             settings["thinking"] = native["reasoning_effort"]
             settings["sources"]["thinking"] = "turn"
         if not history:
-            history = history_owner.create_new_history(actor)
+            history = history_owner.create_new_history(actor, origin=args.get("origin", "normal"))
             expect(history, "HISTORY_UNAVAILABLE")
         if history not in bindings:
             self.store.bind(actor, history, key)
@@ -305,8 +315,7 @@ class Turns:
             await process_single_conversation(context=context, websocket_send=output, client_uid=uid,
                 user_input=(qt or {}).get("audio", query), images=(native or {}).get("images"),
                 files=(native or {}).get("files"), session_emoji="💬", metadata=metadata)
-            rows = await asyncio.to_thread(timeline, actor, receipt["history"])
-            answer = next((m for m in reversed(rows) if m["turn"] == receipt["turn"] and m["role"] == "ai"), None)
+            answer = (await asyncio.to_thread(history_view, actor, receipt["history"], turn=receipt["turn"]))["answer"]
             expect(answer and answer["completion"] == "complete", "ANSWER_UNCONFIRMED")
             receipt["text"] = answer["content"]
         finally:

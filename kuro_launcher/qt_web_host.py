@@ -105,7 +105,6 @@ def _create_host(owner, bundle, *, fixture):
         raise RuntimeError("Unsafe WebEngine overrides are prohibited")
     if getattr(owner, "work_web_candidate", None) is not None:
         raise RuntimeError("Only one candidate view per Qt owner")
-    from concurrent.futures import ThreadPoolExecutor
     from PySide6.QtCore import QObject, QBuffer, QByteArray, QIODevice, QFile, QTimer, QUrl, QThread, Qt, Signal, Slot
     from PySide6.QtWidgets import QMessageBox, QMainWindow, QFileDialog
     from PySide6.QtWebChannel import QWebChannel
@@ -199,7 +198,15 @@ def _create_host(owner, bundle, *, fixture):
         def __init__(self, parent):
             super().__init__(parent)
             self.wire = Wire(self)
-            self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kuro-web-owner")
+            from PySide6.QtCore import QCoreApplication, QThreadPool
+            # Don't block the GUI on Python Thread.start() during the first
+            # dispatch. The sole owner pool can outlive its closing page.
+            app = QCoreApplication.instance()
+            self.pool = getattr(app, "_kuro_owner_pool", None)
+            if self.pool is None:
+                self.pool = app._kuro_owner_pool = QThreadPool(app)
+                self.pool.setObjectName("kuro-web-owner")
+                self.pool.setMaxThreadCount(4)
             self.delivered.connect(self.finish_worker, Qt.ConnectionType.QueuedConnection)
             from .qt_agent_views import AgentViews
             from .qt_workspace_device import DeviceInbox
@@ -216,15 +223,25 @@ def _create_host(owner, bundle, *, fixture):
             self.status_waiters = {}
             self.data_waiters = []
             self.data_inflight = False
-            self.broker = RequestBroker(self.adapter, self.confirm, lambda reply: self.wire.response.emit(json.dumps(reply, ensure_ascii=False)))
+            self.broker = RequestBroker(self.adapter, self.confirm,
+                lambda reply: self.wire.response.emit(json.dumps(reply, ensure_ascii=False)),
+                watch=self.watch_deadlines)
             self.bindings = [(signal, callback) for chat in self.agents.views for signal, callback in (
                 (chat.message_received, self.receive), (chat.state_changed, self.state_changed))]
             self.connections = [signal.connect(callback, Qt.ConnectionType.QueuedConnection)
                                 for signal, callback in self.bindings]
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.broker.expire)
-            self.timer.start(250)
+            self.timer.setInterval(250)
             owner.installEventFilter(self)
+
+        def watch_deadlines(self, active):
+            # Never reset the first pending request's clock on later arrivals.
+            if active != self.timer.isActive():
+                if active:
+                    self.timer.start()
+                else:
+                    self.timer.stop()
 
         def eventFilter(self, watched, event):
             from PySide6.QtCore import QEvent
@@ -281,13 +298,17 @@ def _create_host(owner, bundle, *, fixture):
                 "identity": self.adapter.identity(), "value": value}, ensure_ascii=False))
 
         def run_worker(self, work, callback):
-            if self.broker.closed: return
+            broker = self.broker
+            if broker.closed: return
             def execute():
+                # Cancel only this port's queued calls. Clearing the shared
+                # pool would also discard work accepted by a replacement page.
+                if broker.closed: return
                 try: result = work()
                 except Exception: result = error("owner_exception", unknown=True)
                 try: self.delivered.emit(callback, result)
                 except RuntimeError: return
-            self.pool.submit(execute)
+            self.pool.start(execute)
 
         @property
         def status_inflight(self):
@@ -452,12 +473,10 @@ def _create_host(owner, bundle, *, fixture):
                     view.close()
             self.status_waiters.clear()
             self.data_waiters.clear()
-            self.timer.stop()
             for connection in self.connections:
                 try: QObject.disconnect(connection)
                 except RuntimeError: pass
             self.connections.clear()
-            self.pool.shutdown(wait=False, cancel_futures=True)
 
     view = QWebEngineView(owner)
     view.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
