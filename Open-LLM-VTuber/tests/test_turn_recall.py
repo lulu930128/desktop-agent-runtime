@@ -176,7 +176,7 @@ class LocalProfiles(MemoryCase):
         configure_memory_profiles(env, self.root)
         self.assertFalse(env)
         for folder in PROFILES.values():
-            profile = self.root / "cache" / folder
+            profile = self.root / "models" / "retrieval" / folder
             profile.mkdir(parents=True)
             (profile / FILES[0]).touch()
             configure_memory_profiles(env, self.root)
@@ -197,7 +197,7 @@ class LocalProfiles(MemoryCase):
 
         for name, folder in PROFILES.items():
             os.environ.pop(name, None)
-            profile = self.root / "cache" / folder
+            profile = self.root / "models" / "retrieval" / folder
             profile.mkdir(parents=True)
             for file in FILES:
                 (profile / file).write_bytes(b"broken")

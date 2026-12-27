@@ -1,4 +1,24 @@
 import abc
+import atexit
+from pathlib import Path
+import tempfile
+import threading
+
+_owned = set()
+_guard = threading.Lock()
+
+
+def _release_audio():
+    for path in tuple(_owned):
+        try:
+            if not path.is_symlink():
+                path.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+
+atexit.register(_release_audio)
+
 import os
 import asyncio
 
@@ -55,6 +75,7 @@ class TTSInterface(metaclass=abc.ABCMeta):
         try:
             logger.debug(f"Removing file {filepath}") if verbose else None
             os.remove(filepath)
+            _owned.discard(Path(filepath).absolute())
         except Exception as e:
             logger.error(f"Failed to remove file {filepath}: {e}")
 
@@ -70,12 +91,12 @@ class TTSInterface(metaclass=abc.ABCMeta):
         Returns:
         str: the path to the generated cache file
         """
-        cache_dir = "cache"
-        if not os.path.exists(cache_dir):
-            os.makedirs(cache_dir)
-
-        if file_name_no_ext is None:
-            file_name_no_ext = "temp"
-
-        file_name = f"{file_name_no_ext}.{file_extension}"
-        return os.path.join(cache_dir, file_name)
+        if not file_extension.isalnum():
+            raise ValueError("Invalid audio extension")
+        Path("cache").mkdir(exist_ok=True)
+        with _guard:
+            fd, name = tempfile.mkstemp(dir="cache", prefix="tts-", suffix="." + file_extension)
+            os.close(fd)
+            path = Path(name)
+            _owned.add(path)
+        return os.path.join("cache", path.name)
