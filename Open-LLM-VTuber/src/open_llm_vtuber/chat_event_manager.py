@@ -1,8 +1,7 @@
 import json
 import os
 import uuid
-import tempfile
-import shutil
+from . import event_append
 from contextlib import nullcontext
 from pathlib import Path
 from .character_memory_repository import store_lock
@@ -89,25 +88,8 @@ def store_history_event(
         with store_lock(transcript, wait=True):
             if not transcript.is_file():
                 return False
-            # A partial JSONL record used to break strict reload of the entire
-            # conversation. Publish only complete events. Preserve prior bytes.
-            path = transcript.with_suffix(".events.jsonl")
-            fd, name = tempfile.mkstemp(prefix=".events-", dir=path.parent)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    if path.is_file():
-                        with path.open("rb") as previous:
-                            shutil.copyfileobj(previous, stream)
-                            if stream.tell():
-                                previous.seek(-1, os.SEEK_END)
-                                if previous.read(1) != b"\n":
-                                    stream.write(b"\n")
-                    stream.write((json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode())
-                    stream.flush()
-                    os.fsync(stream.fileno())
-                os.replace(name, path)
-            finally:
-                Path(name).unlink(missing_ok=True)
+            from .chat_history_manager import _write_history
+            event_append.publish(transcript, event, _write_history)
         return True
     except Exception as e:
         logger.warning("Failed to store history event ({})", type(e).__name__)
@@ -140,9 +122,11 @@ def read_history_events(
 
     try:
         owner = Path(_get_safe_history_path(conf_uid, history_uid))
-        with nullcontext() if locked else store_lock(owner, wait=True), open(path, "r", encoding="utf-8") as f:
+        with nullcontext() if locked else store_lock(owner, wait=True):
+            event_append.recover(owner)
             # U+2028 and U+0085 are legitimate in JSON text. Only LF separates records.
-            lines = f.read().rstrip("\n").split("\n")
+            with open(path,"rb") as f:
+                lines = event_append.lines(f,limit)
     except Exception as e:
         logger.warning("Failed to read history events ({})", type(e).__name__)
         if strict:
@@ -150,7 +134,7 @@ def read_history_events(
         return []
 
     events: list[dict[str, Any]] = []
-    for line in (lines if limit is None else lines[-max(1, limit) :]):
+    for line in lines:
         line = line.strip()
         if not line:
             continue

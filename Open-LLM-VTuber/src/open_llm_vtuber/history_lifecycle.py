@@ -67,6 +67,8 @@ def _locked(source, target):
         for path in sorted(paths):
             locks.enter_context(store_lock(path, wait=True))
             recover_locked(path)
+            from . import event_append
+            event_append.recover(path)
             forget(path)
             pending = path.parent / ".index-pending"
             pending.mkdir(exist_ok=True)

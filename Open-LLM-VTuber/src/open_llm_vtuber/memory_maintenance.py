@@ -395,10 +395,24 @@ def _sources(root):
             raise ValueError("History append source redirects")
         with store_lock(path, wait=True):
             transcript.recover_locked(path)
+    from . import event_append
+    for marker in root.glob("chat_history/*/*.events.pending"):
+        owner = marker.with_suffix("").with_suffix(".json")
+        if marker.resolve() != marker or owner.resolve() != owner:
+            raise ValueError("redirected event intent")
+        with store_lock(owner,wait=True):
+            event_append.recover(owner)
     files = sorted({p for _, pattern, _ in _ARCHIVE_PATHS for p in root.glob(pattern)})
     for path in files:
         if path.resolve() != path or not path.is_file():
             raise ValueError("Snapshot source redirects outside its canonical location")
+        if path.name.endswith(".events.jsonl"):
+            owner = path.with_suffix("").with_suffix(".json")
+            with store_lock(owner,wait=True):
+                event_append.recover(owner)
+                if not owner.is_file():
+                    raise ValueError("orphan event file")
+                event_append.validate(path)
     return files
 
 

@@ -182,6 +182,45 @@ class Transcript(unittest.TestCase):
         row, = read_history_events(self.actor, self.uid, strict=True)
         self.assertEqual(row["detail"]["text"], details["detail"]["text"])
 
+    def test_partial_event_backup_replay_and_rename(self):
+        from open_llm_vtuber import event_append
+        from open_llm_vtuber.chat_event_manager import read_history_events
+        event = self.path.with_suffix(".events.jsonl")
+        original = event_append.recover
+        def interrupt(owner):
+            if event_append.intent(owner).exists():
+                event.write_bytes(b'{"id":')
+                raise OSError
+            original(owner)
+        with patch.object(event_append,"recover",interrupt):
+            self.assertFalse(store_history_event(conf_uid=self.actor, history_uid=self.uid,event_type="tool_call"))
+        archive=self.root/"snapshot.zip"
+        backup(self.root,archive)
+        restore(archive,self.root/"recovered")
+        self.assertEqual(len(read_history_events(self.actor,self.uid,strict=True)),1)
+        self.assertTrue(history.rename_history_file(self.actor,self.uid,"moved"))
+        moved=event.with_name("moved.events.jsonl")
+        self.assertTrue(moved.is_file())
+        before=moved.read_bytes()
+        for corrupt in (before+b"{",before+before):
+            moved.write_bytes(corrupt)
+            with self.assertRaises(ValueError):
+                backup(self.root,self.root/"broken.zip")
+        moved.write_bytes(before)
+        self.assertTrue(history.delete_history(self.actor,"moved"))
+        self.assertFalse(moved.exists())
+
+    def test_concurrent_events(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from open_llm_vtuber.chat_event_manager import read_history_events
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results=list(pool.map(lambda i:store_history_event(conf_uid=self.actor,history_uid=self.uid,
+                              event_type="tool_call",title=str(i)),range(100)))
+        self.assertTrue(all(results))
+        rows=read_history_events(self.actor,self.uid,limit=None,strict=True)
+        self.assertEqual(len({r["id"] for r in rows}),100)
+        self.assertEqual({r["title"] for r in rows},{str(i) for i in range(100)})
+
     def test_delta_episode_offsets_match_rebuilt_index_after_recovery(self):
         index.sync(self.actor)
         for i in range(8):
