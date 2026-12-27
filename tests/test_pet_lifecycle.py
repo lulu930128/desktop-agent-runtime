@@ -168,6 +168,18 @@ class PetLifecycleTests(unittest.TestCase):
 
         self.assertIs(result, expected)
 
+    def test_early_exit_reports_drained_location(self):
+        controller, _ = self.make_controller()
+        child = Mock(pid=1234)
+        child.poll.return_value = 1
+        controller.proc_pet_electron = child
+        output = controller._pet_output = Mock(diagnostic_location="not drained")
+        output.close.side_effect = lambda: setattr(output, "diagnostic_location", "actual-spool.log")
+        with self.assertRaisesRegex(RuntimeError, "actual-spool.log"):
+            controller._wait_for_pet_shell_ready_locked(child, timeout_s=1)
+        output.close.assert_called_once()
+        self.assertIsNone(controller.proc_pet_electron)
+
     def test_stop_profile_can_preserve_pet_shell(self) -> None:
         controller, _messages = self.make_controller()
         controller.proc_llm = None

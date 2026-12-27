@@ -48,6 +48,7 @@ function tone() {
 
 const blocked = [], warnings = [], errors = [];
 let win, menu, selectedFile, fleet, cursor;
+let motionMenu;
 const evaluate = js => win.webContents.executeJavaScript(js, true);
 const snapshot = () => evaluate("window.__kuroLive2DInspector?.getSnapshot()");
 const stage = async () => (await snapshot())?.avatar;
@@ -159,6 +160,7 @@ async function open() {
     if (name === "./main-process/menus") return {
       createPetContextMenu(state, actions) {
         const built = actual(name).createPetContextMenu(state, actions);
+        motionMenu = built.items.find(m => m.label === "VRM 動作")?.submenu;
         return { popup() { menu = built.items.find(m => m.label === "桌寵外觀")?.submenu; } };
       }
     };
@@ -319,6 +321,21 @@ async function run() {
     }, "VRM menu");
     const info = await stage();
     assert.ok(info.features.lips && info.features.expressions && info.features.blink);
+    const catalog = require("../pet-electron/src/vrm-actions.json");
+    const labels = motionMenu.items.flatMap(m => m.submenu?.items.map(item => item.label) || []);
+    assert.deepEqual(labels, catalog.map(action => action.label));
+    assert.equal(info.features.clips, catalog.length);
+    const initial = (await snapshot()).anchorScreenPoint;
+    for (const group of ["stroll","wave"]) {
+      send({type:"motion-play", group});
+      await until(async () => {
+        const m = (await stage())?.motion;
+        return m?.base === "stroll" && (group !== "wave" || m.upper === "wave");
+      }, "layered VRM " + group);
+    }
+    assert.deepEqual((await snapshot()).anchorScreenPoint, initial);
+    send({type:"avatar-home"});
+    await until(async () => (await stage())?.motion?.base === "idle", "VRM reset");
     await probeStage("vrm-" + version);
     await capture("vrm-" + version);
     console.log("VRM", version, info);

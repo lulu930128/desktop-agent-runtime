@@ -13,6 +13,7 @@ from .records import decode, expect
 
 MODEL_WAITS = ("model_unavailable", "model_catalog_unavailable",
                "model_connection_unavailable", "model_capability_unavailable")
+RESOURCE_WAITS = ("chat", "local_inference")
 # First two probes span a measured 85 s local cold start. During a sustained
 # outage, probe every five minutes inside the window, even between base slots.
 PROBE_DELAYS_MS = (30_000, 60_000, 120_000, 240_000, 300_000)
@@ -22,6 +23,11 @@ def load(j, key, default=None):
     row = j.db.execute("SELECT digest,result FROM commands WHERE operation=?", ("life:" + key,)).fetchone()
     if not row:
         return default
+    return verified(row)
+
+
+def verified(row):
+    """Validate a single v1 receipt, including rows from a usage scan."""
     expect(sha256(row["result"].encode()).hexdigest() == row["digest"], "invalid_life_receipt")
     return decode(row["result"])
 
@@ -87,7 +93,7 @@ def queue(j, s, now, previous=None, first=False, key=None):
     put(j, actor, s)
 
 
-def refresh(j, s, now, *, changed=False):
+def refresh(j, s, now, *, changed=False, availability=False):
     key = s["job"]
     if key and (s["enabled"] or s["reason"] == "finishing"):
         job = j.job(key)
@@ -97,6 +103,15 @@ def refresh(j, s, now, *, changed=False):
             # and either retired it or queued exactly one successor.
             return
         if job["state"] == "queued" and s["enabled"]:
+            # Pausing changes availability only. Keep the due slot even if it
+            # was already a catch-up. Explicit edits still recompute candidates.
+            # Older journals persisted a short chat retry as the actual due.
+            if availability and s["reason"] in RESOURCE_WAITS and job["due"] > now:
+                return defer(j, s, now, "catch_up")
+            if availability and job["due"] <= now and s["reason"] in (
+                    "first", "base", "event", "revisit", "rest_until", "catch_up", "resume", *RESOURCE_WAITS):
+                put(j, s["actor"], s)
+                return
             if load(j, "lock:" + key) or s["reason"] in ("tokens", "time", "window"):
                 if changed and s["reason"] in ("tokens", "time", "window", "paused", *MODEL_WAITS):
                     defer(j, s, clock.opening(s["config"], now), "resume")
@@ -109,6 +124,10 @@ def refresh(j, s, now, *, changed=False):
 
 
 def defer(j, s, due, reason):
+    if reason not in RESOURCE_WAITS:
+        # A replan or a budget/window wait supersedes a queued resource wait.
+        j.db.execute("""UPDATE steps SET error=NULL WHERE job=? AND state='queued'
+                        AND error IN (?,?)""", (s["job"], *RESOURCE_WAITS))
     if (reason in MODEL_WAITS and reason != "model_capability_unavailable"
             and s["config"]["model"].startswith("ollama:") and not s.get("unknown")):
         from .store import stamp
@@ -346,7 +365,8 @@ def configure(j, body, now, catalog):
             stamp=now,
         ),
     )
-    refresh(j, s, now, changed=True)
+    refresh(j, s, now, changed=True,
+            availability=action == "lifeControl" and body["control"] in ("pause", "resume"))
     return dict(
         ok=True,
         actor=actor,

@@ -13,6 +13,23 @@ from open_llm_vtuber.agent_workspace import lab_runner, life, local_choices, per
 
 
 class LabRunner(IsolatedAsyncioTestCase):
+    def test_experiment_evidence_survives_duplicate(self):
+        from open_llm_vtuber.agent_workspace import life_actions
+
+        def evidence(first):
+            duplicate = dict(tool="implement_python", ok=False, outcome="duplicate_stopped")
+            pick = dict(purpose="experiment", reasoning=dict(tools=[dict(first, tool="implement_python"), duplicate]))
+            return life_actions.evidence(pick, {}, [], "saved")
+
+        item = evidence(dict(ok=True, exit=0, artifactCount=1))
+        self.assertTrue(item["experiment"]["ok"])
+        self.assertIn("發布 1", life_actions.reflection(item, "saved"))
+        for reason in ("no_artifact", "artifact_readback_failed", "revision_conflict"):
+            item = evidence(dict(ok=False, reason=reason, exit=0))
+            self.assertFalse(item["experiment"]["ok"])
+            self.assertEqual(item["skipped"], "purpose_unconfirmed")
+            self.assertNotIn("實驗正常結束", life_actions.reflection(item, "saved"))
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -63,6 +80,10 @@ class LabRunner(IsolatedAsyncioTestCase):
                 "node -e 'require(\"fs\").writeFileSync(\"out/data.bin\",Buffer.from([0,255]))'"))
             first = await turn.call("run_project", args)
             self.assertTrue(first["ok"], first)
+            artifact, = first["artifacts"]
+            self.assertTrue(artifact["publicationVerified"])
+            self.assertEqual((artifact["previewKind"], artifact["bytes"]), ("binary", 2))
+            self.assertNotIn("text", artifact)
             self.assertEqual(first["result"].strip(), actor)
             self.assertEqual((self.root / role / first["outputs"] / "data.bin").read_bytes(), b"\0\xff")
             self.assertTrue((await self.turn(actor).call("run_project", args))["replay"])
@@ -83,6 +104,34 @@ class ExperimentRecovery(IsolatedAsyncioTestCase):
     for method in ("asyncSetUp", "override", "persona", "model", "paper", "start", "stop", "settle",
                    "pick", "create", "enable_personal", "cmd", "enable"):
         locals()[method] = getattr(fixture.LocalLab, method)
+
+    @skipUnless(os.getenv("KURO_LAB_RUN_TEST") == "1", "local Docker image required")
+    async def test_duplicate_read_and_incomplete_runs_allow_correction(self):
+        actor = fixture.K
+        rows = [dict(id=fixture.MODEL, provider="ollama", name=local_choices.PREFERRED, levels=[], selectable=True)]
+        self.override(patch.object(local_choices, "discover", AsyncMock(return_value=rows)))
+        (self.space / SPACE_ACTORS[actor] / "idea.txt").write_text("demo")
+        requests = [{"read_personal_file": {"path": "idea.txt"}}] * 2
+        requests.extend({"implement_python": dict(project="demo", source=source)} for source in (
+            "print('ok')", """open('out/value.txt','w').write('{"a":1,"a":2}')""",
+            "open('out/value.txt','w').write('ok')"))
+        def respond(data, receipts, system):
+            if len(receipts) < len(requests):
+                return {"output": requests[len(receipts)]}
+            self.assertTrue(receipts[-1]["artifacts"][0]["verified"])
+            return self.decisions[actor]
+
+        registry = personal_turn.ServerRegistry
+        self.enable_personal(respond)
+        self.override(patch.object(personal_turn, "ServerRegistry", registry))
+        self.pick(actor, "rest")
+        key = await self.enable(actor, fixture.MODEL, True)
+        job = await self.settle(key, polls=4000)
+        actions = job["experience"]["actions"]
+        self.assertEqual([t["outcome"] for t in actions], [
+            "succeeded", "duplicate_stopped", "failed", "failed", "succeeded"])
+        self.assertEqual([t["reason"] for t in actions[2:4]], ["no_artifact", "artifact_readback_failed"])
+        self.assertEqual(job["experience"]["experiment"]["exit"], 0)
 
     async def interrupted(self, point, *, disable=False):
         actor = fixture.K

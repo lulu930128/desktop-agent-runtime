@@ -1,0 +1,44 @@
+﻿{
+    "service":  "voice-runtime",
+    "protocol_version":  1,
+    "pid":  47592,
+    "service_version":  "1.1.0-preload.1",
+    "source_sha256":  "347c9a2e411c6ff5080f13465b2510119f62aa1a3bd21201ecd19ab476b0978c",
+    "capabilities":  [
+                         "model_preload_v1"
+                     ],
+    "preload":  {
+                    "voice":  "kuro",
+                    "state":  "ready",
+                    "request_id":  "fd94ab2a166746448749babee33e9fd4",
+                    "duration_s":  5.172
+                },
+    "status":  "available",
+    "model_loaded":  "kuro",
+    "voices":  [
+                   {
+                       "voice_id":  "kuro",
+                       "package_version":  "1.0.0",
+                       "package_digest":  "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+                       "status":  "staged",
+                       "validation":  {
+                                          "asset_hashes":  "passed",
+                                          "inference":  "not_run",
+                                          "listening":  "pending"
+                                      },
+                       "last_inference":  "passed"
+                   },
+                   {
+                       "voice_id":  "yuki",
+                       "package_version":  "1.0.0",
+                       "package_digest":  "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+                       "status":  "staged",
+                       "validation":  {
+                                          "asset_hashes":  "passed",
+                                          "inference":  "not_run",
+                                          "listening":  "pending"
+                                      },
+                       "last_inference":  "passed"
+                   }
+               ]
+}

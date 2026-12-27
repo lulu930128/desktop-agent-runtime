@@ -2,6 +2,7 @@ from typing import Dict, List, Optional, Callable, TypedDict
 from fastapi import WebSocket, WebSocketDisconnect
 import os
 import asyncio
+import sqlite3
 import json
 from enum import Enum
 import numpy as np
@@ -22,8 +23,8 @@ from uuid import uuid4
 from .utils.stream_audio import prepare_audio_payload
 from .chat_history_manager import (
     create_new_history,
-    get_history,
     get_history_timeline,
+    history_selection_payload,
     prepare_desktop_selection,
     get_history_page,
     get_history_list,
@@ -31,7 +32,6 @@ from .chat_history_manager import (
     get_metadata,
     touch_history_opened,
 )
-from .chat_event_manager import read_history_events
 from .conversations.primary_output import PrimaryConversationOutput
 from .config_manager.utils import (
     scan_config_alts_directory,
@@ -168,11 +168,12 @@ class WebSocketHandler:
                 return
             try:
                 page = await asyncio.to_thread(get_history_page, identity["conf_uid"], current, **data["page"])
-            except (TypeError, ValueError, OSError):
+            except (TypeError, ValueError, OSError, sqlite3.Error, OverflowError, IndexError):
                 await fail("history_operation_failed")
                 return
             if (self.client_contexts.get(client_uid) is not context or self._history_identity(context) != identity
-                    or getattr(context, "history_uid", "") != current):
+                    or getattr(context, "history_uid", "") != current
+                    or getattr(context, "qt_profile_switching", False)):
                 await fail("history_context_changed")
                 return
             response.update(type="history-list", current_history_uid=current, page=page)
@@ -191,28 +192,31 @@ class WebSocketHandler:
             compact = (operation == "fetch-and-set-history" and data.get("projection") == "timeline"
                        and callable(getattr(type(context.agent_engine), "prepare_history_memory", None)))
             switch = uid != getattr(context, "history_uid", None)
-            if compact:
+            if operation == "fetch-and-set-history":
                 if not isinstance(uid, str) or not uid:
                     await fail("history_not_found_for_profile")
                     return
                 agent = context.agent_engine
                 try:
-                    view, memory = await asyncio.to_thread(
-                        prepare_desktop_selection, identity["conf_uid"], uid,
-                        agent.prepare_history_memory if switch else None)
+                    if compact:
+                        view, memory = await asyncio.to_thread(
+                            prepare_desktop_selection, identity["conf_uid"], uid,
+                            agent.prepare_history_memory if switch else None)
+                    else:
+                        view = await asyncio.to_thread(history_selection_payload, identity["conf_uid"], uid)
                 except FileNotFoundError:
                     await fail("history_not_found_for_profile")
                     return
-            elif operation in {"fetch-history-list", "fetch-and-set-history", "delete-history"}:
+                if context.agent_engine is not agent:
+                    await fail("history_context_changed")
+                    return
+            elif operation == "fetch-history-list":
                 histories = await asyncio.to_thread(get_history_list, identity["conf_uid"], strict=True)
             if operation in {"fetch-and-set-history", "delete-history"}:
                 if (self.client_contexts.get(client_uid) is not context or self._history_identity(context) != identity
                         or getattr(context, "qt_profile_switching", False) or not self._is_client_idle_for_switch(client_uid)[0]
                         or data.get("expected_history_uid") != (getattr(context, "history_uid", "") or "")):
                     await fail("history_context_changed")
-                    return
-                if not compact and operation != "delete-history" and (not isinstance(uid, str) or uid not in {item["uid"] for item in histories}):
-                    await fail("history_not_found_for_profile")
                     return
             if operation == "fetch-history-list":
                 current = getattr(context, "history_uid", "") or ""
@@ -225,25 +229,15 @@ class WebSocketHandler:
                 response.update(type="history-list", histories=histories, timeline=timeline,
                                 current_history_uid=current)
             elif compact:
-                if context.agent_engine is not agent:
-                    await fail("history_context_changed")
-                    return
                 if switch:
                     agent.apply_history_memory(identity["conf_uid"], uid, memory)
                     context.history_uid = uid
                 response.update(type="history-data", history_uid=uid, projection="timeline", timeline_limit=120, **view)
             elif operation == "fetch-and-set-history":
                 # Reloading the visible timeline must not apply the same history twice.
-                messages = [msg for msg in get_history(identity["conf_uid"], uid, strict=True)
-                            if msg.get("role") != "system"]
-                events = read_history_events(identity["conf_uid"], uid, limit=120, strict=True)
-                timeline = get_history_timeline(identity["conf_uid"], uid, strict=True)
                 if uid != getattr(context, "history_uid", None):
-                    self._load_history_into_context(context, uid, strict=True)
-                response.update(type="history-data", history_uid=uid,
-                                messages=messages, events=events,
-                                timeline=timeline, timeline_limit=120,
-                                title=get_metadata(identity["conf_uid"], uid).get("title", ""))
+                    self._load_history_into_context(context, uid, view=view)
+                response.update(type="history-data", history_uid=uid, **view)
             elif operation == "create-new-history":
                 uid = create_new_history(identity["conf_uid"])
                 if not uid:
@@ -373,20 +367,22 @@ class WebSocketHandler:
         return [selected, *remaining]
 
     def _load_history_into_context(
-        self, context: ServiceContext, history_uid: str, *, strict: bool = False
+        self, context: ServiceContext, history_uid: str, *, view=None
     ) -> list[dict]:
-        messages = get_history(context.character_config.conf_uid, history_uid, strict=strict)
-        context.agent_engine.set_memory_from_history(
-            conf_uid=context.character_config.conf_uid,
-            history_uid=history_uid,
-        )
+        actor = context.character_config.conf_uid
+        agent = context.agent_engine
+        # Validate both sources before changing even a legacy agent. A failed
+        # reload must never replace an existing selection with empty memory.
+        if view is None:
+            view = history_selection_payload(actor, history_uid)
+        if callable(getattr(type(agent), "prepare_history_memory", None)):
+            events = [e for e in view["events"][-80:] if e.get("type") in {"tool_call", "omi_evidence"}]
+            agent.apply_history_memory(actor, history_uid, agent.prepare_history_memory(view["messages"], events))
+        else:
+            agent.set_memory_from_history(conf_uid=actor, history_uid=history_uid)
         context.history_uid = history_uid
-        touch_history_opened(context.character_config.conf_uid, history_uid)
-        return [
-            msg
-            for msg in messages
-            if msg["role"] != "system"
-        ]
+        touch_history_opened(actor, history_uid)
+        return view["messages"]
 
     async def _push_history_selection(
         self,
@@ -422,12 +418,7 @@ class WebSocketHandler:
         if not history_uid:
             raise RuntimeError("Failed to create a new history thread.")
 
-        context.history_uid = history_uid
-        context.agent_engine.set_memory_from_history(
-            conf_uid=context.character_config.conf_uid,
-            history_uid=history_uid,
-        )
-        touch_history_opened(context.character_config.conf_uid, history_uid)
+        self._load_history_into_context(context, history_uid)
 
         histories = self._ordered_histories(
             context.character_config.conf_uid,
@@ -773,8 +764,13 @@ class WebSocketHandler:
                       and active.character_config.active_project_id == context.character_config.active_project_id):
                     # Reload the selected conversation, which need not be the newest.
                     # Keep an unreadable source untouched and the old context live.
-                    await asyncio.to_thread(self._load_history_into_context, active, context.history_uid, strict=True)
-                    history_result = {"history_uid": context.history_uid}
+                    selected = context.history_uid
+                    await asyncio.to_thread(self._load_history_into_context, active, selected)
+                    if (self.client_contexts.get(resolved_client_uid) is not context
+                            or context.history_uid != selected
+                            or not self._is_client_idle_for_switch(resolved_client_uid)[0]):
+                        raise RuntimeError("Conversation changed during profile reload.")
+                    history_result = {"history_uid": selected}
                 else:
                     history_result = await self._resume_latest_history_or_create(PendingHistory(), active)
             retired_clients = [owner.mcp_client for owner, candidate in staged
@@ -1327,17 +1323,20 @@ class WebSocketHandler:
             # client-supplied string as an answer or save it to agent memory.
             task.cancel()
             history = context.history_uid
+            actor = context.character_config.conf_uid
+            project_id = getattr(context.character_config, "active_project_id", "") or ""
+            turn_id = output.turn_id
             # Retain the current request for its correlated Pet receipt.
             await output(json.dumps({"type": "control", "text": "interrupt"}))
             await output(json.dumps({"type": "speech-status", "status": "interrupted",
                                      "reason": "user_interrupt"}))
-            if history and output.turn_id:
-                from .chat_event_manager import store_history_event
-                await asyncio.to_thread(
-                    store_history_event, conf_uid=context.character_config.conf_uid,
+            if history and turn_id:
+                from .chat_event_manager import store_history_event_async
+                await store_history_event_async(
+                    conf_uid=actor, notify=output,
                     history_uid=history, event_type="conversation_interrupted", status="interrupted",
                     title="已停止這一輪", compact_detail=False,
-                    detail={"turn_id": output.turn_id, "speech_request_id": output.request_id},
+                    detail={"turn_id": turn_id, "project_id": project_id, "speech_request_id": output.request_id},
                 )
 
     async def _handle_history_list_request(
@@ -1345,7 +1344,7 @@ class WebSocketHandler:
     ) -> None:
         """Handle request for chat history list"""
         context = self.client_contexts[client_uid]
-        histories = get_history_list(context.character_config.conf_uid)
+        histories = await asyncio.to_thread(get_history_list, context.character_config.conf_uid)
         await websocket.send_text(
             json.dumps({"type": "history-list", "histories": histories})
         )

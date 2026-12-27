@@ -13,7 +13,7 @@ from PySide6.QtNetwork import QLocalServer
 
 from .config import pet_enabled, set_pet_enabled
 from .desktop_ipc import ACTIONS, LIMIT, PIPE, SESSION, SETTINGS, Refused, frame, record_exit
-from .qt_web_release import RELEASE_PIN
+from .qt_web_release import loaded_pin
 from .mail_environment import mail_enabled
 from .runtime_revision import adoption, hot_settings, inventory
 from .utils import get_listening_pid_windows, port_is_open, http_get_json
@@ -144,7 +144,9 @@ def observe(c):
     version["nextRead"] = hot_settings(cfg.root)
     result["adoption"] = version
     result["capacity"] = getattr(c, "capacity_status", {"state":"pending"})
-    result["logLifecycle"] = getattr(c, "log_status", {"state":"pending"})
+    from .procs import capture_failures
+    result["logLifecycle"] = dict(getattr(c, "log_status", {"state":"pending"}),
+                                  captureFailures=capture_failures())
     result["restartRequired"] = version["state"] == "pending" or None in disk.values()
     if not life.lock.acquire(blocking=False):
         return dict(result, reason="lifecycle_busy")
@@ -180,7 +182,7 @@ def classify(snapshot, profile_connected, starting, closing):
     return "ready", "verified"
 
 
-def desktop_status(port):
+def desktop_status(port, controller=None):
     """Owner-local diagnostics. No messages, filenames, prompts or tool arguments."""
     status = port.agents.status()
     keys = ("id", "ready", "active", "state", "paused", "unread", "working",
@@ -188,7 +190,11 @@ def desktop_status(port):
             "connected", "handshake", "rendererReady", "petConnected", "modelReady")
     actors = [{key: item.get(key) for key in keys} for item in status["agents"]]
     today = getattr(port, "today_status", None)
-    return dict(bundle=RELEASE_PIN.fingerprint, agents=actors, count=len(actors),
+    pin = loaded_pin(controller)
+    return dict(bundle=pin.fingerprint if pin else None,
+                bundleBoot=controller.lifecycle.boot_id if pin else None,
+                bundleManifest=pin.manifest_sha256 if pin else None,
+                agents=actors, count=len(actors),
                 today=today if isinstance(today, dict) else None,
                 ready=sum(bool(item["ready"]) for item in actors), workUnread=status["workUnread"],
                 workRequests=len(port.agents.pending), mutationPending=bool(port.broker.mutation_pending),
@@ -202,6 +208,16 @@ def status_frame(payload):
         # The existing local IPC has a byte limit. Preserve the owner and
         # aggregate response even if an expanded roster exceeds one frame.
         slim = dict(payload)
+        capacity = slim.get("capacity", {})
+        trend = capacity.get("trend", {})
+        if trend.get("owners"):
+            brief = dict(trend, detailsOmitted=True)
+            del brief["owners"]
+            slim["capacity"] = dict(capacity, trend=brief)
+            try:
+                return frame(slim)
+            except Refused:
+                pass
         for section, key in (("desktop", "today"), ("desktop", "agents"), ("adoption", "sessions")):
             if slim.get(section, {}).get(key):
                 slim[section] = dict(slim[section], detailsOmitted=True)
@@ -335,7 +351,7 @@ class DesktopControl:
                              characterMatch=bool(character and chat.conf_uid == character.conf_uid),
                              projectMatch=bool(project and chat.active_project_id == project.project_id))
         if getattr(port, "agents", None):
-            value["desktop"] = dict(desktop_status(port), taskbar=bool(getattr(self.w, "taskbar_panel", False)))
+            value["desktop"] = dict(desktop_status(port, self.c), taskbar=bool(getattr(self.w, "taskbar_panel", False)))
             sessions = value.pop("handshakes", None)
             if sessions is not None:
                 for item in value["desktop"]["agents"]:

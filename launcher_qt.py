@@ -248,7 +248,7 @@ def main() -> int:
     cfg = load_config(cfg_path)
     log_dir = build_logs_dir(cfg.logs_dir, "launcher-qt", run_id=None, aggregate_daily=True)
     log_path = setup_runtime_logging(log_dir)
-    print(f"[launcher-qt] log  : {log_path}")
+    print(f"[launcher-qt] log  : {log_path or 'no captured output'}")
     print(f"[launcher-qt] root : {cfg.root}")
 
     if not _acquire_launcher_instance():

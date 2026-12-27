@@ -1,0 +1,122 @@
+{
+  "actor": "kuro_01",
+  "turn_id": "f7d020f9052b4aacb93c122ea9af3a6d",
+  "request_id": "4b518b7b8ac447d9ab7876da1685ad23",
+  "display_matches_history": true,
+  "usage": [
+    {
+      "model": "gpt-6-luna",
+      "input_tokens": 12645,
+      "cached_tokens": 0,
+      "output_tokens": 39,
+      "reasoning_tokens": 0,
+      "estimated_usd": 0.001284
+    }
+  ],
+  "speech_pipeline": 3,
+  "revision": "a5101af2b1a6c2365393b0880192b191383c1d0956c7ae0246daa6fc87cb85f2",
+  "segments": [
+    {
+      "segment": 1,
+      "seq": 4,
+      "voice": "kuro",
+      "preset": "natural",
+      "speed_factor": 1.1,
+      "fragment_interval": 0.22,
+      "actual_seed": 42,
+      "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+      "wav_sha256": "42271f6f976feba0b10ee7d3cad7dc043e393c409feaada564f3600210d702e3",
+      "frames": 116480,
+      "rate": 32000,
+      "tail_frames": 7040,
+      "websocket_audio_sent": true,
+      "phases": [
+        "playing",
+        "ended"
+      ]
+    }
+  ],
+  "pet_ack": "completed",
+  "qt_status": "completed",
+  "synthesis": [
+    {
+      "receipt": {
+        "actual_seed": 42,
+        "decoder": "naive",
+        "effective": {
+          "batch_size": 1,
+          "batch_threshold": 0.75,
+          "fragment_interval": 0.22,
+          "media_type": "wav",
+          "parallel_infer": true,
+          "repetition_penalty": 1.35,
+          "return_fragment": false,
+          "seed": 42,
+          "speed_factor": 1.1,
+          "split_bucket": false,
+          "streaming_mode": false,
+          "temperature": 1.0,
+          "text_split_method": "cut5",
+          "top_k": 5,
+          "top_p": 1.0
+        },
+        "identity": {
+          "device": "cuda",
+          "engine": {
+            "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+          },
+          "is_half": true,
+          "model": "v2Pro",
+          "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+          "package_version": "1.0.0",
+          "reference": {
+            "id": "kuro-default-v1",
+            "language": "ja",
+            "prompt_digest": "895bf43a08ad1e296cdf31caf5cc10f6ff4c3b5e202e145bd758dcc71bc07960",
+            "sha256": "1ec037a5a39f610d0f5804f415e0b62662638a71b1aa45a8b1fdcbe7eecd7438"
+          },
+          "service_version": "1.2.0-controls.1",
+          "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+          "voice": "kuro"
+        },
+        "language": "ja",
+        "preset": "natural",
+        "sources": {
+          "fragment_interval": "preset",
+          "repetition_penalty": "engine",
+          "seed": "caller",
+          "speed_factor": "caller",
+          "temperature": "engine",
+          "text_split_method": "model",
+          "top_k": "engine",
+          "top_p": "engine"
+        },
+        "tail_frames": 7040
+      },
+      "request_id": "4b518b7b8ac447d9ab7876da1685ad23",
+      "requested": {
+        "language": "ja",
+        "preset": "natural",
+        "seed": 42,
+        "speed_factor": 1.1,
+        "voice": "kuro"
+      },
+      "revision": "a5101af2b1a6c2365393b0880192b191383c1d0956c7ae0246daa6fc87cb85f2",
+      "segment": 1,
+      "seq": 4,
+      "voice_role": "kuro",
+      "wav": {
+        "duration_ms": 3640.0,
+        "frames": 116480,
+        "rate": 32000,
+        "sha256": "42271f6f976feba0b10ee7d3cad7dc043e393c409feaada564f3600210d702e3"
+      }
+    }
+  ],
+  "restored": {
+    "role": "kuro",
+    "revision": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "file_sha256": "0a1a596cab85dff22fb5ec5c81a3abada86435a991b7af8dd44959fb86c432f1",
+    "byte_identical": true
+  }
+}

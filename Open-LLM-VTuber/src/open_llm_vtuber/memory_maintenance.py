@@ -26,11 +26,10 @@ from .character_memory_lifecycle import review_digest
 from .character_memory_migration import file_digest
 from .character_memory_repository import (
     CharacterMemoryRepository,
-    store_lock,
     memory_namespaces,
 )
 from .chat_history_manager import _get_safe_history_path, _write_history
-from . import history_transcript as transcript
+from . import event_append, history_lifecycle as lifecycle, history_transcript as transcript
 from .conversation_history_index import (
     _CONVERSATION_HISTORY_INDEX,
     ConversationHistoryIndex,
@@ -94,6 +93,23 @@ def _prepare(rows, character, uid, project, include_legacy):
     return selected, counts, changed
 
 
+def _backfill_input(path, apply):
+    if apply:
+        with lifecycle.locked(path):
+            return path.read_bytes()
+    # Preview must not create a lock file or join a writer and repair it.
+    markers = (path.parent / lifecycle.PENDING, transcript.journal(path), event_append.intent(path))
+    if any(marker.exists() for marker in markers):
+        raise ValueError("recovery_pending")
+    before = transcript.stamp(path.stat())
+    raw = path.read_bytes()
+    if any(marker.exists() for marker in markers):
+        raise ValueError("recovery_pending")
+    if before != transcript.stamp(path.stat()):
+        raise ValueError("source_changed")
+    return raw
+
+
 def backfill(
     character,
     *,
@@ -143,18 +159,25 @@ def backfill(
             )
     visited = {}
     while True:
+        if apply:
+            lifecycle.recover(directory)
         paths = (
-            sorted(directory.glob("*.json"))
+            sorted(set(directory.glob("*.json"))
+                   | {directory / p.name for p in (directory / ".append-pending").glob("*.json")}
+                   | {p.with_suffix("").with_suffix(".json") for p in directory.glob("*.events.pending")})
             if histories is None
             else [
                 Path(_get_safe_history_path(character, h))
                 for h in sorted(set(histories))
             ]
         )
+        if not apply and not paths and histories is None and (directory / lifecycle.PENDING).exists():
+            results[lifecycle.PENDING] = {"status": "failed", "reason": "recovery_pending"}
         for path in paths:
             uid = path.stem
             try:
-                revision = file_digest(path)
+                raw = _backfill_input(path, apply)
+                revision = hashlib.sha256(raw).hexdigest()
                 if visited.get(uid) == revision:
                     continue
                 visited[uid] = revision
@@ -169,9 +192,7 @@ def backfill(
                         if cached["status"] != "failed":
                             results[uid] = cached
                             continue
-                rows = transcript.read_rows(path)
-                if file_digest(path) != revision:
-                    raise ValueError("source_changed")
+                rows = json.loads(raw)
                 selected, excluded, changed = _prepare(
                     rows, character, uid, project, include_legacy
                 )
@@ -200,19 +221,22 @@ def backfill(
                 blocked_turns = {turn for _, turn in suppressed}
                 written = eligible = 0
                 if apply and changed:
-                    with store_lock(path):
-                        transcript.recover_locked(path)
+                    with lifecycle.locked(path):
                         if file_digest(path) != revision:
-                            raise ValueError("source_changed")
+                            visited.pop(uid, None)
+                            results.pop(uid, None)
+                            continue
                         pending = directory / ".index-pending"
                         pending.mkdir(exist_ok=True)
                         (pending / path.name).touch()
                         _write_history(path, rows)
                         revision = file_digest(path)
                         visited[uid] = revision
-                with store_lock(path, wait=True) if apply and facts else nullcontext():
-                    if apply and facts and file_digest(path) != revision:
-                        raise ValueError("source_changed")
+                with lifecycle.locked(path) if apply else nullcontext():
+                    if apply and file_digest(path) != revision:
+                        visited.pop(uid, None)
+                        results.pop(uid, None)
+                        continue
                     for human, assistant in selected:
                         if human.get("central_grant"):
                             excluded["central_owner"] = excluded.get("central_owner", 0) + 1
@@ -260,6 +284,7 @@ def backfill(
                     if str(exc)
                     in {
                         "source_changed",
+                        "recovery_pending",
                         "invalid_history",
                         "invalid_message",
                         "formation_policy_changed",
@@ -382,7 +407,6 @@ _ARCHIVE_PATHS = (
 
 
 def _sources(root):
-    from . import history_lifecycle as lifecycle
     for marker in root.glob("chat_history/*/" + lifecycle.PENDING):
         if marker.resolve() != marker:
             raise ValueError("History operation redirects")
@@ -393,23 +417,21 @@ def _sources(root):
         path = marker.parent.parent / marker.name
         if marker.resolve() != marker or path.resolve() != path:
             raise ValueError("History append source redirects")
-        with store_lock(path, wait=True):
-            transcript.recover_locked(path)
-    from . import event_append
+        with lifecycle.locked(path):
+            pass
     for marker in root.glob("chat_history/*/*.events.pending"):
         owner = marker.with_suffix("").with_suffix(".json")
         if marker.resolve() != marker or owner.resolve() != owner:
             raise ValueError("redirected event intent")
-        with store_lock(owner,wait=True):
-            event_append.recover(owner)
+        with lifecycle.locked(owner):
+            pass
     files = sorted({p for _, pattern, _ in _ARCHIVE_PATHS for p in root.glob(pattern)})
     for path in files:
         if path.resolve() != path or not path.is_file():
             raise ValueError("Snapshot source redirects outside its canonical location")
         if path.name.endswith(".events.jsonl"):
             owner = path.with_suffix("").with_suffix(".json")
-            with store_lock(owner,wait=True):
-                event_append.recover(owner)
+            with lifecycle.locked(owner):
                 if not owner.is_file():
                     raise ValueError("orphan event file")
                 event_append.validate(path)

@@ -142,8 +142,29 @@ class HistoryTransportTests(unittest.TestCase):
             self.assertTrue(reply["ok"], (reply,errors))
             self.assertEqual(context.agent_engine.set_memory_from_history.call_count, calls)
 
+            # Cross a page boundary via Qt adapter -> Qt client -> actual WS.
+            original = Path(histories._get_safe_history_path(conf, uid))
+            data = json.loads(original.read_bytes())
+            data.extend(dict(role="human", content=f"同時刻 {i}", timestamp="2030-01-01T00:00:00Z")
+                        for i in range(130))
+            histories._write_history(original, data)
+            def page(number, rev="", query=""):
+                return call("historyPage", dict(page=number, revision=rev, query=query))["page"]
+            newest = page(0)
+            self.assertEqual(newest["rows"][-1]["content"], "同時刻 129")
+            self.assertEqual(len(page(-1, newest["revision"])["rows"]), 12)
+            self.assertEqual(page(0, newest["revision"], "SYNTHETIC tool")["rows"][0]["contextPage"], 1)
+            self.assertEqual((context.history_uid, client.current_history_uid), (uid, uid))
+            self.assertEqual(context.agent_engine.set_memory_from_history.call_count, calls)
+            self.assertTrue(store_history_event(conf_uid=conf, history_uid=uid, event_type="tool_call"))
+            self.assertEqual(page(0, newest["revision"]), {"changed": True})
+
             self.assertTrue(call("createHistory")["ok"])
             new_uid = client.current_history_uid
+            # Adopt the actual agent's compact preparation/apply methods
+            # without constructing an LLM or attaching external tools.
+            from open_llm_vtuber.agent.agents.basic_memory_agent import BasicMemoryAgent
+            context.agent_engine = BasicMemoryAgent.__new__(BasicMemoryAgent)
             self.assertEqual(len(histories.get_history_list(conf, strict=True)), 2)
             self.assertEqual(len(call("getHistories")["histories"]), 2)
             port.broker.confirm.return_value = False
@@ -153,6 +174,9 @@ class HistoryTransportTests(unittest.TestCase):
             self.assertFalse(call("deleteHistory", {"historyUid": new_uid})["ok"])
             reply = call("selectHistory", {"historyUid": uid})
             self.assertTrue(reply["ok"], (reply,errors))
+            self.assertEqual(context.agent_engine._memory_history_uid, uid)
+            self.assertEqual(reply["messages"][-1]["content"], page(0)["rows"][-1]["content"])
+            self.assertEqual(len(reply["messages"]), 120)
             reply = call("deleteHistory", {"historyUid": new_uid})
             self.assertTrue(reply["ok"], (reply,errors))
             self.until(lambda: not Path(histories._get_safe_history_path(conf, new_uid)).exists()

@@ -5,10 +5,12 @@ gesture acceptance. Missing or invalid assets stop startup without a fallback.
 """
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import re
 from types import MappingProxyType
 
 
@@ -28,10 +30,94 @@ RELEASE_PIN = OwnerBundlePin(
     signature='1222559fcd0ad5b1a94f34dd5ab5556be7c4de0016845100b1f833f0cb2109002f4d08cc0ce8ac3d52cc49c6e67d411f4df949299cf87a9fc24fa7f0cb579909',
 )
 
+def _pin_values(source: bytes):
+    """Read the single source declaration as data. Never import a candidate."""
+    try:
+        declarations = [n for n in ast.parse(source).body if isinstance(n, ast.Assign)
+                        and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)
+                        and n.targets[0].id in ("RELEASE_PIN", "fingerprint")]
+        declaration, = declarations
+        value = declaration.value
+        if declaration.targets[0].id == "fingerprint":
+            # A fingerprint-only source suffices for inventory fixtures, never for loading.
+            values = {"fingerprint": ast.literal_eval(value)}
+        elif (isinstance(value, ast.Call) and isinstance(value.func, ast.Name)
+              and value.func.id == "OwnerBundlePin" and not value.args):
+            values = {item.arg: ast.literal_eval(item.value) for item in value.keywords}
+            if len(values) != len(value.keywords):
+                raise ValueError
+        else:
+            raise ValueError
+        if re.fullmatch("[0-9a-f]{64}", values.get("fingerprint", "")):
+            return values
+    except (SyntaxError, TypeError, ValueError, RecursionError):
+        pass
+    raise ValueError("bundle_pin_unavailable")
+
+
+def disk_fingerprint(source: bytes) -> str:
+    return _pin_values(source)["fingerprint"]
+
+
+def disk_pin(source: bytes) -> OwnerBundlePin:
+    try:
+        pin = OwnerBundlePin(**_pin_values(source))
+        if (re.fullmatch("[0-9a-f]{64}", pin.manifest_sha256)
+                and re.fullmatch("[0-9a-f]{64}", pin.public_key)
+                and re.fullmatch("[0-9a-f]{128}", pin.signature)):
+            return pin
+    except TypeError:
+        pass
+    raise ValueError("bundle_pin_unavailable")
+
+
+def loaded_pin(controller):
+    loaded = getattr(controller, "loaded_bundle", None)
+    if (isinstance(loaded, tuple) and len(loaded) == 2 and loaded[0]
+            and loaded[0] == getattr(controller.lifecycle, "boot_id", None)
+            and isinstance(loaded[1], OwnerBundlePin)):
+        return loaded[1]
+    return None
+
+
+def bind_loaded_bundle(controller, bundle):
+    """Called once, after the verified assets have been handed to the live host."""
+    if not isinstance(bundle, VerifiedOwnerBundle):
+        raise TypeError("Verified owner bundle required")
+    life = controller.lifecycle
+    controller.loaded_bundle = (life.boot_id, bundle.pin)
+    if not isinstance(life.boot_inputs, dict):
+        return
+    try:
+        candidate = disk_pin((life.root / "kuro_launcher/qt_web_release.py").read_bytes())
+    except (OSError, ValueError):
+        candidate = None
+    stamp = bundle.startup_revision()
+    if candidate != bundle.pin or stamp != life.boot_inputs.get("qtBundle"):
+        # A deployment raced verification and the controller's startup sample.
+        # That sample cannot attest to the bundle in memory, even on later scans.
+        from .runtime_revision import revision
+        life.boot_inputs = dict(life.boot_inputs, qtBundle=stamp if candidate == bundle.pin else None)
+        life.revision = revision(life.boot_inputs)
+
+
 @dataclass(frozen=True)
 class VerifiedOwnerBundle:
     pin: OwnerBundlePin
     assets: object
+    build_sha256: str | None = None
+
+    def startup_revision(self):
+        """Hash exactly the bytes verified for the host, even across an in-place deploy."""
+        from .runtime_revision import group_digest
+        if not self.build_sha256:
+            return None
+        prefix = f"assets/qt-owner/{self.pin.fingerprint}/"
+        files = {"owner-build.json": self.build_sha256,
+                 "candidate-manifest.json": self.pin.manifest_sha256}
+        files.update((name.lstrip("/"), hashlib.sha256(data).hexdigest())
+                     for name, data in self.assets.items())
+        return group_digest((prefix + name, value) for name, value in sorted(files.items()))
 
     @classmethod
     def load(cls, directory, pin):
@@ -48,7 +134,8 @@ class VerifiedOwnerBundle:
         # or a mutable manifest. The builder never persists the signing key.
         message = (pin.fingerprint + "\n" + pin.manifest_sha256).encode("ascii")
         Ed25519PublicKey.from_public_bytes(bytes.fromhex(pin.public_key)).verify(bytes.fromhex(pin.signature), message)
-        record = json.loads((root / "owner-build.json").read_text(encoding="utf-8"))
+        build = (root / "owner-build.json").read_bytes()
+        record = json.loads(build.decode("utf-8"))
         lineage_hash = hashlib.sha256(json.dumps(record["lineage"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         if lineage_hash != pin.fingerprint or record["manifestSha256"] != pin.manifest_sha256:
             raise ValueError("Pinned owner lineage mismatch")
@@ -60,7 +147,7 @@ class VerifiedOwnerBundle:
             raise ValueError("Unexpected owner asset files")
         if b"connect-src 'none'" not in bundle.assets["/work-panel.html"]:
             raise ValueError("Owner CSP absent")
-        return cls(pin, MappingProxyType(dict(bundle.assets)))
+        return cls(pin, MappingProxyType(dict(bundle.assets)), hashlib.sha256(build).hexdigest())
 
 
 def prepare_owner_presentation(root):

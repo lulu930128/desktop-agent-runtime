@@ -26,7 +26,7 @@ class AssetTests(unittest.TestCase):
 
     def test_every_asset_tamper_is_rejected(self):
         for name in AssetBundle(DIST).assets:
-            with self.subTest(asset=name), tempfile.TemporaryDirectory(prefix=".validation-web-assets-", dir=ROOT) as folder:
+            with self.subTest(asset=name), tempfile.TemporaryDirectory(prefix=".validation-web-assets-") as folder:
                 target = Path(folder) / "dist"
                 shutil.copytree(DIST, target)
                 path = target / name.lstrip("/")
@@ -40,7 +40,7 @@ class AssetTests(unittest.TestCase):
             self.assertFalse(bundle.allowed(url), url)
 
     def test_manifest_escape_rejected(self):
-        with tempfile.TemporaryDirectory(prefix=".validation-web-assets-", dir=ROOT) as folder:
+        with tempfile.TemporaryDirectory(prefix=".validation-web-assets-") as folder:
             root = Path(folder); (root / "dist").mkdir(); (root / "escape.js").write_text("x")
             (root / "dist/candidate-manifest.json").write_text(json.dumps({"contract": "kuro.qt.assets.v1", "files": {"../escape.js": hashlib.sha256(b"x").hexdigest()}}))
             with self.assertRaisesRegex(ValueError, "allowlist"): AssetBundle(root / "dist")

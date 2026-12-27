@@ -163,7 +163,8 @@ class SendFixture:
 
 class ConversationTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=ROOT / ".tmp"); self.addCleanup(self.temp.cleanup)
+        self.temp = tempfile.TemporaryDirectory(dir=os.environ.get("PROJECT_TEST_TEMP") or ROOT / ".tmp")
+        self.addCleanup(self.temp.cleanup)
         self.settings = Path(self.temp.name) / "launcher.yaml"; self.settings.write_text("fixture: true\n", encoding="utf-8")
         self.live2d = SimpleNamespace(extract_emotion=lambda _: [])
         self.tts = SimpleNamespace(async_generate_audio=AsyncMock(return_value="fixture.wav"), remove_file=Mock())

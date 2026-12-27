@@ -1,0 +1,11 @@
+{
+  "status": "STAGING_VERIFIED",
+  "directory": "C:\\project\\desktop-agent-runtime\\assets\\qt-owner\\a81ec857f97ea17e9c0419b8b71bd8fbf28080abe5a50db9fdc17a38036ae02c",
+  "fingerprint": "a81ec857f97ea17e9c0419b8b71bd8fbf28080abe5a50db9fdc17a38036ae02c",
+  "manifestSha256": "0211a972bf7b9e794ada78b0eb64c835bab536bfe69a5cc1abc9d64c39690cc4",
+  "publicKey": "2cac2efdb6ad6056df57a3a060558683833b5135f96ab7a0589259b29e13908f",
+  "signature": "0c914e8602a92f0c0ed23da1c946d334a03e8ea9061018cf6a770f8da87e8218be2c5f4f29b11462a7df197f5788fe04937712577b4631a6cf967731cf7e9a08",
+  "assets": 5,
+  "productionAdoption": false,
+  "releaseVerified": true
+}

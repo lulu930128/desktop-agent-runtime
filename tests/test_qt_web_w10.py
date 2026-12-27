@@ -176,11 +176,23 @@ class W10IconTrayTests(unittest.TestCase):
                 window.status_timer.timeout.emit()
             port.refresh_status.assert_called_once()
             port.refresh_data.assert_called_once()
-            window.runtime_timer.timeout.emit()
-            work, done = port.run_worker.call_args.args
-            done(work())
-            window.controller.reconcile_runtime.assert_called_once()
-            self.assertEqual(window._lifecycle_tasks, set())
+            for visible in (False, True):
+                window.setVisible(visible)
+                window.runtime_timer.timeout.emit()
+                self.assertEqual(port.run_worker.call_count, 2)
+                (work, done), (scan, finish) = [call.args for call in port.run_worker.call_args_list]
+                done(work())
+                self.assertEqual(window._lifecycle_tasks, set())
+                # Health remains available when maintenance spans the next tick.
+                window.runtime_timer.timeout.emit()
+                self.assertEqual(port.run_worker.call_count, 3)
+                work, done = port.run_worker.call_args.args
+                done(work())
+                finish(scan())
+                self.assertFalse(window._maintenance_pending)
+                port.run_worker.reset_mock()
+            self.assertEqual(window.controller.reconcile_runtime.call_count, 4)
+            self.assertEqual(window.controller.maintain_runtime.call_count, 2)
             self.assertEqual(len(window.findChildren(qt_app.QtRuntimeChatClient)), 1)
             self.assertEqual(len(window.findChildren(QSystemTrayIcon)), 1)
 

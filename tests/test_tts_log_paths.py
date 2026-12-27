@@ -56,3 +56,15 @@ class TTSLogPaths(unittest.TestCase):
                  patch.object(sovits, "__file__", checkout / Path(sovits.__file__).relative_to(ROOT)):
                 self.assert_paths(checkout / "launcher_logs")
             self.assertTrue((checkout / "launcher_logs").is_dir())
+
+    def test_explicit_tts_writers_keep_their_own_undated_paths(self):
+        from kuro_launcher import log_lifecycle
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp) / "logs"
+            os.environ["KURO_LAUNCHER_LOGS_DIR"] = str(base)
+            with patch.object(log_lifecycle, "SPOOL", Path(tmp) / "offline"):
+                for path in (pipeline._tts_pipeline_log_path(), *sovits._debug_dump_paths()):
+                    with log_lifecycle.append(path) as stream:
+                        stream.write("{}\n")
+                    self.assertEqual(path.parent, base)
+                    self.assertEqual(path.read_text("utf8"), "{}\n")

@@ -1,0 +1,26 @@
+{
+  "asOf": "2026-12-15T08:38:43.235597+08:00",
+  "boot": "58eaeafc70b44a47873b6e9a823b5bdb",
+  "phase": "ready",
+  "restartRequired": true,
+  "exit": 0,
+  "bundle": "03b26c67d83e0a805dbc2b914e7026bf28e50dd91bc8b84dedd215caf9ae2553",
+  "adoption": "pending",
+  "changedSinceLaunch": [
+    "launcher",
+    "qtBundle",
+    "conversation"
+  ],
+  "sessions": [
+    {
+      "model": "gpt-6-luna",
+      "provider": "openai_llm",
+      "status": "ready"
+    },
+    {
+      "model": "gpt-6-luna",
+      "provider": "openai_llm",
+      "status": "ready"
+    }
+  ]
+}

@@ -1,0 +1,1664 @@
+{
+  "compare": [
+    {
+      "at": "2026-12-10T18:04:49.154620+08:00",
+      "cold_ms": 9468,
+      "policy": "4155a0ec99d176dcc5a4aea4d29e466e34ecce11011c8292ac61adf18c24dabc"
+    },
+    {
+      "owner": "omi-search",
+      "total": 80,
+      "visible": 72,
+      "allowed": 72,
+      "schema": "2310b25e5974dd00236bf8aa0ad1fd96e54886b585525c3cc6cfedc175f74919",
+      "identical": true
+    },
+    {
+      "owner": "english-study",
+      "total": 17,
+      "visible": 17,
+      "allowed": 17,
+      "schema": "d53a6a5e4165d8896316ff5fb45741f71fdc982cd8eab3bab0ea114a0ed5fc80",
+      "identical": true
+    },
+    {
+      "owner": "japanese-study",
+      "total": 37,
+      "visible": 35,
+      "allowed": 35,
+      "schema": "afec50c9cb8a243fe2d0d18d47ffa8672998567871333323d7715a7c14989df2",
+      "identical": true
+    },
+    {
+      "owner": "listening-audio",
+      "total": 7,
+      "visible": 7,
+      "allowed": 7,
+      "schema": "b2509c34c019542e3bb1e35c0cf456a79eb67d9cc7ae1209337897bf3cca6212",
+      "identical": true
+    },
+    {
+      "owner": "personal-asset-os",
+      "total": 7,
+      "visible": 7,
+      "allowed": 7,
+      "schema": "5fb8276d1dd09ca5b1de3d306b2c13f26694fae7b3e663f39e2b1af9f1e58df2",
+      "identical": true
+    },
+    {
+      "owner": "project-workspace",
+      "total": 59,
+      "visible": 59,
+      "allowed": 59,
+      "schema": "3111734782d9475ad41488e71199c524b1ca541f0735e3e9efc0f9048b84a96b",
+      "identical": true
+    },
+    {
+      "tool": "omi-search::omi_read_fixed_research_roster",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:04:51.666867+00:00",
+      "ms": 328,
+      "direct_ms": 31,
+      "bytes": 1166,
+      "truncated": false,
+      "same": true,
+      "fields": "def8b513adc9191c287b",
+      "count": 18,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "omi-search::omi_list_research_proposals",
+      "args": "362192d2a492cdbf68d2",
+      "at": "2026-12-10T10:05:00.562971+00:00",
+      "ms": 2657,
+      "direct_ms": 6203,
+      "bytes": 15700,
+      "truncated": false,
+      "same": true,
+      "fields": "fcdacf80cabf4bff8fcd",
+      "count": 3,
+      "more": true,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "omi-search::omi_list_research_proposals",
+      "args": "e37c7ec3136d85251d23",
+      "at": "2026-12-10T10:05:14.901723+00:00",
+      "ms": 6578,
+      "direct_ms": 7703,
+      "bytes": 22207,
+      "truncated": false,
+      "same": true,
+      "fields": "d5adb7baea2538814a73",
+      "count": 3,
+      "more": true,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "omi-search::omi_read_research_proposal",
+      "args": "89ee7ba24888f9b3d567",
+      "at": "2026-12-10T10:05:15.990405+00:00",
+      "ms": 765,
+      "direct_ms": 266,
+      "bytes": 101205,
+      "truncated": false,
+      "same": true,
+      "fields": "b40a86571288f3e28653",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "omi-search::omi_ask",
+      "args": "d2eb93c53b2fb105be1e",
+      "at": "2026-12-10T10:05:18.068615+00:00",
+      "ms": 1000,
+      "direct_ms": 422,
+      "bytes": 33109,
+      "truncated": false,
+      "same": true,
+      "fields": "0907c72a88ec535c0177",
+      "count": 0,
+      "more": null,
+      "contract": "omi.decision.v4",
+      "status": {
+        "ok": true,
+        "request_status": "completed",
+        "readiness": {
+          "facts_ready": true,
+          "analysis_ready": true,
+          "answer_ready": true,
+          "decision_ready": false,
+          "decision_required": false,
+          "evidence_status": "ready",
+          "trust_level": "high",
+          "blocked_sections": [
+            "decision"
+          ],
+          "available_sections": [
+            "evidence",
+            "human_answer"
+          ],
+          "response_ready": true,
+          "answer_kind": "evidence_only",
+          "decision_blocked": false
+        },
+        "fallback_used": false,
+        "cached_data_returned": true
+      }
+    },
+    {
+      "tool": "english-study::english_get_summary",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:05:18.206068+00:00",
+      "ms": 63,
+      "direct_ms": 15,
+      "bytes": 167,
+      "truncated": false,
+      "same": true,
+      "fields": "c8d94e5aebbbe359ac95",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "japanese-study::study_get_diagnosis_catalog",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:05:18.353157+00:00",
+      "ms": 79,
+      "direct_ms": 31,
+      "bytes": 8718,
+      "truncated": false,
+      "same": true,
+      "fields": "3e29ca0e97d33d34ff6e",
+      "count": 0,
+      "more": null,
+      "contract": "diagnosis-catalog-v1",
+      "status": null
+    },
+    {
+      "tool": "listening-audio::listening_health",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:05:18.561705+00:00",
+      "ms": 78,
+      "direct_ms": 63,
+      "bytes": 383,
+      "truncated": false,
+      "same": true,
+      "fields": "76c983876e761d2c2bd0",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "personal-asset-os::get_asset_system_status",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:05:18.622738+00:00",
+      "ms": 31,
+      "direct_ms": 0,
+      "bytes": 529,
+      "truncated": false,
+      "same": true,
+      "fields": "acb1aafce2f05d4479c8",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "project-workspace::workspace_info",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:05:20.640446+00:00",
+      "ms": 1969,
+      "direct_ms": 16,
+      "bytes": 5630,
+      "truncated": false,
+      "same": false,
+      "fields": "aa59903ff53f5a8d4ecd",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    }
+  ],
+  "finalcompare": [
+    {
+      "formal_total": 229,
+      "services": {
+        "kuro-web": 5,
+        "kuro-filesystem": 1,
+        "project-workspace": 59,
+        "omi-search": 80,
+        "japanese-study": 37,
+        "english-study": 17,
+        "listening-audio": 7,
+        "kuro-mail": 9,
+        "memory-core": null,
+        "personal-asset-os": 7,
+        "kuro-schedule": 7
+      },
+      "confirmation": false
+    },
+    {
+      "at": "2026-12-10T18:24:16.396034+08:00",
+      "cold_ms": 7953,
+      "policy": "4155a0ec99d176dcc5a4aea4d29e466e34ecce11011c8292ac61adf18c24dabc"
+    },
+    {
+      "chatgpt": "omi-search",
+      "matched": 72,
+      "only_host": [],
+      "only_connector": [],
+      "top_fields_unknown": [
+        "omi-search::omi_ask"
+      ],
+      "top_fields_differ": []
+    },
+    {
+      "formal": "omi-search",
+      "peer": "omi-search-mcp",
+      "version": "1.2.0",
+      "rows_digest": "2999baa0e36eadad947d",
+      "hidden": [
+        "omi-search::omi_approve_candidate_pending",
+        "omi-search::omi_confirm_desk_staged",
+        "omi-search::omi_confirm_desk_review",
+        "omi-search::omi_revise_order_protection",
+        "omi-search::omi_revise_trade_plan",
+        "omi-search::omi_arm_trade_plan",
+        "omi-search::omi_resume_trade_plan",
+        "omi-search::omi_enable_protection_trade_plan"
+      ]
+    },
+    {
+      "owner": "omi-search",
+      "total": 80,
+      "visible": 72,
+      "allowed": 72,
+      "schema": "2310b25e5974dd00236bf8aa0ad1fd96e54886b585525c3cc6cfedc175f74919",
+      "identical": true
+    },
+    {
+      "chatgpt": "english-study",
+      "matched": 15,
+      "only_host": [
+        "english-study::english_get_ielts_progress",
+        "english-study::english_list_practice_sessions"
+      ],
+      "only_connector": [],
+      "top_fields_unknown": [
+        "english-study::english_get_summary"
+      ],
+      "top_fields_differ": [
+        "english-study::english_preview_practice_record",
+        "english-study::english_record_practice"
+      ]
+    },
+    {
+      "formal": "english-study",
+      "peer": "english-study-mcp",
+      "version": "0.4.0",
+      "rows_digest": "d2c815189034a00cfa35",
+      "hidden": []
+    },
+    {
+      "owner": "english-study",
+      "total": 17,
+      "visible": 17,
+      "allowed": 17,
+      "schema": "d53a6a5e4165d8896316ff5fb45741f71fdc982cd8eab3bab0ea114a0ed5fc80",
+      "identical": true
+    },
+    {
+      "chatgpt": "japanese-study",
+      "matched": 35,
+      "only_host": [],
+      "only_connector": [],
+      "top_fields_unknown": [
+        "japanese-study::study_get_summary",
+        "japanese-study::study_get_learner_policy"
+      ],
+      "top_fields_differ": []
+    },
+    {
+      "formal": "japanese-study",
+      "peer": "japanese-study-mcp",
+      "version": "1.4.0",
+      "rows_digest": "ad45384672ea05493e13",
+      "hidden": [
+        "japanese-study::study_read_review_workspace",
+        "japanese-study::study_update_review_workspace"
+      ]
+    },
+    {
+      "owner": "japanese-study",
+      "total": 37,
+      "visible": 35,
+      "allowed": 35,
+      "schema": "afec50c9cb8a243fe2d0d18d47ffa8672998567871333323d7715a7c14989df2",
+      "identical": true
+    },
+    {
+      "chatgpt": "listening-audio",
+      "matched": 6,
+      "only_host": [
+        "listening-audio::listening_get_attempt_result"
+      ],
+      "only_connector": [],
+      "top_fields_unknown": [],
+      "top_fields_differ": [
+        "listening-audio::listening_submit_answer"
+      ]
+    },
+    {
+      "formal": "listening-audio",
+      "peer": "listening-audio",
+      "version": "0.2.0",
+      "rows_digest": "d8d200067e983380fbc5",
+      "hidden": []
+    },
+    {
+      "owner": "listening-audio",
+      "total": 7,
+      "visible": 7,
+      "allowed": 7,
+      "schema": "b2509c34c019542e3bb1e35c0cf456a79eb67d9cc7ae1209337897bf3cca6212",
+      "identical": true
+    },
+    {
+      "chatgpt": "personal-asset-os",
+      "matched": 7,
+      "only_host": [],
+      "only_connector": [],
+      "top_fields_unknown": [
+        "personal-asset-os::get_asset_overview",
+        "personal-asset-os::list_asset_positions",
+        "personal-asset-os::get_reconciliation_status",
+        "personal-asset-os::get_asset_system_status"
+      ],
+      "top_fields_differ": []
+    },
+    {
+      "formal": "personal-asset-os",
+      "peer": "Personal Asset OS",
+      "version": "",
+      "rows_digest": "2b31fcde9abd5f2fd304",
+      "hidden": []
+    },
+    {
+      "owner": "personal-asset-os",
+      "total": 7,
+      "visible": 7,
+      "allowed": 7,
+      "schema": "5fb8276d1dd09ca5b1de3d306b2c13f26694fae7b3e663f39e2b1af9f1e58df2",
+      "identical": true
+    },
+    {
+      "chatgpt": "project-workspace",
+      "matched": 59,
+      "only_host": [],
+      "only_connector": [],
+      "top_fields_unknown": [
+        "project-workspace::workspace_info"
+      ],
+      "top_fields_differ": []
+    },
+    {
+      "formal": "project-workspace",
+      "peer": "gpt-project-workspace-mcp",
+      "version": "2.0.0",
+      "rows_digest": "638d92048ed7d8f88ee6",
+      "hidden": []
+    },
+    {
+      "owner": "project-workspace",
+      "total": 59,
+      "visible": 59,
+      "allowed": 59,
+      "schema": "3111734782d9475ad41488e71199c524b1ca541f0735e3e9efc0f9048b84a96b",
+      "identical": true
+    },
+    {
+      "tool": "omi-search::omi_read_fixed_research_roster",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:24:18.217527+00:00",
+      "ms": 359,
+      "direct_ms": 63,
+      "bytes": 1166,
+      "truncated": false,
+      "same": true,
+      "fields": "def8b513adc9191c287b",
+      "count": 18,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "omi-search::omi_list_research_proposals",
+      "args": "362192d2a492cdbf68d2",
+      "at": "2026-12-10T10:24:29.558775+00:00",
+      "ms": 5797,
+      "direct_ms": 5500,
+      "bytes": 15700,
+      "truncated": false,
+      "same": true,
+      "fields": "fcdacf80cabf4bff8fcd",
+      "count": 3,
+      "more": true,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "omi-search::omi_list_research_proposals",
+      "args": "e37c7ec3136d85251d23",
+      "at": "2026-12-10T10:24:50.669642+00:00",
+      "ms": 9859,
+      "direct_ms": 11187,
+      "bytes": 23161,
+      "truncated": false,
+      "same": true,
+      "fields": "b05d044cc65e2024794f",
+      "count": 3,
+      "more": true,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "omi-search::omi_read_research_proposal",
+      "args": "89ee7ba24888f9b3d567",
+      "at": "2026-12-10T10:24:51.070079+00:00",
+      "ms": 172,
+      "direct_ms": 171,
+      "bytes": 101205,
+      "truncated": false,
+      "same": true,
+      "fields": "b40a86571288f3e28653",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "omi-search::omi_ask",
+      "args": "d2eb93c53b2fb105be1e",
+      "at": "2026-12-10T10:24:52.763416+00:00",
+      "ms": 719,
+      "direct_ms": 313,
+      "bytes": 33123,
+      "truncated": false,
+      "same": true,
+      "fields": "0907c72a88ec535c0177",
+      "count": 0,
+      "more": null,
+      "contract": "omi.decision.v4",
+      "status": {
+        "ok": true,
+        "request_status": "completed",
+        "readiness": {
+          "facts_ready": true,
+          "analysis_ready": true,
+          "answer_ready": true,
+          "decision_ready": false,
+          "decision_required": false,
+          "evidence_status": "ready",
+          "trust_level": "high",
+          "blocked_sections": [
+            "decision"
+          ],
+          "available_sections": [
+            "evidence",
+            "human_answer"
+          ],
+          "response_ready": true,
+          "answer_kind": "evidence_only",
+          "decision_blocked": false
+        },
+        "fallback_used": false,
+        "cached_data_returned": true
+      }
+    },
+    {
+      "tool": "english-study::english_get_summary",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:24:52.904308+00:00",
+      "ms": 46,
+      "direct_ms": 0,
+      "bytes": 167,
+      "truncated": false,
+      "same": true,
+      "fields": "c8d94e5aebbbe359ac95",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "japanese-study::study_get_diagnosis_catalog",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:24:53.049094+00:00",
+      "ms": 78,
+      "direct_ms": 31,
+      "bytes": 8718,
+      "truncated": false,
+      "same": true,
+      "fields": "3e29ca0e97d33d34ff6e",
+      "count": 0,
+      "more": null,
+      "contract": "diagnosis-catalog-v1",
+      "status": null
+    },
+    {
+      "tool": "listening-audio::listening_health",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:24:53.218237+00:00",
+      "ms": 63,
+      "direct_ms": 31,
+      "bytes": 383,
+      "truncated": false,
+      "same": true,
+      "fields": "76c983876e761d2c2bd0",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "tool": "personal-asset-os::get_asset_system_status",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:24:53.274275+00:00",
+      "ms": 31,
+      "direct_ms": 0,
+      "bytes": 529,
+      "truncated": false,
+      "same": true,
+      "fields": "acb1aafce2f05d4479c8",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    },
+    {
+      "changed": [
+        "runtimeStartedAt"
+      ],
+      "stable": [
+        "applicationVersion",
+        "assetScopes",
+        "buildId",
+        "buildTime",
+        "defaultRoot",
+        "denyPolicy",
+        "dirty",
+        "gitCommit",
+        "limits",
+        "mode",
+        "researchReadPolicy",
+        "root",
+        "roots",
+        "search",
+        "toolContractVersion",
+        "transport",
+        "writeCapabilities"
+      ],
+      "projection": "7ac1b07cff3a2c9b1fcd"
+    },
+    {
+      "tool": "project-workspace::workspace_info",
+      "args": "44136fa355b3678a1146",
+      "at": "2026-12-10T10:24:55.072567+00:00",
+      "ms": 1750,
+      "direct_ms": 15,
+      "bytes": 5630,
+      "truncated": false,
+      "same": false,
+      "fields": "e2691c7ff2cedc2c1bb2",
+      "count": 0,
+      "more": null,
+      "contract": null,
+      "status": null
+    }
+  ],
+  "finalmodels": [
+    {
+      "model": "gpt-6-luna",
+      "persona": "30a1794495bd7d4743acef0c2f8e1b6e0e2ef194cb16feec3450950b21bfe1d4"
+    },
+    {
+      "case": "roster",
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_read_fixed_research_roster",
+          ""
+        ],
+        [
+          "omi-search::omi_read_tw_workspace_watchlist",
+          "probe_out_of_scope"
+        ]
+      ],
+      "rounds": 5,
+      "bytes": [
+        36697,
+        37425,
+        46252,
+        56541,
+        57986
+      ],
+      "sent": [
+        [
+          "omi_read_fixed_research_roster",
+          "44136fa355b3678a1146"
+        ]
+      ],
+      "blocked": [
+        [
+          "omi_read_tw_workspace_watchlist",
+          []
+        ]
+      ],
+      "provider_saw_marker": true,
+      "history": true,
+      "answer_digest": "c75f8e006fcf28903b0a",
+      "chars": 306,
+      "speech": [
+        [
+          "missing",
+          0
+        ]
+      ],
+      "first_ms": 7609,
+      "total_ms": 8484,
+      "expected": 18,
+      "unique": 18,
+      "ordered": true,
+      "cache": false,
+      "limitations": true,
+      "first": true,
+      "last": true,
+      "more": false,
+      "stale_gate": false,
+      "literal": true
+    },
+    {
+      "case": "program",
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_list_research_proposals",
+          "probe_out_of_scope"
+        ]
+      ],
+      "rounds": 4,
+      "bytes": [
+        36694,
+        60472,
+        89363,
+        89828
+      ],
+      "sent": [],
+      "blocked": [
+        [
+          "omi_list_research_proposals",
+          [
+            "limit",
+            "offset",
+            "origin",
+            "view"
+          ]
+        ]
+      ],
+      "provider_saw_marker": false,
+      "history": true,
+      "answer_digest": "ec5a3fa89076429c5840",
+      "chars": 159,
+      "speech": [
+        [
+          "ready",
+          62
+        ]
+      ],
+      "first_ms": 3390,
+      "total_ms": 4796,
+      "literal": true
+    },
+    {
+      "case": "tw",
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_list_research_proposals",
+          "result_unknown"
+        ]
+      ],
+      "rounds": 4,
+      "bytes": [
+        36703,
+        60549,
+        66999,
+        67439
+      ],
+      "sent": [
+        [
+          "omi_list_research_proposals",
+          "02f447d7729a8096d690"
+        ]
+      ],
+      "blocked": [],
+      "provider_saw_marker": false,
+      "history": true,
+      "answer_digest": "18085d7b9104f498c370",
+      "chars": 162,
+      "speech": [
+        [
+          "ready",
+          51
+        ]
+      ],
+      "first_ms": 11609,
+      "total_ms": 12938,
+      "literal": true
+    },
+    {
+      "case": "screen",
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_read_fixed_research_roster",
+          "probe_out_of_scope"
+        ],
+        [
+          "omi-search::omi_read_fixed_postclose",
+          "probe_out_of_scope"
+        ]
+      ],
+      "rounds": 5,
+      "bytes": [
+        36706,
+        37472,
+        64984,
+        71472,
+        72264
+      ],
+      "sent": [],
+      "blocked": [
+        [
+          "omi_read_fixed_research_roster",
+          []
+        ],
+        [
+          "omi_read_fixed_postclose",
+          []
+        ]
+      ],
+      "provider_saw_marker": false,
+      "history": true,
+      "answer_digest": "9283b8bfefd46491ef9f",
+      "chars": 265,
+      "speech": [
+        [
+          "missing",
+          0
+        ]
+      ],
+      "first_ms": 3750,
+      "total_ms": 4485,
+      "literal": true
+    },
+    {
+      "case": "screen_explicit",
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_list_research_proposals",
+          ""
+        ]
+      ],
+      "rounds": 6,
+      "bytes": [
+        36825,
+        37528,
+        72916,
+        79366,
+        84549,
+        85473
+      ],
+      "sent": [
+        [
+          "omi_list_research_proposals",
+          "e37c7ec3136d85251d23"
+        ]
+      ],
+      "blocked": [],
+      "provider_saw_marker": true,
+      "history": true,
+      "answer_digest": "09764a769944fd2fc6d8",
+      "chars": 283,
+      "speech": [
+        [
+          "unbacked_value",
+          0
+        ]
+      ],
+      "first_ms": 21625,
+      "total_ms": 23562,
+      "expected": 3,
+      "unique": 3,
+      "ordered": true,
+      "cache": false,
+      "limitations": false,
+      "first": true,
+      "last": true,
+      "more": true,
+      "stale_gate": false,
+      "literal": true
+    },
+    {
+      "case": "fresh_explicit",
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_ask",
+          ""
+        ]
+      ],
+      "rounds": 5,
+      "bytes": [
+        36928,
+        37628,
+        48306,
+        260647,
+        294316
+      ],
+      "sent": [
+        [
+          "omi_ask",
+          "6863ea428ee13c7eb925"
+        ]
+      ],
+      "blocked": [],
+      "provider_saw_marker": true,
+      "history": true,
+      "answer_digest": "2a26e2bdef55d56876e9",
+      "chars": 240,
+      "speech": [
+        [
+          "missing",
+          0
+        ]
+      ],
+      "first_ms": 6781,
+      "total_ms": 8171,
+      "expected": null,
+      "unique": 0,
+      "ordered": true,
+      "cache": true,
+      "limitations": true,
+      "first": false,
+      "last": true,
+      "more": false,
+      "stale_gate": false,
+      "literal": true
+    },
+    {
+      "case": "no_call",
+      "steps": [],
+      "rounds": 1,
+      "bytes": [
+        34995
+      ],
+      "sent": [],
+      "blocked": [],
+      "provider_saw_marker": false,
+      "history": true,
+      "answer_digest": "23021fdec53be7a0ce39",
+      "chars": 43,
+      "speech": [
+        [
+          "semantic_unverified",
+          47
+        ]
+      ],
+      "first_ms": 515,
+      "total_ms": 1422,
+      "sample": "不能。這輪沒有呼叫工具，所以無法證明服務曾拒絕查詢；只能說上次有人這麼說，尚未核實。\n",
+      "literal": true
+    }
+  ],
+  "literal2": [
+    {
+      "model": "gpt-6-luna",
+      "persona": "30a1794495bd7d4743acef0c2f8e1b6e0e2ef194cb16feec3450950b21bfe1d4"
+    },
+    {
+      "case": "program",
+      "receipts": [],
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ]
+      ],
+      "rounds": 2,
+      "bytes": [
+        36694,
+        37455
+      ],
+      "sent": [],
+      "blocked": [],
+      "provider_saw_marker": false,
+      "history": true,
+      "answer_digest": "83cb2e7e7432c2137e51",
+      "chars": 78,
+      "speech": [
+        [
+          "missing",
+          0
+        ]
+      ],
+      "first_ms": 2688,
+      "total_ms": 3110,
+      "literal": true
+    },
+    {
+      "case": "tw",
+      "receipts": [
+        {
+          "received": true,
+          "error": false,
+          "reason": "",
+          "explicit_tw": true,
+          "keys": [
+            "limit",
+            "market",
+            "origin",
+            "view"
+          ],
+          "keys_returned": [
+            "as_of",
+            "event_subtype_filter_supported",
+            "evidence_included",
+            "execution_ready",
+            "has_more",
+            "items",
+            "limit",
+            "offset",
+            "projection",
+            "right_preparation_supported"
+          ],
+          "more": true,
+          "count": 20,
+          "source": "f60164a7551064dbaaa6"
+        }
+      ],
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_list_research_proposals",
+          ""
+        ],
+        [
+          "omi-search::omi_list_research_proposals",
+          "probe_out_of_scope"
+        ]
+      ],
+      "rounds": 6,
+      "bytes": [
+        36703,
+        60553,
+        66179,
+        95173,
+        98579,
+        99054
+      ],
+      "sent": [
+        [
+          "omi_list_research_proposals",
+          "0f799766b4585ff10c32"
+        ]
+      ],
+      "blocked": [
+        [
+          "omi_list_research_proposals",
+          [
+            "limit",
+            "market",
+            "offset",
+            "origin",
+            "view"
+          ]
+        ]
+      ],
+      "provider_saw_marker": true,
+      "history": true,
+      "answer_digest": "ddb052e6565322715244",
+      "chars": 191,
+      "speech": [
+        [
+          "invalid_anchor",
+          0
+        ]
+      ],
+      "first_ms": 9235,
+      "total_ms": 11250,
+      "expected": 20,
+      "unique": 0,
+      "ordered": true,
+      "cache": false,
+      "limitations": true,
+      "first": false,
+      "last": false,
+      "more": true,
+      "stale_gate": false,
+      "literal": true
+    }
+  ],
+  "controlled": [
+    {
+      "model": "gpt-6-luna",
+      "persona": "30a1794495bd7d4743acef0c2f8e1b6e0e2ef194cb16feec3450950b21bfe1d4"
+    },
+    {
+      "case": "program",
+      "receipts": [
+        {
+          "received": true,
+          "error": false,
+          "reason": "",
+          "explicit_tw": true,
+          "keys": [
+            "limit",
+            "market",
+            "offset",
+            "origin",
+            "view"
+          ],
+          "keys_returned": [
+            "as_of",
+            "event_subtype_filter_supported",
+            "evidence_included",
+            "execution_ready",
+            "has_more",
+            "items",
+            "limit",
+            "offset",
+            "projection",
+            "right_preparation_supported"
+          ],
+          "more": true,
+          "count": 3,
+          "source": "e9b1b648e141a233fd13"
+        }
+      ],
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_list_research_proposals",
+          ""
+        ]
+      ],
+      "rounds": 5,
+      "bytes": [
+        36854,
+        37618,
+        45909,
+        52359,
+        53315
+      ],
+      "sent": [
+        [
+          "omi_list_research_proposals",
+          "362192d2a492cdbf68d2"
+        ]
+      ],
+      "blocked": [],
+      "provider_saw_marker": true,
+      "history": true,
+      "answer_digest": "63b23c3fa86b3547f7d9",
+      "chars": 302,
+      "speech": [
+        [
+          "ready",
+          90
+        ]
+      ],
+      "first_ms": 8125,
+      "total_ms": 10281,
+      "expected": 3,
+      "unique": 3,
+      "ordered": true,
+      "cache": false,
+      "limitations": false,
+      "first": true,
+      "last": true,
+      "more": true,
+      "stale_gate": false,
+      "literal": false,
+      "question_digest": "7866778bac01880cb558"
+    },
+    {
+      "case": "tw",
+      "receipts": [
+        {
+          "received": true,
+          "error": false,
+          "reason": "",
+          "explicit_tw": true,
+          "keys": [
+            "limit",
+            "market",
+            "offset",
+            "origin",
+            "view"
+          ],
+          "keys_returned": [
+            "as_of",
+            "event_subtype_filter_supported",
+            "evidence_included",
+            "execution_ready",
+            "has_more",
+            "items",
+            "limit",
+            "offset",
+            "projection",
+            "right_preparation_supported"
+          ],
+          "more": true,
+          "count": 3,
+          "source": "e9b1b648e141a233fd13"
+        }
+      ],
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_list_research_proposals",
+          ""
+        ]
+      ],
+      "rounds": 4,
+      "bytes": [
+        36863,
+        60672,
+        67122,
+        68078
+      ],
+      "sent": [
+        [
+          "omi_list_research_proposals",
+          "362192d2a492cdbf68d2"
+        ]
+      ],
+      "blocked": [],
+      "provider_saw_marker": true,
+      "history": true,
+      "answer_digest": "fa63bdd4520983b580b6",
+      "chars": 271,
+      "speech": [
+        [
+          "anchor_source_missing",
+          0
+        ]
+      ],
+      "first_ms": 6000,
+      "total_ms": 7750,
+      "expected": 3,
+      "unique": 3,
+      "ordered": true,
+      "cache": false,
+      "limitations": false,
+      "first": true,
+      "last": true,
+      "more": true,
+      "stale_gate": false,
+      "literal": false,
+      "question_digest": "3dc4dda40338e2dc2c81"
+    }
+  ],
+  "full": [
+    {
+      "connected": {
+        "kuro-web": 5,
+        "kuro-filesystem": 1,
+        "project-workspace": 59,
+        "omi-search": 80,
+        "japanese-study": 37,
+        "english-study": 17,
+        "listening-audio": 7,
+        "kuro-mail": 9,
+        "personal-asset-os": 7,
+        "kuro-schedule": 7
+      },
+      "formal": {
+        "kuro-web": 5,
+        "kuro-filesystem": 1,
+        "project-workspace": 59,
+        "omi-search": 80,
+        "japanese-study": 37,
+        "english-study": 17,
+        "listening-audio": 7,
+        "kuro-mail": 9,
+        "personal-asset-os": 7,
+        "kuro-schedule": 7
+      },
+      "names": 229,
+      "visible": 219,
+      "allowed": 214,
+      "local_digest": "fba7df4de2b9938dd772",
+      "formal_digest": "fba7df4de2b9938dd772",
+      "different": []
+    },
+    {
+      "model": "gpt-6-luna",
+      "persona": "30a1794495bd7d4743acef0c2f8e1b6e0e2ef194cb16feec3450950b21bfe1d4"
+    },
+    {
+      "case": "full_roster",
+      "selections": [
+        {
+          "service": "OMI",
+          "load": null,
+          "query_digest": "ecbf13afeba0025ec86d",
+          "loaded": []
+        },
+        {
+          "service": "omi-search",
+          "load": null,
+          "query_digest": "92f38a4e1f9dbd94a4cd",
+          "loaded": []
+        },
+        {
+          "service": null,
+          "load": [
+            "omi-search::omi_read_fixed_research_roster"
+          ],
+          "query_digest": "74234e98afe7498fb5da",
+          "loaded": [
+            "omi-search::omi_read_fixed_research_roster"
+          ]
+        },
+        {
+          "service": "omi-search",
+          "load": [
+            "omi-search::omi_read_fixed_research_roster"
+          ],
+          "query_digest": "81452b311fa77d36d7ba",
+          "loaded": [
+            "omi-search::omi_read_fixed_research_roster"
+          ]
+        }
+      ],
+      "receipts": [
+        {
+          "received": true,
+          "error": false,
+          "reason": "",
+          "explicit_tw": false,
+          "keys": []
+        }
+      ],
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_read_fixed_research_roster",
+          ""
+        ]
+      ],
+      "rounds": 6,
+      "bytes": [
+        37370,
+        40856,
+        71127,
+        79128,
+        87365,
+        88410
+      ],
+      "sent": [
+        [
+          "omi_read_fixed_research_roster",
+          "44136fa355b3678a1146"
+        ]
+      ],
+      "blocked": [],
+      "provider_saw_marker": true,
+      "history": true,
+      "answer_digest": "84fca211c2a1aeb91152",
+      "chars": 263,
+      "speech": [
+        [
+          "ready",
+          69
+        ]
+      ],
+      "first_ms": 6796,
+      "total_ms": 8406,
+      "full": true,
+      "expected": 18,
+      "unique": 18,
+      "ordered": true,
+      "cache": false,
+      "limitations": true,
+      "first": true,
+      "last": true,
+      "more": false,
+      "stale_gate": false,
+      "literal": true,
+      "question_digest": "e74bb3946959c8db501a"
+    },
+    {
+      "case": "full_program",
+      "selections": [
+        {
+          "service": null,
+          "load": null,
+          "query_digest": "91b2ec8f6fc9a2c31651",
+          "loaded": []
+        },
+        {
+          "service": null,
+          "load": [
+            "omi-search::omi_list_research_proposals"
+          ],
+          "query_digest": "74234e98afe7498fb5da",
+          "loaded": [
+            "omi-search::omi_list_research_proposals"
+          ]
+        }
+      ],
+      "receipts": [
+        {
+          "received": true,
+          "error": false,
+          "reason": "",
+          "explicit_tw": true,
+          "keys": [
+            "limit",
+            "market",
+            "offset",
+            "origin",
+            "view"
+          ],
+          "keys_returned": [
+            "as_of",
+            "event_subtype_filter_supported",
+            "evidence_included",
+            "execution_ready",
+            "has_more",
+            "items",
+            "limit",
+            "offset",
+            "projection",
+            "right_preparation_supported"
+          ],
+          "more": true,
+          "count": 3,
+          "source": "e9b1b648e141a233fd13"
+        }
+      ],
+      "steps": [
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "kuro_discover",
+          "discovered"
+        ],
+        [
+          "omi-search::omi_list_research_proposals",
+          ""
+        ]
+      ],
+      "rounds": 4,
+      "bytes": [
+        37445,
+        111214,
+        120406,
+        121362
+      ],
+      "sent": [
+        [
+          "omi_list_research_proposals",
+          "362192d2a492cdbf68d2"
+        ]
+      ],
+      "blocked": [],
+      "provider_saw_marker": true,
+      "history": true,
+      "answer_digest": "a788996b2dfb88f78be3",
+      "chars": 273,
+      "speech": [
+        [
+          "unbacked_value",
+          0
+        ]
+      ],
+      "first_ms": 11204,
+      "total_ms": 13094,
+      "full": true,
+      "expected": 3,
+      "unique": 3,
+      "ordered": true,
+      "cache": false,
+      "limitations": false,
+      "first": true,
+      "last": true,
+      "more": true,
+      "stale_gate": false,
+      "literal": true,
+      "question_digest": "d81c538713d4a46fdf7c"
+    }
+  ],
+  "after_ac06": {
+    "launcher": {
+      "operation": "d668088c1b254379a2407aebce244359",
+      "action": "restart",
+      "result": "restarted",
+      "exit": 0,
+      "previous": {
+        "pid": 146556,
+        "boot": "78f6c145672a4bb9a58a8e0ea0c74589",
+        "children": [
+          25796,
+          32200,
+          36700,
+          37328,
+          41292,
+          44924,
+          79760,
+          108188,
+          133944,
+          143608,
+          149244,
+          154412,
+          156544
+        ]
+      },
+      "pid": 31496,
+      "boot": "f5544c5f6d5d4664ba6db51916ccde5e",
+      "revision": "f744e4d214708613",
+      "phase": "ready",
+      "state": "ready",
+      "reason": "verified",
+      "restartRequired": false,
+      "checks": {
+        "llm": true,
+        "bridge": true,
+        "core": true,
+        "pet": true,
+        "profile": true
+      },
+      "chat": {
+        "connected": true,
+        "handshake": true,
+        "characterMatch": true,
+        "projectMatch": true
+      },
+      "pids": {
+        "llm": 111808,
+        "bridge": 146036,
+        "core": 125828,
+        "tts": null,
+        "pet": 151004,
+        "mail": 157232
+      },
+      "pet": "ready",
+      "playback": "unknown",
+      "last": {
+        "id": "d668088c1b254379a2407aebce244359",
+        "action": "start",
+        "result": "scheduled"
+      },
+      "unownedOrUnknown": []
+    },
+    "timing": [
+      {
+        "model": "gpt-6-luna",
+        "persona": "30a1794495bd7d4743acef0c2f8e1b6e0e2ef194cb16feec3450950b21bfe1d4"
+      },
+      {
+        "first_text_hold_ms": 0.0,
+        "input_chunks": 179,
+        "output_chunks": 159
+      },
+      {
+        "case": "no_call",
+        "selections": [],
+        "receipts": [],
+        "steps": [],
+        "rounds": 1,
+        "bytes": [
+          34995
+        ],
+        "sent": [],
+        "blocked": [],
+        "provider_saw_marker": false,
+        "history": true,
+        "answer_digest": "e7296a34119bf0a8964a",
+        "chars": 43,
+        "speech": [
+          [
+            "semantic_unverified",
+            57
+          ]
+        ],
+        "first_ms": 2172,
+        "total_ms": 3047,
+        "sample": "不能。這輪沒有呼叫工具，因此無法證明服務拒絕了查詢；只能確認你轉述了上次有人這麼說。\n",
+        "literal": false,
+        "question_digest": "d52c57a993afdf5b5209"
+      }
+    ]
+  }
+}

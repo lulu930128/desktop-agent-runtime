@@ -16,10 +16,130 @@ from loguru import logger
 
 from .character_memory_repository import CharacterMemoryRepository
 from .character_memory_retriever import clean_text, estimate_tokens, keyword_terms, query_terms, query_cutoff, suppressed_turn_ids
-from .chat_history_manager import _get_safe_history_path
-from .character_memory_repository import store_lock
-from .history_transcript import recover_locked
-from .history_lifecycle import recover as recover_pair
+from .chat_history_manager import _event_row, _get_safe_history_path
+from .history_transcript import order, stamp as source_stamp
+from .history_lifecycle import locked
+
+
+_TIMELINE_FORMAT = 2
+_PAGE_SIZE = 120
+
+
+def _versions(path):
+    events = path.with_suffix(".events.jsonl")
+    if path.is_symlink() or path.parent.is_symlink() or events.is_symlink():
+        raise ValueError("History redirects")
+    return source_stamp(path.stat()), source_stamp(events.stat()) if events.is_file() else None
+
+
+def _view_row(row, kind, ordinal):
+    # Keep only what the page can display. Never index hidden tool detail.
+    identity = row.get("id" if kind else "message_id") or f"{kind}:{ordinal}"
+    if kind:
+        row = _event_row(row)
+    content = row.get("content", "")
+    display = json.dumps((row.get("role"), row.get("timestamp"), content),
+                         ensure_ascii=False, separators=(",", ":"))
+    return order(row), kind, ordinal, str(identity), str(content).casefold(), display
+
+
+def _messages(raw):
+    messages = json.loads(raw)
+    if not isinstance(messages, list) or not all(isinstance(r, dict) for r in messages):
+        raise ValueError("Invalid History source")
+    for ordinal, row in enumerate(r for r in messages if r.get("role") != "metadata"):
+        if row.get("role") not in {"system", "episode"}:
+            yield _view_row(row, 0, ordinal)
+
+
+def _event_delta(raw, old):
+    if old is not None:
+        previous = json.loads(old["event_stamp"])
+        size = previous[-1] if previous else 0
+        if (size <= len(raw) and (not size or raw[size-1:size] == b"\n" or raw[size:size+1] == b"\n")
+                and hashlib.sha256(memoryview(raw)[:size]).hexdigest() == old["event_digest"]):
+            return raw[size:], old["event_count"]
+    return raw, 0
+
+
+def _events(raw, start):
+    lines = (line for line in raw.split(b"\n") if line.strip())
+    for ordinal, line in enumerate(lines, start):
+        event = json.loads(line)
+        if not isinstance(event, dict):
+            raise ValueError("Invalid history event")
+        yield _view_row(event, 1, ordinal)
+
+
+def _page_keys(conn, source, earliest=None):
+    """One seek key per page from the oldest end; repair only the affected suffix."""
+    anchor = None
+    if earliest is not None:
+        anchor = conn.execute(
+            "SELECT n,instant,kind,ordinal FROM timeline_keys WHERE source=? "
+            "AND (instant,kind,ordinal)<(?,?,?) ORDER BY n DESC LIMIT 1", (source, *earliest)).fetchone()
+    start = anchor[0] if anchor else 0
+    conn.execute("DELETE FROM timeline_keys WHERE source=? AND n>=?", (source, start))
+    condition = " AND (instant,kind,ordinal)>=(?,?,?)" if anchor else ""
+    conn.execute(f"""
+        INSERT INTO timeline_keys
+        SELECT ?,?+n,instant,kind,ordinal FROM (
+            SELECT row_number() OVER (ORDER BY instant,kind,ordinal)-1 AS n,instant,kind,ordinal
+            FROM timeline_rows WHERE source=? {condition}
+        ) WHERE n % ? = 0
+    """, (source, start, source, *(anchor[1:] if anchor else ()), _PAGE_SIZE))
+
+
+def _select_page(conn, scope, page, digest, needle):
+    source, count = scope["id"], scope["visible"]
+    total = count
+    if needle:
+        actual, total = conn.execute(
+            "SELECT count(*),count(CASE WHEN instr(folded,?) THEN 1 END) FROM timeline_rows WHERE source=?",
+            (needle, source)).fetchone()
+        if actual != count:
+            raise ValueError("Incomplete history projection")
+    last = max(0, (total - 1) // _PAGE_SIZE)
+    page = last if page == -1 else min(last, page)
+    end = total - page * _PAGE_SIZE
+    start = max(0, end - _PAGE_SIZE)
+    if needle:
+        # Compute source positions before filtering. instr preserves literal
+        # punctuation, short words and Python casefold without tokenizer gaps.
+        matches = conn.execute("""
+            WITH positions AS (
+                SELECT row_number() OVER (ORDER BY instant,kind,ordinal) AS n,
+                       instant,kind,ordinal,instr(folded,?) AS hit
+                FROM timeline_rows WHERE source=?
+            ), hits AS (
+                SELECT n,instant,kind,ordinal FROM positions WHERE hit ORDER BY n LIMIT ? OFFSET ?
+            )
+            SELECT n,display FROM hits JOIN timeline_rows USING (instant,kind,ordinal)
+            WHERE source=? ORDER BY n
+        """, (needle, source, end-start, start, source))
+    else:
+        # Seek the page boundary first; OFFSET then skips less than one page
+        # even for an arbitrary jump to the middle of a long conversation.
+        page_rows = ()
+        if count:
+            skip = start % _PAGE_SIZE
+            anchor = conn.execute("SELECT instant,kind,ordinal FROM timeline_keys WHERE source=? AND n=?",
+                                  (source, start-skip)).fetchone()
+            if not anchor:
+                raise ValueError("Incomplete history projection")
+            page_rows = conn.execute(
+                "SELECT display FROM timeline_rows WHERE source=? AND (instant,kind,ordinal)>=(?,?,?) "
+                "ORDER BY instant,kind,ordinal LIMIT ? OFFSET ?", (source, *anchor, end-start, skip))
+        matches = enumerate((record[0] for record in page_rows), start+1)
+    rows = []
+    for n, display in matches:
+        role, timestamp, content = json.loads(display)
+        rows.append(dict(role=role, timestamp=timestamp, content=content, number=n,
+                         contextPage=(count-n)//_PAGE_SIZE))
+    if len(rows) != end-start:
+        raise ValueError("Incomplete history projection")
+    return dict(revision=digest, page=page, last=last, total=total, start=start+1 if total else 0,
+                end=end, rows=rows)
 
 
 @dataclass(frozen=True)
@@ -70,6 +190,104 @@ class ConversationHistoryIndex:
         if self._db_path is not None:
             return self._db_path
         return self._repository.root() / "conversation_history.sqlite3"
+
+    @staticmethod
+    def _timeline(conn, ids):
+        return conn.execute("SELECT * FROM timelines WHERE actor=? AND history=?", ids).fetchone()
+
+    def read_page(self, actor, history, page, revision, query):
+        path = Path(_get_safe_history_path(actor, history))
+        ids = (actor, history)
+        with closing(self._connect()) as conn:
+            self._ensure_schema(conn)
+            with locked(path):
+                versions = _versions(path)
+                digest = hashlib.sha256(repr((*ids, versions)).encode()).hexdigest()
+                if revision and revision != digest:
+                    return {"changed": True}
+                main, events = map(json.dumps, versions)
+                before = self._timeline(conn, ids)
+                valid = before is not None and before["format"] == _TIMELINE_FORMAT
+                raw = path.read_bytes() if not valid or main != before["main_stamp"] else None
+                new_events = not valid or events != before["event_stamp"]
+                event_data = path.with_suffix(".events.jsonl").read_bytes() if new_events and versions[1] else b""
+
+            if raw is not None or new_events:
+                # Prepare ordered rows in a connection-private table outside
+                # both the History lock and the shared WAL write transaction.
+                conn.execute("PRAGMA temp_store=MEMORY")
+                conn.execute("CREATE TEMP TABLE staged AS SELECT instant,kind,ordinal,identity,folded,display "
+                             "FROM timeline_rows WHERE 0")
+                insert = "INSERT INTO staged VALUES(?,?,?,?,?,?)"
+                with conn:
+                    if raw is not None:
+                        conn.executemany(insert, _messages(raw))
+                    if new_events:
+                        delta, start = _event_delta(event_data, before if valid else None)
+                        event_count = start + conn.executemany(insert, _events(delta, start)).rowcount
+                        event_digest = hashlib.sha256(event_data).hexdigest()
+                    else:
+                        event_count, event_digest = before["event_count"], before["event_digest"]
+                    conn.execute("CREATE INDEX staged_order ON staged(instant,kind,ordinal)")
+
+                with locked(path), conn:
+                    if _versions(path) != versions:
+                        return {"changed": True}
+                    conn.execute("BEGIN IMMEDIATE")
+                    current = self._timeline(conn, ids)
+                    if current == before:
+                        if current:
+                            source = current["id"]
+                            if raw is not None:
+                                conn.execute("DELETE FROM timeline_rows WHERE source=? AND kind=0", (source,))
+                            if new_events and not start and current["event_count"]:
+                                conn.execute("DELETE FROM timeline_rows WHERE source=? AND kind=1", (source,))
+                        else:
+                            source = conn.execute(
+                                "INSERT INTO timelines(actor,history,format,main_stamp,event_stamp,"
+                                "event_digest,event_count,visible) VALUES(?,?,?,?,?,?,?,0)",
+                                (*ids, _TIMELINE_FORMAT, main, events, event_digest, event_count)).lastrowid
+                        conn.execute("INSERT INTO timeline_rows SELECT ?,* FROM staged ORDER BY instant,kind,ordinal",
+                                     (source,))
+                        delta_only = raw is None and (start > 0 or not before["event_count"])
+                        first = conn.execute("SELECT instant,kind,ordinal FROM staged "
+                                             "ORDER BY instant,kind,ordinal LIMIT 1").fetchone()
+                        if first or not delta_only:
+                            _page_keys(conn, source, first if delta_only else None)
+                        visible = (before["visible"] + event_count - start if delta_only else
+                                   conn.execute("SELECT count(*) FROM timeline_rows WHERE source=?",
+                                                (source,)).fetchone()[0])
+                        conn.execute("UPDATE timelines SET format=?, main_stamp=?, event_stamp=?, event_digest=?, "
+                                     "event_count=?, visible=? "
+                                     "WHERE id=?", (_TIMELINE_FORMAT, main, events, event_digest,
+                                                    event_count, visible, source))
+
+            # Pin scope and rows to one WAL snapshot. Never hold the transcript
+            # lock while matching arbitrary substrings or decoding page contents.
+            with conn:
+                conn.execute("BEGIN")
+                source = self._timeline(conn, ids)
+                if (not source or source["format"] != _TIMELINE_FORMAT
+                        or source["main_stamp"] != main or source["event_stamp"] != events):
+                    return {"changed": True}
+                result = _select_page(conn, source, page, digest, query.strip().casefold())
+            with locked(path):
+                if _versions(path) != versions:
+                    return {"changed": True}
+            return result
+
+    def _advance_timeline(self, conn, actor, history, previous, path, row=None, ordinal=0):
+        view = self._timeline(conn, (actor, history))
+        if (not view or view["format"] != _TIMELINE_FORMAT
+                or view["main_stamp"] != json.dumps(source_stamp(previous))):
+            return
+        visible = row is not None and row.get("role") not in {"system", "metadata", "episode"}
+        if visible:
+            data = _view_row(row, 0, ordinal)
+            conn.execute("INSERT INTO timeline_rows VALUES(?,?,?,?,?,?,?)", (view["id"], *data))
+            _page_keys(conn, view["id"], data[:3])
+        conn.execute("UPDATE timelines SET main_stamp=?,visible=visible+? WHERE id=?",
+                     (json.dumps(source_stamp(path.stat())), int(visible), view["id"]))
 
     def search(
         self,
@@ -221,7 +439,8 @@ class ConversationHistoryIndex:
         paths = set(directory.glob("*.json"))
         with closing(self._connect()) as conn:
             self._ensure_schema(conn)
-            known = conn.execute("SELECT history_uid FROM history_sources WHERE conf_uid=?", (conf_uid,))
+            known = conn.execute("SELECT history_uid FROM history_sources WHERE conf_uid=? "
+                                 "UNION SELECT history FROM timelines WHERE actor=?", (conf_uid, conf_uid))
             paths.update(directory / (row[0] + ".json") for row in known)
         for path in sorted(paths):
             self._refresh_or_quarantine(conf_uid, path, directory / ".index-pending" / path.name)
@@ -241,11 +460,10 @@ class ConversationHistoryIndex:
         # Commit the watermark with the rows; a crash before clearing intent is replayable.
         if not path.parent.exists():
             with closing(self._connect()) as conn, conn:
+                self._ensure_schema(conn)
                 self._replace_source(conn, conf_uid, path.stem, [], "", "")
             return
-        recover_pair(path.parent)
-        with store_lock(path), closing(self._connect()) as conn, conn:
-            recover_locked(path)
+        with locked(path, wait=False), closing(self._connect()) as conn, conn:
             self._ensure_schema(conn)
             history_uid = path.stem
             row = conn.execute("SELECT revision FROM history_sources WHERE conf_uid=? AND history_uid=?",
@@ -281,6 +499,8 @@ class ConversationHistoryIndex:
         def stamp(stat):
             return f"episode-v4:{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_size}:{version}"
         with closing(self._connect()) as conn, conn:
+            self._ensure_schema(conn)
+            self._advance_timeline(conn, conf_uid, history_uid, previous_stat, path)
             result = conn.execute("UPDATE history_sources SET revision=? WHERE conf_uid=? AND history_uid=? "
                                   "AND revision=?", (stamp(path.stat()), conf_uid, history_uid, stamp(previous_stat)))
             if not result.rowcount:
@@ -290,7 +510,7 @@ class ConversationHistoryIndex:
 
     def record_append(self, conf_uid, history_uid, previous_stat, path, messages, title, previous_title, *, start=0):
         """Fast path called inside the History owner's lock after atomic publication."""
-        if not previous_stat or not self.db_path().exists() or title != previous_title:
+        if not previous_stat or not self.db_path().exists():
             return
         encoder = local_encoder()
         version = encoder.revision if encoder else 0
@@ -298,6 +518,10 @@ class ConversationHistoryIndex:
             return f"episode-v4:{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_size}:{version}"
         with closing(self._connect()) as conn, conn:
             self._ensure_schema(conn)
+            self._advance_timeline(conn, conf_uid, history_uid, previous_stat, path,
+                                   messages[-1], start+len(messages)-1)
+            if title != previous_title:
+                return
             known = conn.execute("SELECT revision FROM history_sources WHERE conf_uid=? AND history_uid=?",
                                  (conf_uid,history_uid)).fetchone()
             if not known or known[0] != stamp(previous_stat):
@@ -366,6 +590,11 @@ class ConversationHistoryIndex:
             conn.execute("INSERT OR REPLACE INTO history_sources VALUES(?,?,?)", (conf_uid,history_uid,revision))
         else:
             conn.execute("DELETE FROM history_sources WHERE conf_uid=? AND history_uid=?", (conf_uid,history_uid))
+            conn.execute("DELETE FROM timeline_keys WHERE source IN "
+                         "(SELECT id FROM timelines WHERE actor=? AND history=?)", (conf_uid, history_uid))
+            conn.execute("DELETE FROM timeline_rows WHERE source IN "
+                         "(SELECT id FROM timelines WHERE actor=? AND history=?)", (conf_uid, history_uid))
+            conn.execute("DELETE FROM timelines WHERE actor=? AND history=?", (conf_uid, history_uid))
 
     def _remove(self, conn, owner, identity, rowid):
         remove_vector(conn, owner, identity)
@@ -377,10 +606,30 @@ class ConversationHistoryIndex:
         path = self.db_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        return conn
+        try:
+            conn.row_factory = sqlite3.Row
+            # Simultaneous first readers can both try to upgrade a shared
+            # lock to exclusive. SQLite then returns BUSY without waiting.
+            # Only on this cold conflict, join the winning process through
+            # SQLite's normal writer wait on this database, then verify WAL.
+            if self._schema_file_ids.get(path.resolve()) != path.stat().st_ino:
+                try:
+                    mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+                except sqlite3.OperationalError as exc:
+                    if str(exc) != "database is locked":
+                        raise
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.rollback()
+                    if conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                        raise
+                else:
+                    if mode != "wal":
+                        raise sqlite3.OperationalError("History WAL unavailable")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            return conn
+        except BaseException:
+            conn.close()
+            raise
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
         db_path = self.db_path().resolve()
@@ -414,6 +663,23 @@ class ConversationHistoryIndex:
                 ON conversation_messages(conf_uid, history_uid);
             CREATE INDEX IF NOT EXISTS idx_conversation_messages_timestamp
                 ON conversation_messages(conf_uid, timestamp);
+            CREATE TABLE IF NOT EXISTS timelines (
+                id INTEGER PRIMARY KEY, actor TEXT NOT NULL, history TEXT NOT NULL,
+                format INTEGER NOT NULL, main_stamp TEXT NOT NULL, event_stamp TEXT NOT NULL,
+                event_digest TEXT NOT NULL, event_count INTEGER NOT NULL, visible INTEGER NOT NULL,
+                UNIQUE(actor,history)
+            );
+            CREATE TABLE IF NOT EXISTS timeline_rows (
+                source INTEGER NOT NULL, instant REAL NOT NULL, kind INTEGER NOT NULL,
+                ordinal INTEGER NOT NULL, identity TEXT NOT NULL, folded TEXT NOT NULL,
+                display TEXT NOT NULL,
+                PRIMARY KEY(source,instant,kind,ordinal)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS timeline_keys (
+                source INTEGER NOT NULL, n INTEGER NOT NULL, instant REAL NOT NULL,
+                kind INTEGER NOT NULL, ordinal INTEGER NOT NULL,
+                PRIMARY KEY(source,n)
+            ) WITHOUT ROWID;
             """
         )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_history_turn ON conversation_messages(conf_uid,json_extract(message_json,'$.turn_id'))")

@@ -11,7 +11,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from .procs import ManagedProc
+from .procs import spawn_diagnostic
 from .services import _env_python
 from .utils import port_is_open, windows_hidden_subprocess_kwargs
 from .mail_environment import clear_mail_handoffs, mail_handoff_environment, mail_paths
@@ -21,7 +21,6 @@ class CoreRuntime:
     def __init__(self, cfg, log):
         self.cfg, self.log = cfg, log
         self.proc = None
-        self._log_file = None
         self.token = secrets.token_urlsafe(32)
         self.instance = uuid.uuid4().hex
         self.lock = threading.RLock()
@@ -68,8 +67,9 @@ class CoreRuntime:
                 return True
             if port_is_open("127.0.0.1", self.cfg.core_port):
                 raise RuntimeError("Core port belongs to an unverified process")
-            if self._log_file:
-                self._log_file.close()
+            if self.proc:
+                self.proc.close()
+                self.proc = None
             env = os.environ.copy()
             clear_mail_handoffs(env)
             # Share only the installed application definition, never Gmail authorization.
@@ -121,16 +121,9 @@ class CoreRuntime:
                     "--mail-max-bytes", str(max_bytes),
                 ])
             log_path = self.cfg.logs_dir / "core" / f"{self.instance}.log"
-            from .log_lifecycle import open_log
-            self._log_file = open_log(log_path, self.cfg.logs_dir, "ab")
-            try:
-                process = subprocess.Popen(command, cwd=self.cfg.root, env=env, stdout=self._log_file,
-                                           stderr=subprocess.STDOUT, **windows_hidden_subprocess_kwargs())
-            except Exception:
-                self._log_file.close()
-                self._log_file = None
-                raise
-            self.proc = ManagedProc("core", process, log_path, log_path, log_path)
+            env["PYTHONUNBUFFERED"] = "1"
+            self.proc = spawn_diagnostic("core", command, log_path, self.cfg.logs_dir, merged=True,
+                                         cwd=self.cfg.root, env=env, **windows_hidden_subprocess_kwargs())
             deadline = time.monotonic()+8
             while time.monotonic() < deadline and self.proc.popen.poll() is None:
                 try:
@@ -138,8 +131,9 @@ class CoreRuntime:
                     return True
                 except Exception:
                     time.sleep(.1)
+            failed = self.proc
             self.stop()
-            raise RuntimeError("Core readiness failed; check component logs")
+            raise RuntimeError(f"Core readiness failed; log={failed.diagnostic_location}")
 
     def _mail_status_path(self):
         return mail_paths(self.cfg)[0]
@@ -163,7 +157,6 @@ class CoreRuntime:
                     # Exact child handle only, never port-wide kill or unknown owner.
                     self.proc.popen.terminate()
                     self.proc.popen.wait(timeout=4)
-            self.proc = None
-            if self._log_file:
-                self._log_file.close()
-                self._log_file = None
+            if self.proc:
+                self.proc.close()
+                self.proc = None

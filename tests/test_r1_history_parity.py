@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import sys
+import tempfile
+import sqlite3
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -134,10 +136,10 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.handler.client_connections["qt"] = self.ws
         self.handler.client_roles["qt"] = "qt-primary"
         self.patches = [patch("open_llm_vtuber.websocket_handler.get_history_list", return_value=[{"uid": "active"}, {"uid": "other"}]),
-                        patch("open_llm_vtuber.websocket_handler.get_history", return_value=[]),
                         patch("open_llm_vtuber.websocket_handler.get_metadata", return_value={}),
                         patch("open_llm_vtuber.websocket_handler.touch_history_opened"),
-                        patch("open_llm_vtuber.websocket_handler.read_history_events", return_value=[{"type": "tool_call"}]),
+                        patch("open_llm_vtuber.websocket_handler.history_selection_payload",
+                              return_value=dict(messages=[], events=[], timeline=[{"role": "event"}])),
                         patch("open_llm_vtuber.websocket_handler.get_history_timeline", return_value=[{"role": "event", "content": "tool"}])]
         for item in self.patches:
             item.start()
@@ -155,6 +157,23 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["timeline"][0]["role"], "event")
         self.assertEqual(self.context.history_uid, "other")
 
+    async def test_busy_or_corrupt_sqlite_and_switch_during_page_are_fenced(self):
+        params = dict(page=0, query="", revision="")
+        for error in (sqlite3.OperationalError("busy"), sqlite3.DatabaseError("malformed")):
+            with patch("open_llm_vtuber.websocket_handler.get_history_page", side_effect=error):
+                reply = await self.request(page=params)
+            self.assertEqual(reply["error"], "history_operation_failed")
+            self.assertNotIn("page", reply)
+
+        def switched(*args, **kwargs):
+            self.context.qt_profile_switching = True
+            return {"rows": ["PRIVATE"]}
+
+        with patch("open_llm_vtuber.websocket_handler.get_history_page", switched):
+            reply = await self.request(page=params)
+        self.assertEqual(reply["error"], "history_context_changed")
+        self.assertNotIn("page", reply)
+
     async def test_foreign_or_stale_context_cannot_write(self):
         with patch("open_llm_vtuber.websocket_handler.create_new_history") as create:
             for key in ("client_uid", "conf_uid", "context_id", "expected_history_uid"):
@@ -163,7 +182,9 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             create.assert_not_called()
 
     async def test_unknown_history_does_not_load_context(self):
-        reply = await self.request("fetch-and-set-history", history_uid="../foreign")
+        from open_llm_vtuber.chat_history_manager import history_selection_payload
+        with patch("open_llm_vtuber.websocket_handler.history_selection_payload", history_selection_payload):
+            reply = await self.request("fetch-and-set-history", history_uid="../foreign")
         self.assertEqual(reply["error"], "history_not_found_for_profile")
         self.context.agent_engine.set_memory_from_history.assert_not_called()
 
@@ -208,7 +229,7 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             target.assert_awaited_once()
 
     async def test_read_failure_is_error_and_does_not_apply_history(self):
-        with patch("open_llm_vtuber.websocket_handler.get_history_timeline", side_effect=OSError("fixture")):
+        with patch("open_llm_vtuber.websocket_handler.history_selection_payload", side_effect=OSError("fixture")):
             reply = await self.request("fetch-and-set-history", history_uid="other")
         self.assertEqual(reply["error"], "history_operation_failed")
         self.assertEqual(self.context.history_uid, "active")
@@ -229,12 +250,20 @@ class TimelineTests(unittest.TestCase):
 
 
     def test_timeline_from_runtime_includes_tool_events(self):
-        with patch("open_llm_vtuber.chat_history_manager.get_history", return_value=[
-                {"role": "system", "content": "private prompt"},
-                {"role": "human", "content": "question", "timestamp": "2026-01-01T10:00:00Z"}]), \
-             patch("open_llm_vtuber.chat_event_manager.read_history_events", return_value=[
-                {"type": "tool_call", "title": "Search", "status": "blocked", "timestamp": "2026-01-01T10:00:01Z"}]):
-            rows = get_history_timeline("synthetic", "thread")
+        with tempfile.TemporaryDirectory() as tmp:
+            original = Path.cwd()
+            os.chdir(tmp)
+            try:
+                path = Path("chat_history/synthetic/thread.json")
+                path.parent.mkdir(parents=True)
+                path.write_text(json.dumps([
+                    {"role": "system", "content": "private prompt"},
+                    {"role": "human", "content": "question", "timestamp": "2026-01-01T10:00:00Z"}]))
+                path.with_suffix(".events.jsonl").write_text(json.dumps(
+                    {"type": "tool_call", "title": "Search", "status": "blocked", "timestamp": "2026-01-01T10:00:01Z"}))
+                rows = get_history_timeline("synthetic", "thread", strict=True)
+            finally:
+                os.chdir(original)
         self.assertEqual([row["role"] for row in rows], ["human", "event"])
         self.assertIn("blocked", rows[1]["content"])
 

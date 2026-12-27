@@ -57,6 +57,44 @@ class Recovery(unittest.TestCase):
             health.reconcile(self.c)
             self.clock+=10
 
+    def test_dead_child_requires_fresh_complete_inventory_before_stop_or_spawn(self):
+        self.c.proc_llm.popen.poll.return_value = 2
+        self.ports.pop(1)
+        for value in ("v2", None):
+            self.life.check_inputs(self.life.boot_inputs)
+            with patch("kuro_launcher.runtime_lifecycle.inventory", return_value={"launcher": value}) as read:
+                self.ticks(1)
+                read.assert_called_once_with(self.life.root)
+            self.assertTrue(self.life.snapshot()["restartRequired"])
+            self.c.proc_llm.stop.assert_not_called()
+            self.spawn.assert_not_called()
+
+    def test_maintenance_cannot_overwrite_new_boot_or_block_health(self):
+        from kuro_launcher.qt_controller import QtLauncherController
+        entered, release = threading.Event(), threading.Event()
+        def slow(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(4))
+            return {"launcher": "obsolete"}
+        c = self.c
+        c.cfg.tts_mode = "legacy"
+        c.reconcile_profile_effect = lambda: True
+        with patch("kuro_launcher.runtime_revision.inventory", side_effect=slow), \
+             patch("kuro_launcher.asset_inventory.capacity") as capacity:
+            worker = threading.Thread(target=QtLauncherController.maintain_runtime, args=(c,))
+            worker.start()
+            try:
+                self.assertTrue(entered.wait(2))
+                QtLauncherController.reconcile_runtime(c)
+                self.http.assert_called_once()
+                self.life.boot_id = "different"
+            finally:
+                release.set()
+                worker.join(4)
+            self.assertFalse(worker.is_alive())
+            capacity.assert_not_called()
+            self.assertEqual(self.life.disk_inputs, self.life.boot_inputs)
+
     def test_bootstrap_budget_recovers_only_after_stability(self):
         for _ in range(3):
             self.life.start(lambda:None,automatic=True)

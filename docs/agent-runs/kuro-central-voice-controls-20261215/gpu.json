@@ -1,0 +1,1129 @@
+{
+  "before": {
+    "service": "voice-runtime",
+    "protocol_version": 1,
+    "pid": 48180,
+    "service_version": "1.2.0-controls.1",
+    "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+    "capabilities": [
+      "model_preload_v1",
+      "voice-controls-v1"
+    ],
+    "preload": null,
+    "status": "available",
+    "model_loaded": null,
+    "voices": [
+      {
+        "voice_id": "kuro",
+        "package_version": "1.0.0",
+        "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+        "status": "staged",
+        "validation": {
+          "asset_hashes": "passed",
+          "inference": "not_run",
+          "listening": "pending"
+        },
+        "last_inference": "not_run"
+      },
+      {
+        "voice_id": "yuki",
+        "package_version": "1.0.0",
+        "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+        "status": "staged",
+        "validation": {
+          "asset_hashes": "passed",
+          "inference": "not_run",
+          "listening": "pending"
+        },
+        "last_inference": "not_run"
+      }
+    ]
+  },
+  "cases": {
+    "yuki": {
+      "base": {
+        "requested": {
+          "voice": "yuki",
+          "language": "ja",
+          "speed_factor": 1.0,
+          "seed": 42
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "batch",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "yuki",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "yuki-default-v1",
+              "language": "ja",
+              "sha256": "aa50412ef30ccc844df967329b4675db37165b5b2eb7719c761449a2b072c29f",
+              "prompt_digest": "0a1b64298e7eca4d552148bca0d5af38a4be6a5d062b4b2586ae7a27530efbb8"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 1.0,
+            "split_bucket": true,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 42,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "7b7ab6357b615f10c956fe8ce01a156fef9fcfa9a5db49d750f9f20c5b0bc539",
+          "frames": 136960,
+          "rate": 32000,
+          "duration_ms": 4280.0
+        },
+        "elapsed_s": 38.156,
+        "nonzero_sha256": "fc4f80af0e9e791d774cf90030439702a067dfd15ac50d5402a15cf213f6015f",
+        "peak": 21200,
+        "gpu": "NVIDIA GeForce RTX 4080, 4163 MiB, 16376 MiB"
+      },
+      "fast": {
+        "requested": {
+          "voice": "yuki",
+          "language": "ja",
+          "speed_factor": 1.25,
+          "seed": 42
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "batch",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "yuki",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "yuki-default-v1",
+              "language": "ja",
+              "sha256": "aa50412ef30ccc844df967329b4675db37165b5b2eb7719c761449a2b072c29f",
+              "prompt_digest": "0a1b64298e7eca4d552148bca0d5af38a4be6a5d062b4b2586ae7a27530efbb8"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 1.25,
+            "split_bucket": false,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 42,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "a21c9470e603b0870a3e9bf8771fde127a2ec4628b12e37e1bbc5c8f7011c78d",
+          "frames": 114560,
+          "rate": 32000,
+          "duration_ms": 3580.0
+        },
+        "elapsed_s": 3.015,
+        "nonzero_sha256": "938b68b8dc5a4f66eb0cec55d5a021eeeea0fda6964e1ef7d1f325fbe54ec4f3",
+        "peak": 21600,
+        "gpu": "NVIDIA GeForce RTX 4080, 4165 MiB, 16376 MiB"
+      },
+      "pause": {
+        "requested": {
+          "voice": "yuki",
+          "language": "ja",
+          "speed_factor": 1.0,
+          "seed": 42,
+          "fragment_interval": 0.65
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "batch",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "caller",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "yuki",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "yuki-default-v1",
+              "language": "ja",
+              "sha256": "aa50412ef30ccc844df967329b4675db37165b5b2eb7719c761449a2b072c29f",
+              "prompt_digest": "0a1b64298e7eca4d552148bca0d5af38a4be6a5d062b4b2586ae7a27530efbb8"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.65,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 1.0,
+            "split_bucket": true,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 42,
+          "tail_frames": 20800
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "e12652e73747d511db732db7e3b4d5506b6febff60a2d1f2f80942ed44608ef2",
+          "frames": 159360,
+          "rate": 32000,
+          "duration_ms": 4980.0
+        },
+        "elapsed_s": 3.015,
+        "nonzero_sha256": "76c9535140d8e9b5c646c92be01808aeb83253f587d1d8c4ae6e8ddfb8259548",
+        "peak": 21216,
+        "gpu": "NVIDIA GeForce RTX 4080, 4165 MiB, 16376 MiB"
+      },
+      "seed": {
+        "requested": {
+          "voice": "yuki",
+          "language": "ja",
+          "speed_factor": 1.0,
+          "seed": 43
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "batch",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "yuki",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "yuki-default-v1",
+              "language": "ja",
+              "sha256": "aa50412ef30ccc844df967329b4675db37165b5b2eb7719c761449a2b072c29f",
+              "prompt_digest": "0a1b64298e7eca4d552148bca0d5af38a4be6a5d062b4b2586ae7a27530efbb8"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 43,
+            "speed_factor": 1.0,
+            "split_bucket": true,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 43,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "dabeee633b1a0b8c3dbe42ff69962ba425582992a96075d3e9f36efe79916b29",
+          "frames": 138240,
+          "rate": 32000,
+          "duration_ms": 4320.0
+        },
+        "elapsed_s": 2.609,
+        "nonzero_sha256": "8815dbfeb5d123c944b3eaf452381862a916abf8ea4a384785c40766f1dca931",
+        "peak": 20992,
+        "gpu": "NVIDIA GeForce RTX 4080, 4165 MiB, 16376 MiB"
+      },
+      "repeat": {
+        "requested": {
+          "voice": "yuki",
+          "language": "ja",
+          "speed_factor": 1.0,
+          "seed": 42
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "batch",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "yuki",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "yuki-default-v1",
+              "language": "ja",
+              "sha256": "aa50412ef30ccc844df967329b4675db37165b5b2eb7719c761449a2b072c29f",
+              "prompt_digest": "0a1b64298e7eca4d552148bca0d5af38a4be6a5d062b4b2586ae7a27530efbb8"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 1.0,
+            "split_bucket": true,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 42,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "8d4f565e68317440a5255d2e5afe2cd44581e8b171d590460300e2e50013ef2c",
+          "frames": 136960,
+          "rate": 32000,
+          "duration_ms": 4280.0
+        },
+        "elapsed_s": 2.578,
+        "nonzero_sha256": "76c9535140d8e9b5c646c92be01808aeb83253f587d1d8c4ae6e8ddfb8259548",
+        "peak": 21216,
+        "gpu": "NVIDIA GeForce RTX 4080, 4165 MiB, 16376 MiB"
+      },
+      "preset": {
+        "requested": {
+          "voice": "yuki",
+          "language": "ja",
+          "preset": "practice",
+          "top_p": 0.85,
+          "top_k": 12,
+          "temperature": 0.8,
+          "repetition_penalty": 1.2,
+          "seed": 42,
+          "text_split_method": "cut5",
+          "reference_id": "yuki-default-v1"
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": "practice",
+          "decoder": "batch",
+          "sources": {
+            "speed_factor": "preset",
+            "fragment_interval": "preset",
+            "top_k": "caller",
+            "top_p": "caller",
+            "temperature": "caller",
+            "repetition_penalty": "caller",
+            "seed": "caller",
+            "text_split_method": "caller"
+          },
+          "identity": {
+            "voice": "yuki",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "yuki-default-v1",
+              "language": "ja",
+              "sha256": "aa50412ef30ccc844df967329b4675db37165b5b2eb7719c761449a2b072c29f",
+              "prompt_digest": "0a1b64298e7eca4d552148bca0d5af38a4be6a5d062b4b2586ae7a27530efbb8"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.4,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.2,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 0.9,
+            "split_bucket": false,
+            "streaming_mode": false,
+            "temperature": 0.8,
+            "text_split_method": "cut5",
+            "top_k": 12,
+            "top_p": 0.85
+          },
+          "actual_seed": 42,
+          "tail_frames": 12800
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "411c56605f8aa5a152f306d827ef89fccebe706dd14a8c0f20a669061038276e",
+          "frames": 176000,
+          "rate": 32000,
+          "duration_ms": 5500.0
+        },
+        "elapsed_s": 2.984,
+        "nonzero_sha256": "57f3dc186ae3c2e11f37948e6d7bc3080f9798afa1cdc8c89ab558b049136dfa",
+        "peak": 20928,
+        "gpu": "NVIDIA GeForce RTX 4080, 4167 MiB, 16376 MiB"
+      },
+      "legacy": {
+        "requested": {
+          "voice": "yuki",
+          "language": "ja",
+          "speed_factor": 1.2
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "batch",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "engine",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "yuki",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "yuki-default-v1",
+              "language": "ja",
+              "sha256": "aa50412ef30ccc844df967329b4675db37165b5b2eb7719c761449a2b072c29f",
+              "prompt_digest": "0a1b64298e7eca4d552148bca0d5af38a4be6a5d062b4b2586ae7a27530efbb8"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": -1,
+            "speed_factor": 1.2,
+            "split_bucket": false,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 2746317213,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "9357e8a0eda723933feac47b72c70df1f9981de99e3234f17e9c93bc1fb4356f",
+          "frames": 123520,
+          "rate": 32000,
+          "duration_ms": 3860.0
+        },
+        "elapsed_s": 2.656,
+        "nonzero_sha256": "1e9ed48d156d8d302a53460aa4703ef132f72e793d87aabb0a41e95ee936febb",
+        "peak": 22080,
+        "gpu": "NVIDIA GeForce RTX 4080, 4165 MiB, 16376 MiB"
+      }
+    },
+    "kuro": {
+      "base": {
+        "requested": {
+          "voice": "kuro",
+          "language": "ja",
+          "speed_factor": 1.0,
+          "seed": 42
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "naive",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "kuro",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "kuro-default-v1",
+              "language": "ja",
+              "sha256": "1ec037a5a39f610d0f5804f415e0b62662638a71b1aa45a8b1fdcbe7eecd7438",
+              "prompt_digest": "895bf43a08ad1e296cdf31caf5cc10f6ff4c3b5e202e145bd758dcc71bc07960"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 1.0,
+            "split_bucket": true,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 42,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "de919aeca4221d0263916bf1345cb00676b35537bc1eeacb64a75b12d23d7d8a",
+          "frames": 172800,
+          "rate": 32000,
+          "duration_ms": 5400.0
+        },
+        "elapsed_s": 8.094,
+        "nonzero_sha256": "3690ca64efc9d1cdfd662316b8eb776df835b135ec0f3f2c130e738466d80563",
+        "peak": 15368,
+        "gpu": "NVIDIA GeForce RTX 4080, 4106 MiB, 16376 MiB"
+      },
+      "fast": {
+        "requested": {
+          "voice": "kuro",
+          "language": "ja",
+          "speed_factor": 1.25,
+          "seed": 42
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "naive",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "kuro",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "kuro-default-v1",
+              "language": "ja",
+              "sha256": "1ec037a5a39f610d0f5804f415e0b62662638a71b1aa45a8b1fdcbe7eecd7438",
+              "prompt_digest": "895bf43a08ad1e296cdf31caf5cc10f6ff4c3b5e202e145bd758dcc71bc07960"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 1.25,
+            "split_bucket": false,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 42,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "17fe48d0a12c220efe2af0521e57bda8cd1deae06a5cc3f9f0d4c277562fff46",
+          "frames": 142720,
+          "rate": 32000,
+          "duration_ms": 4460.0
+        },
+        "elapsed_s": 2.594,
+        "nonzero_sha256": "abf2400adc7a58843c9b5c5f55e942471b7633225ca66b60e464ab6a8d971d87",
+        "peak": 16264,
+        "gpu": "NVIDIA GeForce RTX 4080, 4106 MiB, 16376 MiB"
+      },
+      "pause": {
+        "requested": {
+          "voice": "kuro",
+          "language": "ja",
+          "speed_factor": 1.0,
+          "seed": 42,
+          "fragment_interval": 0.65
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "naive",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "caller",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "kuro",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "kuro-default-v1",
+              "language": "ja",
+              "sha256": "1ec037a5a39f610d0f5804f415e0b62662638a71b1aa45a8b1fdcbe7eecd7438",
+              "prompt_digest": "895bf43a08ad1e296cdf31caf5cc10f6ff4c3b5e202e145bd758dcc71bc07960"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.65,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 1.0,
+            "split_bucket": true,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 42,
+          "tail_frames": 20800
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "690761a5b3c6062d7e37ec025fe53ce7f4c76f4922d4597d53df5235591134e3",
+          "frames": 195200,
+          "rate": 32000,
+          "duration_ms": 6100.0
+        },
+        "elapsed_s": 2.531,
+        "nonzero_sha256": "3690ca64efc9d1cdfd662316b8eb776df835b135ec0f3f2c130e738466d80563",
+        "peak": 15368,
+        "gpu": "NVIDIA GeForce RTX 4080, 4108 MiB, 16376 MiB"
+      },
+      "seed": {
+        "requested": {
+          "voice": "kuro",
+          "language": "ja",
+          "speed_factor": 1.0,
+          "seed": 43
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "naive",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "kuro",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "kuro-default-v1",
+              "language": "ja",
+              "sha256": "1ec037a5a39f610d0f5804f415e0b62662638a71b1aa45a8b1fdcbe7eecd7438",
+              "prompt_digest": "895bf43a08ad1e296cdf31caf5cc10f6ff4c3b5e202e145bd758dcc71bc07960"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 43,
+            "speed_factor": 1.0,
+            "split_bucket": true,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 43,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "d2e23a6e567107fe68cadf7b5ba396ac3eb4d9a7ea6916b920d11d9f9812ce81",
+          "frames": 206080,
+          "rate": 32000,
+          "duration_ms": 6440.0
+        },
+        "elapsed_s": 3.031,
+        "nonzero_sha256": "bcb28b46f9e44647701e50c6f2cc2b16c8363818d122da0c5d02520664620e55",
+        "peak": 15848,
+        "gpu": "NVIDIA GeForce RTX 4080, 4110 MiB, 16376 MiB"
+      },
+      "repeat": {
+        "requested": {
+          "voice": "kuro",
+          "language": "ja",
+          "speed_factor": 1.0,
+          "seed": 42
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "naive",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "caller",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "kuro",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "kuro-default-v1",
+              "language": "ja",
+              "sha256": "1ec037a5a39f610d0f5804f415e0b62662638a71b1aa45a8b1fdcbe7eecd7438",
+              "prompt_digest": "895bf43a08ad1e296cdf31caf5cc10f6ff4c3b5e202e145bd758dcc71bc07960"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 1.0,
+            "split_bucket": true,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 42,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "de919aeca4221d0263916bf1345cb00676b35537bc1eeacb64a75b12d23d7d8a",
+          "frames": 172800,
+          "rate": 32000,
+          "duration_ms": 5400.0
+        },
+        "elapsed_s": 2.625,
+        "nonzero_sha256": "3690ca64efc9d1cdfd662316b8eb776df835b135ec0f3f2c130e738466d80563",
+        "peak": 15368,
+        "gpu": "NVIDIA GeForce RTX 4080, 4108 MiB, 16376 MiB"
+      },
+      "preset": {
+        "requested": {
+          "voice": "kuro",
+          "language": "ja",
+          "preset": "practice",
+          "top_p": 0.85,
+          "top_k": 12,
+          "temperature": 0.8,
+          "repetition_penalty": 1.2,
+          "seed": 42,
+          "text_split_method": "cut5",
+          "reference_id": "kuro-default-v1"
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": "practice",
+          "decoder": "naive",
+          "sources": {
+            "speed_factor": "preset",
+            "fragment_interval": "preset",
+            "top_k": "caller",
+            "top_p": "caller",
+            "temperature": "caller",
+            "repetition_penalty": "caller",
+            "seed": "caller",
+            "text_split_method": "caller"
+          },
+          "identity": {
+            "voice": "kuro",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "kuro-default-v1",
+              "language": "ja",
+              "sha256": "1ec037a5a39f610d0f5804f415e0b62662638a71b1aa45a8b1fdcbe7eecd7438",
+              "prompt_digest": "895bf43a08ad1e296cdf31caf5cc10f6ff4c3b5e202e145bd758dcc71bc07960"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.4,
+            "media_type": "wav",
+            "parallel_infer": false,
+            "repetition_penalty": 1.2,
+            "return_fragment": false,
+            "seed": 42,
+            "speed_factor": 0.9,
+            "split_bucket": false,
+            "streaming_mode": false,
+            "temperature": 0.8,
+            "text_split_method": "cut5",
+            "top_k": 12,
+            "top_p": 0.85
+          },
+          "actual_seed": 42,
+          "tail_frames": 12800
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "bc4c575d58d7a37db0d2ec4958458c958e23bedea67e00ed4eaad216b7bf1ff2",
+          "frames": 680960,
+          "rate": 32000,
+          "duration_ms": 21280.0
+        },
+        "elapsed_s": 7.797,
+        "nonzero_sha256": "5f109a1469bc9a65498f64b97d9a07d0a151d9087bebed1ec806a92c3b85eecf",
+        "peak": 22576,
+        "gpu": "NVIDIA GeForce RTX 4080, 4110 MiB, 16376 MiB"
+      },
+      "legacy": {
+        "requested": {
+          "voice": "kuro",
+          "language": "ja",
+          "speed_factor": 1.2
+        },
+        "receipt": {
+          "language": "ja",
+          "preset": null,
+          "decoder": "naive",
+          "sources": {
+            "speed_factor": "caller",
+            "fragment_interval": "engine",
+            "top_k": "engine",
+            "top_p": "engine",
+            "temperature": "engine",
+            "repetition_penalty": "engine",
+            "seed": "engine",
+            "text_split_method": "model"
+          },
+          "identity": {
+            "voice": "kuro",
+            "model": "v2Pro",
+            "service_version": "1.2.0-controls.1",
+            "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+            "package_version": "1.0.0",
+            "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+            "device": "cuda",
+            "is_half": true,
+            "reference": {
+              "id": "kuro-default-v1",
+              "language": "ja",
+              "sha256": "1ec037a5a39f610d0f5804f415e0b62662638a71b1aa45a8b1fdcbe7eecd7438",
+              "prompt_digest": "895bf43a08ad1e296cdf31caf5cc10f6ff4c3b5e202e145bd758dcc71bc07960"
+            },
+            "engine": {
+              "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+            }
+          },
+          "effective": {
+            "batch_size": 1,
+            "batch_threshold": 0.75,
+            "fragment_interval": 0.3,
+            "media_type": "wav",
+            "parallel_infer": true,
+            "repetition_penalty": 1.35,
+            "return_fragment": false,
+            "seed": -1,
+            "speed_factor": 1.2,
+            "split_bucket": false,
+            "streaming_mode": false,
+            "temperature": 1.0,
+            "text_split_method": "cut5",
+            "top_k": 5,
+            "top_p": 1.0
+          },
+          "actual_seed": 2746317213,
+          "tail_frames": 9600
+        },
+        "resolve_match": true,
+        "wav": {
+          "sha256": "a44b85aa21bfaa2baa7edfde9b41bdcad2c6474c23e2355d58e02ca44c2813a9",
+          "frames": 155520,
+          "rate": 32000,
+          "duration_ms": 4860.0
+        },
+        "elapsed_s": 2.703,
+        "nonzero_sha256": "d22ef5979e81a87cb6cb5a101a06cc29dd6223ec12d9307f5307d6c2be56fe1b",
+        "peak": 13384,
+        "gpu": "NVIDIA GeForce RTX 4080, 4108 MiB, 16376 MiB"
+      }
+    }
+  },
+  "comparisons": {
+    "yuki": {
+      "faster": true,
+      "added_frames": 22400,
+      "same_nonzero": false,
+      "repeat_identical": false,
+      "seed_changes_wave": true
+    },
+    "kuro": {
+      "faster": true,
+      "added_frames": 22400,
+      "same_nonzero": true,
+      "repeat_identical": true,
+      "seed_changes_wave": true
+    }
+  },
+  "errors": {
+    "preset": 400,
+    "reference_id": 400
+  },
+  "gpu_before": "NVIDIA GeForce RTX 4080, 2386 MiB, 16376 MiB",
+  "after": {
+    "service": "voice-runtime",
+    "protocol_version": 1,
+    "pid": 48180,
+    "service_version": "1.2.0-controls.1",
+    "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+    "capabilities": [
+      "model_preload_v1",
+      "voice-controls-v1"
+    ],
+    "preload": null,
+    "status": "available",
+    "model_loaded": "kuro",
+    "voices": [
+      {
+        "voice_id": "kuro",
+        "package_version": "1.0.0",
+        "package_digest": "29f7a0dfa2c8ce5d84758f17ce0dc7f4cfdc485fc54408808611d6a93f8784f0",
+        "status": "staged",
+        "validation": {
+          "asset_hashes": "passed",
+          "inference": "not_run",
+          "listening": "pending"
+        },
+        "last_inference": "passed"
+      },
+      {
+        "voice_id": "yuki",
+        "package_version": "1.0.0",
+        "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+        "status": "staged",
+        "validation": {
+          "asset_hashes": "passed",
+          "inference": "not_run",
+          "listening": "pending"
+        },
+        "last_inference": "passed"
+      }
+    ]
+  }
+}

@@ -10,6 +10,9 @@ from uuid import uuid4
 
 from open_llm_vtuber import chat_history_manager as history
 from open_llm_vtuber import history_transcript as transcript
+from open_llm_vtuber import event_append
+from open_llm_vtuber.history_lifecycle import MissingHistorySource
+from open_llm_vtuber.chat_event_manager import read_history_events
 from open_llm_vtuber import personal_experience as experience
 from open_llm_vtuber.chat_event_manager import store_history_event
 from open_llm_vtuber.conversation_history_index import _CONVERSATION_HISTORY_INDEX as index
@@ -182,18 +185,173 @@ class Transcript(unittest.TestCase):
         row, = read_history_events(self.actor, self.uid, strict=True)
         self.assertEqual(row["detail"]["text"], details["detail"]["text"])
 
+    def interrupt_event(self):
+        marker = event_append.intent(self.path)
+        event = self.path.with_suffix(".events.jsonl")
+        replace = os.replace
+
+        def interrupt(src, dst):
+            replace(src, dst)
+            if Path(dst) == marker:
+                payload = json.loads(marker.read_bytes())["data"].encode()
+                with event.open("ab") as out:
+                    out.write(payload[:len(payload) // 2])
+                raise OSError("interrupted after intent publication")
+
+        with patch("os.replace", interrupt):
+            self.assertFalse(store_history_event(conf_uid=self.actor, history_uid=self.uid,
+                                                 event_type="tool_call", title="interrupted"))
+        return json.loads(json.loads(marker.read_bytes())["data"])["id"]
+
+    def test_open_recovers_event_before_metadata_replace(self):
+        expected = self.interrupt_event()
+        self.assertTrue(history.touch_history_opened(self.actor, self.uid))
+        for _ in range(2):
+            events = read_history_events(self.actor, self.uid, strict=True)
+            self.assertEqual([event["id"] for event in events], [expected])
+
+    def test_page_revision_after_event_recovery(self):
+        self.interrupt_event()
+
+        def read(rev=""):
+            return history.get_history_page(self.actor, self.uid, page=0, revision=rev, query="")
+
+        first = read()
+        self.assertEqual(first["total"], 2)
+        self.assertEqual(read(first["revision"]), first)
+        self.assertTrue(store_history_event(conf_uid=self.actor, history_uid=self.uid,
+                                            event_type="tool_call"))
+        self.assertEqual(read(first["revision"]), {"changed": True})
+
+    def test_preview_does_not_repair_and_apply_recalculates_stale_rows(self):
+        from open_llm_vtuber import memory_maintenance as maintenance
+        history.store_message(self.actor, self.uid, "human", "legacy")
+        history.store_message(self.actor, self.uid, "ai", "answer")
+        ident = self.interrupt_event()
+        def snapshot():
+            return {p: (p.stat().st_mtime_ns, p.read_bytes())
+                    for p in self.path.parent.rglob("*") if p.is_file()}
+        before = snapshot()
+        dry = maintenance.backfill(self.actor, include_legacy=True)
+        self.assertEqual(dry["receipts"][self.uid]["reason"], "recovery_pending")
+        self.assertEqual(before, snapshot())
+        prepare = maintenance._prepare
+        calls = []
+        def race(rows, *args):
+            calls.append(len(rows))
+            if len(calls) == 1:
+                self.write("concurrent", "keep")
+            return prepare(rows, *args)
+        with patch.object(maintenance, "_prepare", race):
+            result = maintenance.backfill(self.actor, include_legacy=True, apply=True)
+        self.assertEqual(result["failed"], 0)
+        self.assertEqual(calls, [4, 5])
+        self.assertEqual(history.get_history(self.actor, self.uid)[-1]["content"], "keep")
+        self.assertEqual(read_history_events(self.actor, self.uid)[0]["id"], ident)
+
+    def test_both_intents_restart_multiprocess_and_header_growth(self):
+        import subprocess
+        import sys
+        self.fail_append()
+        # Reproduce a legacy writer publishing an event before transcript repair.
+        with patch.object(transcript, "recover_locked"):
+            expected = self.interrupt_event()
+        code = """
+import sys
+from open_llm_vtuber import chat_event_manager as events
+actor, uid, name = sys.argv[1:]
+assert events.store_history_event(conf_uid=actor, history_uid=uid, event_type="tool_call", title=name)
+"""
+        jobs = [subprocess.Popen([sys.executable, "-B", "-c", code, self.actor, self.uid, str(i)])
+                for i in range(3)]
+        self.assertEqual([job.wait(timeout=60) for job in jobs], [0, 0, 0])
+        self.assertEqual([r["turn_id"] for r in history.get_history(self.actor, self.uid)],
+                         ["first", "pending"])
+        rows = read_history_events(self.actor, self.uid, strict=True)
+        self.assertEqual(rows[0]["id"], expected)
+        self.assertEqual({r["title"] for r in rows[1:]}, {"0", "1", "2"})
+        # Force last_preview to outgrow a valid fixed-width header. A long
+        # message name alone only changes the body and cannot exercise replace.
+        items = json.loads(self.path.read_bytes())
+        meta = items[0]
+        meta["pad"] = ""
+        meta["pad"] = "x" * (2040 - len(b"[\t" + transcript._encode(meta)))
+        self.path.write_bytes(transcript._header(meta, 2048) + b"".join(
+            b"," + transcript._encode(row) + b"\n" for row in items[1:]) + b"]")
+        transcript.forget(self.path)
+        before = self.path.stat()
+        final = self.interrupt_event()
+        self.write("wide", "w" * 100)
+        self.assertFalse(os.path.samestat(before, self.path.stat()))
+        self.assertEqual(read_history_events(self.actor, self.uid, strict=True)[-1]["id"], final)
+
+    def test_preview_reports_pair_without_remaining_transcript(self):
+        from open_llm_vtuber import history_lifecycle, memory_maintenance
+        self.path.unlink()
+        marker = self.path.parent / history_lifecycle.PENDING
+        marker.write_bytes(b"preserve")
+        result = memory_maintenance.backfill(self.actor)
+        self.assertEqual(result["remaining"], 1)
+        self.assertEqual(result["receipts"][marker.name]["reason"], "recovery_pending")
+        self.assertEqual(marker.read_bytes(), b"preserve")
+
+    def test_owner_replaced_after_publication_is_not_rebound(self):
+        self.interrupt_event()
+        replacement = self.path.with_suffix(".replacement")
+        replacement.write_bytes(self.path.read_bytes())
+        os.replace(replacement, self.path)
+        marker, events = event_append.intent(self.path), self.path.with_suffix(".events.jsonl")
+        evidence = marker.read_bytes(), events.read_bytes()
+        with self.assertRaisesRegex(ValueError, "event recovery conflict"):
+            history.get_history_page(self.actor, self.uid, page=0, revision="", query="")
+        self.assertEqual(evidence, (marker.read_bytes(), events.read_bytes()))
+
+    def test_pending_missing_source_never_recreates_or_certifies(self):
+        self.interrupt_event()
+        self.check_missing_owner(event_append.intent(self.path))
+
+    def test_transcript_intent_missing_source(self):
+        self.fail_append()
+        self.check_missing_owner(transcript.journal(self.path))
+
+    def check_missing_owner(self, marker):
+        self.path.unlink()
+        original = marker.read_bytes()
+        archive = self.root / "broken.zip"
+        actions = {
+            "store_message": lambda: self.write("late", "text"),
+            "page": lambda: history.get_history_page(self.actor, self.uid, page=0, revision="", query=""),
+            "selection": lambda: history.history_selection_payload(self.actor, self.uid),
+            "backup": lambda: backup(self.root, archive),
+        }
+        for read in (history.get_history, history.get_history_timeline, read_history_events):
+            for strict in (False, True):
+                actions[f"{read.__name__}(strict={strict})"] = (
+                    lambda fn=read, mode=strict: fn(self.actor, self.uid, strict=mode))
+        for name, action in actions.items():
+            with self.subTest(action=name):
+                with self.assertRaises(MissingHistorySource):
+                    action()
+                self.assertEqual(marker.read_bytes(), original)
+                self.assertFalse(self.path.exists())
+                self.assertFalse(archive.exists())
+
+    def test_empty_history_without_intent_is_not_a_recovery_error(self):
+        uid = history.create_new_history(self.actor)
+        for read in (history.get_history, history.get_history_timeline, read_history_events):
+            for strict in (False, True):
+                with self.subTest(action=read.__name__, strict=strict):
+                    self.assertEqual(read(self.actor, uid, strict=strict), [])
+            self.assertEqual(read(self.actor, "absent"), [])
+        page = history.get_history_page(self.actor, uid, page=0, revision="", query="")
+        self.assertEqual((page["total"], page["rows"]), (0, []))
+        backup(self.root, self.root / "normal.zip")
+
     def test_partial_event_backup_replay_and_rename(self):
         from open_llm_vtuber import event_append
         from open_llm_vtuber.chat_event_manager import read_history_events
         event = self.path.with_suffix(".events.jsonl")
-        original = event_append.recover
-        def interrupt(owner):
-            if event_append.intent(owner).exists():
-                event.write_bytes(b'{"id":')
-                raise OSError
-            original(owner)
-        with patch.object(event_append,"recover",interrupt):
-            self.assertFalse(store_history_event(conf_uid=self.actor, history_uid=self.uid,event_type="tool_call"))
+        self.interrupt_event()
         archive=self.root/"snapshot.zip"
         backup(self.root,archive)
         restore(archive,self.root/"recovered")

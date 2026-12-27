@@ -126,6 +126,67 @@ class AdoptionTests(unittest.IsolatedAsyncioTestCase):
             data, target_client_uid="a", request_id="fixture"
         )
 
+    def selected_history(self):
+        from open_llm_vtuber import chat_history_manager as history
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(tmp.name)
+        env = patch.dict(os.environ, KURO_MEMORY_ROOT=str(Path(tmp.name) / "memory"))
+        env.start()
+        self.addCleanup(env.stop)
+        actor = self.a.character_config.conf_uid
+        selected = history.create_new_history(actor)
+        history.store_message(actor, selected, "human", "selected")
+        self.a.history_uid = selected
+        self.a.agent_engine.set_memory_from_history(actor, selected)
+        latest = history.create_new_history(actor)
+        history.store_message(actor, latest, "human", "newest")
+        history.touch_history_opened(actor, latest)
+        self.assertEqual(history.get_resume_history_uid(actor), latest)
+        return Path(history._get_safe_history_path(actor, selected)), latest
+
+    async def test_rebuild_reloads_selected_older_history(self):
+        path, _ = self.selected_history()
+        old = self.a.agent_engine
+        result = await self.ws.hot_switch_runtime_config(
+            self.config.model_dump(), target_client_uid="a", request_id="rebuild", rebuild=True)
+        self.assertIsNot(old, self.a.agent_engine)
+        self.assertEqual(result["history_uid"], path.stem)
+        self.assertEqual(self.a.history_uid, path.stem)
+        self.assertEqual(self.a.agent_engine._memory_history_uid, path.stem)
+        self.assertEqual(self.a.agent_engine._memory[-1]["content"], "selected")
+
+    async def test_rebuild_preserves_context_on_corrupt_selection(self):
+        path, _ = self.selected_history()
+        before = [(c.agent_engine, c.config, c.history_uid) for c in (self.default, self.a)]
+        for source in (path.with_suffix(".events.jsonl"), path):
+            source.write_bytes(b"{")
+            with self.assertRaises(ValueError):
+                await self.ws.hot_switch_runtime_config(self.config.model_dump(), target_client_uid="a",
+                                                        request_id=source.name, rebuild=True)
+            self.assertEqual(source.read_bytes(), b"{")
+            self.assertEqual(self.ws._last_switch["state"], "rejected")
+            self.assertEqual(self.a.qt_history_context_id, "original-context")
+            self.assertFalse(self.a.qt_profile_switching)
+            self.assertEqual(before, [(c.agent_engine, c.config, c.history_uid) for c in (self.default, self.a)])
+            self.assertEqual(self.a.agent_engine._memory[-1]["content"], "selected")
+            self.ws.client_connections["a"].send_text.assert_not_awaited()
+            source.unlink()
+
+    async def test_project_resume_and_legacy_ws_fetch(self):
+        path, latest = self.selected_history()
+        data = self.config.model_dump()
+        data["character_config"]["active_project_id"] = "other"
+        result = await self.switch(data)
+        self.assertEqual(result["history_uid"], latest)
+        self.assertEqual(self.a.agent_engine._memory[-1]["content"], "newest")
+        self.ws.client_roles["a"] = "frontend"
+        await self.ws._route_message(self.ws.client_connections["a"], "a",
+                                     dict(type="fetch-and-set-history", history_uid=path.stem))
+        self.assertEqual(self.a.history_uid, path.stem)
+        self.assertEqual(self.a.agent_engine._memory[-1]["content"], "selected")
+
     async def test_bindings_and_no_tools_reconnect(self):
         for key, name, enabled in (("kuro", "kuro", True), ("yumi", "yuki", False)):
             role = Config.model_validate(config(key).model_dump()).character_config

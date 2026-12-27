@@ -1,0 +1,18 @@
+﻿[
+    {
+        "confUid":  "kuro_01",
+        "preview":  "ended",
+        "busy":  false,
+        "volume":  10,
+        "revision":  0,
+        "applied":  true
+    },
+    {
+        "confUid":  "yumi_01",
+        "preview":  "ended",
+        "busy":  false,
+        "volume":  10,
+        "revision":  0,
+        "applied":  true
+    }
+]

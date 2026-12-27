@@ -1,0 +1,122 @@
+{
+  "actor": "yumi_01",
+  "turn_id": "36a85b411e0b463a9677b20f5798d353",
+  "request_id": "22a82902bc5549dda7ed0f4e956a1735",
+  "display_matches_history": true,
+  "usage": [
+    {
+      "model": "gpt-6-luna",
+      "input_tokens": 8029,
+      "cached_tokens": 0,
+      "output_tokens": 39,
+      "reasoning_tokens": 0,
+      "estimated_usd": 0.0008224
+    }
+  ],
+  "speech_pipeline": 3,
+  "revision": "f0f5666285c42a777a6e2b05eaa2b626a11f7a3270c389788d0f75a0c7cdfea5",
+  "segments": [
+    {
+      "segment": 1,
+      "seq": 4,
+      "voice": "yuki",
+      "preset": "practice",
+      "speed_factor": 1.05,
+      "fragment_interval": 0.4,
+      "actual_seed": 43,
+      "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+      "wav_sha256": "301149cfacb5133a76c48093ea03c844dac52aece1f6399d5d894c58a8895805",
+      "frames": 117760,
+      "rate": 32000,
+      "tail_frames": 12800,
+      "websocket_audio_sent": true,
+      "phases": [
+        "playing",
+        "ended"
+      ]
+    }
+  ],
+  "pet_ack": "completed",
+  "qt_status": "completed",
+  "synthesis": [
+    {
+      "receipt": {
+        "actual_seed": 43,
+        "decoder": "batch",
+        "effective": {
+          "batch_size": 1,
+          "batch_threshold": 0.75,
+          "fragment_interval": 0.4,
+          "media_type": "wav",
+          "parallel_infer": true,
+          "repetition_penalty": 1.35,
+          "return_fragment": false,
+          "seed": 43,
+          "speed_factor": 1.05,
+          "split_bucket": false,
+          "streaming_mode": false,
+          "temperature": 1.0,
+          "text_split_method": "cut5",
+          "top_k": 5,
+          "top_p": 1.0
+        },
+        "identity": {
+          "device": "cuda",
+          "engine": {
+            "resources": "3d66efdd55bb33c8831a3ea8944008d2921ee53185b96cc500173f832f80bedf"
+          },
+          "is_half": true,
+          "model": "v2Pro",
+          "package_digest": "7fedd57d7be36a870093d59df46472af5c1848f8e92f57145c3d5d1dda9fe1ab",
+          "package_version": "1.0.0",
+          "reference": {
+            "id": "yuki-default-v1",
+            "language": "ja",
+            "prompt_digest": "0a1b64298e7eca4d552148bca0d5af38a4be6a5d062b4b2586ae7a27530efbb8",
+            "sha256": "aa50412ef30ccc844df967329b4675db37165b5b2eb7719c761449a2b072c29f"
+          },
+          "service_version": "1.2.0-controls.1",
+          "source_sha256": "04083a221160839c81ca23699399ac66bc53ad89a5c42c282ad69b41d7cdb222",
+          "voice": "yuki"
+        },
+        "language": "ja",
+        "preset": "practice",
+        "sources": {
+          "fragment_interval": "preset",
+          "repetition_penalty": "engine",
+          "seed": "caller",
+          "speed_factor": "caller",
+          "temperature": "engine",
+          "text_split_method": "model",
+          "top_k": "engine",
+          "top_p": "engine"
+        },
+        "tail_frames": 12800
+      },
+      "request_id": "22a82902bc5549dda7ed0f4e956a1735",
+      "requested": {
+        "language": "ja",
+        "preset": "practice",
+        "seed": 43,
+        "speed_factor": 1.05,
+        "voice": "yuki"
+      },
+      "revision": "f0f5666285c42a777a6e2b05eaa2b626a11f7a3270c389788d0f75a0c7cdfea5",
+      "segment": 1,
+      "seq": 4,
+      "voice_role": "yumi",
+      "wav": {
+        "duration_ms": 3680.0,
+        "frames": 117760,
+        "rate": 32000,
+        "sha256": "301149cfacb5133a76c48093ea03c844dac52aece1f6399d5d894c58a8895805"
+      }
+    }
+  ],
+  "restored": {
+    "role": "yumi",
+    "revision": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+    "file_sha256": "0a1a596cab85dff22fb5ec5c81a3abada86435a991b7af8dd44959fb86c432f1",
+    "byte_identical": true
+  }
+}

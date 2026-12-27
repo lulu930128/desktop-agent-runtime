@@ -22,7 +22,7 @@ from ..mcpp.tool_policy_manager import ToolPolicy
 from ..mcpp.turn_scope import turn_scope
 
 
-from . import lab_runner, life_calendar, lab_workspace as lab_tools
+from . import lab_projects, lab_runner, life_calendar, lab_workspace as lab_tools
 
 OWNER = "kuro-filesystem"
 FIELDS = {
@@ -37,7 +37,7 @@ SEARCH = {"search_web": ("query",), "smart_search_web": ("question",), "advanced
 PUBLIC = {**SEARCH, "get_current_time": (), "fetch_content": ("url",)}
 MATH = {"calculate": ("expression",)}
 SERVICES = {"describe_read": ("tool",), "private_read": ("tool", "arguments")}
-RUN = {"run_project": ("project", "command")}
+RUN = {"run_project": ("project", "command"), "implement_python": ("project", "source")}
 ARGUMENTS = RUN | FIELDS | PUBLIC | life_calendar.FIELDS | MATH | lab_tools.EXTRA | SERVICES
 READ = {*SERVICES, "search_text", *MATH, *PUBLIC, "list_my_plans","list_personal_files", "read_personal_file"}
 SPACE_NOTE = (
@@ -152,7 +152,8 @@ class PersonalTurn:
             if locked and not scope.omi_only:
                 names.extend(MATH)
                 if all(tool in names for tool in lab_runner.REQUIRED):
-                    names.extend(RUN)
+                    names.insert(0, "implement_python")
+                    names.append("run_project")
         return turn if names else None
 
     def schema(self, final):
@@ -208,7 +209,18 @@ class PersonalTurn:
                 'If the topic requests an actual file operation, use the available tool before reporting it. '
                 'If no file operation is useful, return the final contribution immediately.')
 
-    async def call(self, name, args, *, ordinal=0):
+    def source_operation(self, args, source):
+        key = mutation_key(self.step["actor"], "run_project", dict(args, project=args["project"].casefold()))
+        base = "personal:" + digest([self.step["job"], self.step["seq"], key])
+        return "personal:" + digest([base, source])
+
+    def source_receipt(self, args, source):
+        prior = self.journal.receipt(self.source_operation(args, source))
+        if prior["found"]:
+            receipt = prior["receipt"]
+            return dict(receipt, replay=True, outcome=receipt.get("outcome", "result_unknown"))
+
+    async def call(self, name, args, *, ordinal=0, _parent=False, _source=None):
         failure = lab_tools.failure
         if not isinstance(name, str) or name not in self.names:
             return failure("tool_unavailable")
@@ -261,7 +273,7 @@ class PersonalTurn:
         if name in RUN:
             # A retry at the same checkpoint replays its receipt. A later test of edited
             # source is a distinct invocation even if the shell command is identical.
-            operation = "personal:" + digest([operation, ordinal])
+            operation = self.source_operation(args, _source) if _source else "personal:" + digest([operation, ordinal])
 
         def denied():
             current = self.journal.step(step["job"], step["seq"])
@@ -283,6 +295,9 @@ class PersonalTurn:
         reason = denied()
         if reason:
             return failure(reason)
+        if name == "implement_python":
+            self.private_seen = True
+            return await lab_projects.implement(self, args, ordinal)
         write = name not in READ
         if name in RUN:
             self.private_seen = True
@@ -291,19 +306,33 @@ class PersonalTurn:
             if prior["found"]:
                 return replay_personal(prior["receipt"])
         if name in RUN:
-            self.journal.reserve_personal(operation, experiment=dict(
-                job=step["job"], seq=step["seq"], actor=step["actor"], project=args["project"]))
+            index = dict(job=step["job"], seq=step["seq"], actor=step["actor"], project=args["project"])
+            if match := re.fullmatch(r"python (main_[a-f0-9]{16}\.py)", args["command"]):
+                index["entry"] = match[1]
+            self.journal.reserve_personal(operation, experiment=index)
             if self.pet_activity:
                 self.pet_activity.active(step["actor"], "experiment")
-            receipt = await lab_runner.execute(step["actor"], **args, job=step["job"], operation=operation, checkpoint=getattr(self.journal,"checkpoint_lab",None), guard=denied)
+            options = dict(expected_source=_source) if _source else {}
+            receipt = await lab_runner.execute(step["actor"], **args, job=step["job"], operation=operation, checkpoint=getattr(self.journal,"checkpoint_lab",None), guard=denied, **options)
             if "outcome" not in receipt:
                 receipt = dict(receipt, outcome="succeeded" if receipt["ok"] else "failed")
-            self.journal.finish_personal(operation, receipt)
+            receipt = await lab_projects.with_readback(self, receipt, implementation=bool(_source))
+            stored = dict(receipt)
+            if "artifacts" in receipt:
+                stored["artifacts"] = [{k:v for k,v in a.items() if k != "text"} for a in receipt["artifacts"]]
+            self.journal.finish_personal(operation, stored)
             if self.pet_activity:
                 from .pet_activity import PHASES
                 self.pet_activity.emit(step["actor"], "experiment-success" if receipt["ok"] else "experiment-failure")
                 self.pet_activity.active(step["actor"], PHASES[step["phase"]])
             return receipt
+        if (personal_file and not _parent and "run_project" in self.names
+                and name in {"create_personal_folder", "save_personal_file"}):
+            parts = args["path"].replace("\\", "/").split("/")
+            if len(parts) > 1 and parts[0].casefold() == "projects":
+                refusal = await lab_projects.ensure_parents(self, parts[:-1])
+                if refusal:
+                    return refusal
         if self.client is None:
             self.client = MCPClient(self.registry)
             self.client.history_scope = (step["actor"], "", "")

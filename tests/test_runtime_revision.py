@@ -30,6 +30,63 @@ class RuntimeRevisionTests(unittest.TestCase):
         target.write_text(value, encoding="utf-8")
         return target
 
+    def test_periodic_and_full_match_even_without_change_notifications(self):
+        import time
+        cache = {}
+        def compare():
+            metrics = {}
+            current = inventory(self.root, cache=cache, metrics=metrics)
+            self.assertEqual(current, inventory(self.root))
+            return current, metrics
+
+        small = self.write("kuro_dpapi.py", "old")
+        large = self.write("pet-electron/src/large.js", "a" * (1024 * 1024))
+        self.write("Open-LLM-VTuber/src/open_llm_vtuber/mcpp/shared.py")
+        self.write("kuro_launcher.settings.yaml", "pet_enabled: true")
+        self.write("projects/user-" + "1" * 32 + "/pending-" + "2" * 32 + ".yaml")
+        self.write("Open-LLM-VTuber/characters/actor.yaml", "character_config: {default_project_id: first}")
+        time.sleep(.04)  # beyond the native timestamp tick
+        before, metrics = compare()
+        self.assertEqual(metrics["conversation"]["shared"], 1)
+        self.assertEqual(metrics["core"]["shared"], 1)
+        _, warm = compare()
+        self.assertGreater(warm["profiles"]["yamlHits"], 0)
+        if os.name == "nt" and small in cache:
+            self.assertGreater(warm["launcher"]["hits"], 0)
+        for path in (small, large):
+            info = path.stat()
+            path.write_bytes(b"z" * info.st_size)
+            os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        after, _ = compare()
+        self.assertEqual({k for k in before if before[k] != after[k]}, {"launcher", "core", "mail", "pet"})
+        self.write("kuro_launcher.settings.yaml", "pet_enabled: false")
+        self.assertEqual(after, compare()[0])
+        renamed = large.rename(large.with_name("renamed.js"))
+        self.assertNotEqual(after["pet"], compare()[0]["pet"])
+        self.assertNotIn(large, cache)
+        renamed.unlink()
+        self.assertNotEqual(after["pet"], compare()[0]["pet"])
+        opener = Path.open
+        def denied(path, *args, **kwargs):
+            if path == small:
+                raise PermissionError
+            return opener(path, *args, **kwargs)
+        with patch.object(Path, "open", denied):
+            denied_result, _ = compare()
+            self.assertTrue(all(denied_result[name] is None for name in ("launcher", "core", "mail")))
+        self.assertEqual(after["launcher"], compare()[0]["launcher"])
+
+    def test_full_read_bypasses_cache_and_unreliable_metadata_is_never_reused(self):
+        path = self.write("launcher_qt.py", "one")
+        cache = {}
+        with patch("kuro_launcher.runtime_revision._stamp_for_cache", return_value=(1,)):
+            before = inventory(self.root, cache=cache)
+            path.write_bytes(b"two")
+            self.assertNotEqual(before, inventory(self.root))
+        with patch("kuro_launcher.runtime_revision._stamp_for_cache", return_value=None):
+            self.assertEqual(inventory(self.root, cache=cache), inventory(self.root))
+            self.assertNotIn(path, cache)
+
     def test_covered_inputs_and_private_exclusions(self):
         pin = "b" * 64
         self.write("kuro_launcher/qt_web_release.py", f"fingerprint='{pin}'")

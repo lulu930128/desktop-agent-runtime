@@ -10,7 +10,8 @@ import os
 from pathlib import Path
 
 from .character_memory_repository import store_lock
-from .history_transcript import forget, recover_locked, stamp
+from . import event_append, history_transcript
+from .history_transcript import forget, stamp
 
 PENDING = ".history-pair.pending"
 
@@ -60,6 +61,34 @@ def _settle(marker, source, target, op):
     marker.unlink()
 
 
+class MissingHistorySource(ValueError):
+    """A published intent has lost its source. Never treat it as an empty chat."""
+
+
+def recover_locked(path):
+    """Caller already holds the transcript lock. Never acquire another lock here."""
+    try:
+        history_transcript.recover_locked(path)
+        event_append.recover(path)
+    except FileNotFoundError as exc:
+        raise MissingHistorySource("History recovery source missing") from exc
+
+
+@contextmanager
+def locked(path, *, wait=True):
+    """Join a paired operation before taking a consistent single-history snapshot."""
+    while True:
+        recover(path.parent)
+        with store_lock(path, wait=wait):
+            # A rename may have crashed while we waited. Release this lock
+            # before going back for the directory lock.
+            if (path.parent / PENDING).exists():
+                continue
+            recover_locked(path)
+            yield
+            return
+
+
 @contextmanager
 def _locked(source, target):
     paths = {source, target} if target else {source}
@@ -67,8 +96,6 @@ def _locked(source, target):
         for path in sorted(paths):
             locks.enter_context(store_lock(path, wait=True))
             recover_locked(path)
-            from . import event_append
-            event_append.recover(path)
             forget(path)
             pending = path.parent / ".index-pending"
             pending.mkdir(exist_ok=True)

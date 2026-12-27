@@ -51,6 +51,7 @@ from ...character_memory_manager import format_character_memories_for_prompt, su
 from ...agent_workspace.intent import activity_requested, work_only
 from ...experience_time import query_cutoff, through_cutoff
 from ...character_memory_retriever import suppressed_turn_ids
+from ...memory_semantics import recall_scope
 from ...conversation_history_index import format_past_conversations_for_prompt
 from ...conversations.speech_presentation import SpeechLaneResult, display_lane_text, route_speech_lanes
 
@@ -302,7 +303,11 @@ class BasicMemoryAgent(AgentInterface):
         # Cancelling to_thread does not stop a provider or a local reader.
         # Only this task may attach the result to the original active conversation.
         read, memory = self._lookup(), self._memory
-        prompt = await asyncio.to_thread(self._format_relevant_memory_prompt, query, lookup=read)
+        with recall_scope(read) as stats:
+            start = time.monotonic()
+            prompt = await asyncio.to_thread(self._format_relevant_memory_prompt, query, lookup=read)
+            logger.debug("Recall {:.2f} ms, selected={}, counts={}",
+                         1000 * (time.monotonic() - start), bool(prompt), dict(stats))
         self._require_memory_owner(memory, (read.actor, read.history, read.project, read.turn))
         if read.used is not None:
             self._experience_turn = read.turn, read.used
@@ -632,12 +637,16 @@ class BasicMemoryAgent(AgentInterface):
 
     def _format_relevant_memory_prompt(self, query_text: str, *, lookup=None) -> str:
         lookup = lookup or self._lookup()
+        with recall_scope(lookup):
+            return BasicMemoryAgent._recall_sections(query_text, lookup, getattr(self, "project_memory", ""))
+
+    @staticmethod
+    def _recall_sections(query_text, lookup, scope):
         if not lookup.actor:
             return ""
         if activity_requested(query_text):
             return ("Use only your own supplied privateActivity for past autonomous activities. "
                     "If there is no activity record, say so. Never attribute the user's interests to yourself.")
-        scope = getattr(self, "project_memory", "")
         if scope in ("conversation", "none"):
             return ""
         if scope in ("role", "project", "personal"):

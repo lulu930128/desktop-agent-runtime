@@ -207,7 +207,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
             yield dict(type="tool_call_status",status="completed",tool_name="fixture_read",content="synthetic")
             yield dict(type="final_tool_results",results=[dict(role="tool",tool_call_id="test",content="synthetic")])
         executor.execute_tools = execute
-        with patch("open_llm_vtuber.conversations.single_conversation.store_history_event"):
+        with patch("open_llm_vtuber.conversations.single_conversation.store_history_event_async"):
             await process_single_conversation(context, fixture.send, "fixture", "test",session_emoji="test",
                                               metadata={"reasoning_effort":"high"})
         event, = [e for e in fixture.send.events if e["type"]=="model-usage"]
@@ -263,7 +263,7 @@ class AdapterTests(IsolatedAsyncioTestCase):
         context = NS(character_config=NS(conf_uid="actor",character_name="Synthetic"),
                      history_uid="h",agent_engine=NS(chat=chat))
         send = AsyncMock()
-        with patch("open_llm_vtuber.chat_event_manager.store_history_event") as history:
+        with patch("open_llm_vtuber.conversations.group_conversation.store_history_event_async") as history:
             await handle_group_member_turn("c", state, {"c":context}, {"c":NS(send_text=send)},
                 AsyncMock(), ["c"], None, None, NS(task_list=[]), {"reasoning_effort":"medium"})
         receipt = history.call_args.kwargs["detail"]

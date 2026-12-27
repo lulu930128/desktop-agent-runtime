@@ -1,0 +1,42 @@
+﻿{
+  "yuki": {
+    "wavs": 7,
+    "extra_frames_per_gap": 11200,
+    "second_onset_frame": 56960,
+    "repeated_vs_first": {
+      "differing_samples": 80383,
+      "max_abs": 796,
+      "correlation": 0.9999910983239595
+    },
+    "aligned_pause_vs_first": {
+      "differing_samples": 80383,
+      "max_abs": 796,
+      "correlation": 0.9999910983239595
+    },
+    "aligned_pause_vs_repeat": {
+      "differing_samples": 0,
+      "max_abs": 0,
+      "correlation": 0.9999999999999998
+    }
+  },
+  "kuro": {
+    "wavs": 7,
+    "extra_frames_per_gap": 11200,
+    "second_onset_frame": 81220,
+    "repeated_vs_first": {
+      "differing_samples": 0,
+      "max_abs": 0,
+      "correlation": 1.0
+    },
+    "aligned_pause_vs_first": {
+      "differing_samples": 0,
+      "max_abs": 0,
+      "correlation": 1.0
+    },
+    "aligned_pause_vs_repeat": {
+      "differing_samples": 0,
+      "max_abs": 0,
+      "correlation": 1.0
+    }
+  }
+}

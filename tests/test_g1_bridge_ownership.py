@@ -17,7 +17,7 @@ class BridgeOwnershipTests(unittest.TestCase):
         self.c = QtLauncherController.__new__(QtLauncherController)
         self.c.cfg = SimpleNamespace(bridge_host='127.0.0.1', bridge_port=1188, tts_mode='central')
         self.c.proc_bridge = self.c.proc_llm = self.c.proc_tts = None
-        self.c.lifecycle = SimpleNamespace(lock=threading.RLock(), desired_running=True, record=Mock())
+        self.c.lifecycle = SimpleNamespace(lock=threading.RLock(), desired_running=True, record=Mock(), suppressed=set())
         self.c.stop_pet_electron = Mock()
         self.c.mail_poller_runtime = Mock()
         self.c.core_runtime = Mock()

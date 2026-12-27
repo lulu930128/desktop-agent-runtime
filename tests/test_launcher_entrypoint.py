@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,6 +65,24 @@ class LauncherEntrypointTests(unittest.TestCase):
         close.assert_called_once_with()
 
     def check_first_launch(self, auto_start):
+        from PySide6.QtCore import QCoreApplication
+        # Scheme registration must precede the first Qt application. A suite
+        # may already own one, so run the same case with a fresh Qt process.
+        if QCoreApplication.instance() is not None:
+            self.assertNotEqual(__name__, "__main__", "Child already has a Qt application")
+            script = Path(__file__).resolve()
+            paths = [str(script.parents[1]), *filter(None, os.environ.get("PYTHONPATH", "").split(os.pathsep))]
+            case = f"{type(self).__name__}.{self._testMethodName}"
+            child = subprocess.run(
+                [sys.executable, "-B", "-X", "utf8", str(script), case],
+                env=dict(os.environ, PYTHONPATH=os.pathsep.join(paths)),
+                capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+            )
+            self.assertEqual(child.returncode, 0, child.stdout + child.stderr)
+            self.assertIn("Ran 1 test", child.stderr)
+            self.assertNotIn("skipped=", child.stderr)
+            return
+
         cfg = SimpleNamespace(root=Path.cwd(), logs_dir=Path.cwd() / 'launcher_logs',
                               startup_auto_start=auto_start)
         app = Mock()

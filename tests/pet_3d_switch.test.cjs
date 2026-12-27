@@ -53,6 +53,7 @@ function fixture(id, defer) {
   };
   const exports = {};
   vm.runInNewContext(source, {
+    document: { hidden: false },
     require: name => dependencies[name] || {}, exports, Error, console: { info() {}, warn() {} },
     performance: { now: () => now },
     window: {

@@ -23,28 +23,34 @@ function stepTarget(state, homeX, random) {
   return null;
 }
 
-function createExploration({ sample, move, random = Math.random, clock = Date.now, schedule = setTimeout }) {
-  let timer, homeX, active = false, flight;
+function createExploration({ sample, move, travel = () => {}, random = Math.random, clock = Date.now, schedule = setTimeout }) {
+  let timer, homeX, active = false, flight, manual = false, waitUntil = 0;
   function next(delay) {
     clearTimeout(timer);
-    if (active) {
+    if (active || manual) {
       timer = schedule(tick, delay);
       timer.unref?.();
     }
   }
   function interrupt(resetHome = false) {
     if (resetHome) homeX = undefined;
+    if (flight) travel(false);
     flight = null;
+    manual = false;
     next((30 + random() * 30) * 60_000);
   }
   function tick() {
-    if (!active) return;
-    const s = sample();
+    if (!active && !manual) return;
+    const s = sample(manual);
     if (!s) return interrupt();
     if (!flight) {
       homeX ??= s.anchor.x;
       const target = stepTarget(s, homeX, random);
+      // Give the pointer a moment to leave the context menu. Never resume
+      // a trip that was interrupted after the first step.
+      if (target === null && manual && clock() < waitUntil) return next(150);
       if (target === null) return interrupt();
+      travel(true);
       flight = { from: s.anchor.x, target, started: clock(), revision: s.revision, area: s.area };
     }
     const { revision, started, from, target, area } = flight;
@@ -61,7 +67,15 @@ function createExploration({ sample, move, random = Math.random, clock = Date.no
     next(40);
   }
   return {
+    once() {
+      interrupt(true);
+      manual = true;
+      waitUntil = clock() + 1800;
+      next(400);
+    },
     configure(enabled, first = true) {
+      if (flight) travel(false);
+      manual = false;
       active = enabled;
       homeX = undefined;
       flight = null;

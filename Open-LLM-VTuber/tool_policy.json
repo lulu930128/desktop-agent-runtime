@@ -2,6 +2,26 @@
   "version": 1,
   "default_mode": "blocked",
   "tools": {
+    "compute-hub::compute_hub_status": {
+      "mode": "read_only",
+      "enabled": true
+    },
+    "compute-hub::compute_hub_storage": {
+      "mode": "read_only",
+      "enabled": true
+    },
+    "compute-hub::compute_hub_list_tasks": {
+      "mode": "read_only",
+      "enabled": true
+    },
+    "compute-hub::compute_hub_get_task": {
+      "mode": "read_only",
+      "enabled": true
+    },
+    "compute-hub::compute_hub_get_receipt": {
+      "mode": "read_only",
+      "enabled": true
+    },
     "document-parser::parse_document": {
       "mode": "read_only",
       "category": "document_parser",

@@ -3,6 +3,7 @@ import asyncio
 import base64
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -18,14 +19,21 @@ LIMIT = 16 * 1024 * 1024
 RUN = re.compile(r"\d{20}-[a-f0-9]{12}")
 REQUIRED = ("list_personal_files", "read_personal_file", "save_personal_file", "create_personal_folder")
 PROMPT = (
-    " You can implement any idea you choose. For a new project create Projects then Projects/<name> "
-    "if missing. Save source there with personal file tools. To resume, list Projects, read source "
+    " Implementation is optional. When you choose a Python experiment, prefer implement_python(project, source). "
+    "Supply a bare project name and a complete Python program, not a command. This creates missing "
+    "directories, saves a new source version, runs it offline, and returns artifact paths. "
+    "Write results to out/ (already exists). artifacts[].verified=true means the host already "
+    "read back and verified that file; check its text and finish. To revise a Python experiment "
+    "call implement_python with the same project and updated complete code. Use previous/ ONLY "
+    "inside Python, never as a personal tool path. For personal reads copy actorRelativePath exactly. "
+    "Never repeat identical calls. "
+    "For other projects save source under Projects/<name>/ first. To resume, see projects, read source "
     "and your last progress note. run_project(project, command) takes the bare project name and a "
     "Linux shell command (python, node, sh). It runs a fresh offline copy for up to 30s. "
     "Use stdout for feedback. Write durable generated files under out/ (16 MiB total). "
     "Latest successful saved outputs are available as previous/ on the next run. "
     "Use file tools for permanent source edits. Inspect exit status, fix errors and retest as useful. "
-    "Include the project name, verified progress and next idea in your private revision when continuing."
+    "A saved manuscript is not execution evidence. No draft is required."
 )
 
 
@@ -89,7 +97,20 @@ def snapshot(folder, references=None):
     return content
 
 
-def publish(folder, output, *, publication=None, checkpoint=None):
+def preview_kind(raw):
+    """Only the optional model preview has a size budget. Publish bytes unchanged."""
+    if len(raw) > 4096:
+        return "large"
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return "binary"
+    if any(not c.isprintable() and not c.isspace() for c in text):
+        return "binary"
+    return "text"
+
+
+def publish(folder, output, *, manifest=None, publication=None, checkpoint=None):
     """Treat even the guest protocol as untrusted. Publish only complete, fresh directories."""
     expect(isinstance(output, dict) and len(output) <= 512, "invalid_output")
     if not output:
@@ -129,6 +150,18 @@ def publish(folder, output, *, publication=None, checkpoint=None):
                     with (parent / parts[-1]).open("xb") as stream:
                         stream.write(raw)
         name = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f") + "-" + suffix
+        if manifest is not None:
+            with files._pin(stage):
+                for parts, raw in decoded.items():
+                    with ExitStack() as stack:
+                        parent = files._walk(stack, stage, parts[:-1])
+                        path = stack.enter_context(files._pin(parent / parts[-1]))
+                        files._regular(path)
+                        with path.open("rb") as stream:
+                            expect(stream.read(len(raw) + 1) == raw, "artifact_mismatch")
+                        if len(manifest) < 8:
+                            manifest.append(dict(path="/".join(parts), bytes=len(raw), sha256=sha256(raw).hexdigest(),
+                                                 publicationVerified=True, previewKind=preview_kind(raw)))
         if publication is not None:
             from .lab_manifest import record
             publication["manifestHash"] = record(runs, stage, name, decoded, publication)
@@ -176,12 +209,20 @@ async def sandbox(payload):
             await process.wait()
 
 
-async def execute(actor, project, command, guard, *, job=None, operation=None, checkpoint=None):
+async def execute(actor, project, command, guard, *, expected_source=None, job=None, operation=None, checkpoint=None):
     dispatched = False
     received = False
 
     def failed(reason, **fields):
         outcome = "failed" if received else "result_unknown" if dispatched else "not_sent"
+        if reason == "project_not_found":
+            fields["hint"] = ("No project was run. Use implement_python(project, source) now for Python. "
+                              "Otherwise save source under Projects/<name>/ first.")
+        elif reason == "invalid_project":
+            fields["hint"] = "Use a single folder name, without Projects/ or a file path."
+        elif reason == "command_failed":
+            fields["hint"] = ("Check exit and log. The current directory is already the project root. "
+                              "Use previous/ and out/ directly, never chdir to Projects/. Correct the source and retry.")
         return dict(ok=False, outcome=outcome, reason=reason, **fields)
 
     try:
@@ -191,6 +232,10 @@ async def execute(actor, project, command, guard, *, job=None, operation=None, c
             publication = dict(actor=actor, project=project, job=job, operation=operation, previous=None)
             content = await asyncio.to_thread(snapshot, folder, publication)
             publication["inputs"] = describe(content)
+            if expected_source:
+                entry = f"main_{expected_source[:16]}.py"
+                if entry not in content or sha256(base64.b64decode(content[entry])).hexdigest() != expected_source:
+                    return failed("revision_conflict")
             reason = guard()
             if reason:
                 return failed(reason)
@@ -207,11 +252,13 @@ async def execute(actor, project, command, guard, *, job=None, operation=None, c
             if code:
                 reason = "command_timeout" if code == 124 and "files" not in result else "command_failed"
                 return failed(reason, exit=code, result=log)
-            location = publish(folder, result.get("files"), publication=publication, checkpoint=checkpoint)
+            manifest = []
+            location = publish(folder, result.get("files"), publication=publication, checkpoint=checkpoint, manifest=manifest)
             receipt = dict(ok=True, outcome="succeeded", exit=code, result=log)
             if location:
                 receipt["manifestHash"] = publication["manifestHash"]
                 receipt["outputs"] = f"Projects/{project}/{location}"
+                receipt.update(artifacts=manifest, artifactCount=len(result["files"]))
             return receipt
     except WorkError as exc:
         return failed(str(exc))

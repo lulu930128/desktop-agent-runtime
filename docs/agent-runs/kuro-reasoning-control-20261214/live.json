@@ -1,0 +1,434 @@
+{
+  "cloud": {
+    "low": {
+      "n": 9,
+      "input_tokens": 463,
+      "output_tokens": 377,
+      "cached_tokens": 0,
+      "reasoning_tokens": 298,
+      "estimated_usd": 0.0002348,
+      "correct": 8,
+      "time_s": 10.078,
+      "median_s": 0.6875
+    },
+    "high": {
+      "n": 9,
+      "input_tokens": 463,
+      "output_tokens": 504,
+      "cached_tokens": 0,
+      "reasoning_tokens": 421,
+      "estimated_usd": 0.0002983,
+      "correct": 8,
+      "time_s": 8.75,
+      "median_s": 0.703
+    }
+  },
+  "chat": [
+    {
+      "actor": "kuro_01",
+      "at": "2026-12-15T08:58:41.772596+08:00",
+      "turn_id": "c29a9a14b1944b0ebe8b4b2adef340ae",
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 12456,
+          "cached_tokens": 0,
+          "output_tokens": 73,
+          "reasoning_tokens": 44,
+          "first_text_ms": 1250.0,
+          "elapsed_ms": 1391.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 0.0012821,
+          "status": "completed"
+        }
+      ],
+      "tools": [],
+      "status": "completed",
+      "elapsed_ms": 3219.0
+    },
+    {
+      "actor": "kuro_01",
+      "at": "2026-12-15T08:59:26.644061+08:00",
+      "turn_id": "c187d85f890c4b3c99f14608596f1502",
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "default",
+          "parameter": "reasoning.effort",
+          "requested": null,
+          "mapped": "none",
+          "sent": "none",
+          "effective": "none",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 12229,
+          "cached_tokens": 0,
+          "output_tokens": 26,
+          "reasoning_tokens": 0,
+          "first_text_ms": 1406.0,
+          "elapsed_ms": 1438.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 0.0012359,
+          "status": "completed"
+        }
+      ],
+      "tools": [],
+      "status": "completed",
+      "elapsed_ms": 1688.0
+    },
+    {
+      "actor": "yumi_01",
+      "at": "2026-12-15T09:02:46.414776+08:00",
+      "turn_id": "60e48ad18bf84b6dab3da2515db05f62",
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 8072,
+          "cached_tokens": 0,
+          "output_tokens": 88,
+          "reasoning_tokens": 58,
+          "first_text_ms": 1750.0,
+          "elapsed_ms": 1937.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 0.0008512,
+          "status": "completed"
+        }
+      ],
+      "tools": [],
+      "status": "completed",
+      "elapsed_ms": 3906.0
+    }
+  ],
+  "jobs": [
+    {
+      "id": "2e9c287fb65f42e78f996080dda81586",
+      "mode": "group",
+      "state": "completed",
+      "evolve": 0,
+      "speak": 0,
+      "repeatDays": 0,
+      "overrides": {
+        "kuro_01": "medium",
+        "yumi_01": "high"
+      },
+      "steps": [
+        {
+          "actor": "yumi_01",
+          "phase": "write",
+          "state": "done",
+          "started": 1797296683451,
+          "finished": 1797296684727,
+          "error": null,
+          "reasoning": {
+            "requests": [
+              {
+                "model": "gpt-6-luna",
+                "route": "responses",
+                "capability": "supported",
+                "evidence": "openai_model_card",
+                "policy": null,
+                "decision": null,
+                "source": "override",
+                "parameter": "reasoning.effort",
+                "requested": "high",
+                "mapped": "high",
+                "sent": "high",
+                "effective": "high",
+                "reported_model": "gpt-6-luna",
+                "input_tokens": 705,
+                "cached_tokens": 0,
+                "output_tokens": 71,
+                "reasoning_tokens": 46,
+                "first_text_ms": 1172.0,
+                "elapsed_ms": 1266.0,
+                "cost_basis": {
+                  "usd_per_million": [
+                    0.1,
+                    0.01,
+                    0.5
+                  ],
+                  "tier": "standard_text",
+                  "date": "2026-12-15"
+                },
+                "estimated_usd": 0.000106,
+                "status": "completed"
+              }
+            ],
+            "status": "completed",
+            "tools": [],
+            "elapsed_ms": 1266.0
+          }
+        },
+        {
+          "actor": "kuro_01",
+          "phase": "write",
+          "state": "done",
+          "started": 1797296684727,
+          "finished": 1797296686428,
+          "error": null,
+          "reasoning": {
+            "requests": [
+              {
+                "model": "gpt-6-luna",
+                "route": "responses",
+                "capability": "supported",
+                "evidence": "openai_model_card",
+                "policy": null,
+                "decision": null,
+                "source": "override",
+                "parameter": "reasoning.effort",
+                "requested": "medium",
+                "mapped": "medium",
+                "sent": "medium",
+                "effective": "medium",
+                "reported_model": "gpt-6-luna",
+                "input_tokens": 3714,
+                "cached_tokens": 0,
+                "output_tokens": 70,
+                "reasoning_tokens": 43,
+                "first_text_ms": 1547.0,
+                "elapsed_ms": 1688.0,
+                "cost_basis": {
+                  "usd_per_million": [
+                    0.1,
+                    0.01,
+                    0.5
+                  ],
+                  "tier": "standard_text",
+                  "date": "2026-12-15"
+                },
+                "estimated_usd": 0.0004064,
+                "status": "completed"
+              }
+            ],
+            "status": "completed",
+            "tools": [],
+            "elapsed_ms": 1688.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "723095a5ceb64c0e9224d3f7518ec444",
+      "mode": "discuss",
+      "state": "completed",
+      "evolve": 0,
+      "speak": 0,
+      "repeatDays": 0,
+      "overrides": {
+        "yumi_01": "xhigh"
+      },
+      "steps": [
+        {
+          "actor": "yumi_01",
+          "phase": "write",
+          "state": "done",
+          "started": 1797296817121,
+          "finished": 1797296826909,
+          "error": null,
+          "reasoning": {
+            "requests": [
+              {
+                "model": "gpt-6-luna",
+                "route": "responses",
+                "capability": "supported",
+                "evidence": "openai_model_card",
+                "policy": null,
+                "decision": null,
+                "source": "override",
+                "parameter": "reasoning.effort",
+                "requested": "xhigh",
+                "mapped": "xhigh",
+                "sent": "xhigh",
+                "effective": "xhigh",
+                "reported_model": "gpt-6-luna",
+                "input_tokens": 721,
+                "cached_tokens": 0,
+                "output_tokens": 1271,
+                "reasoning_tokens": 1096,
+                "first_text_ms": 8953.0,
+                "elapsed_ms": 9781.0,
+                "cost_basis": {
+                  "usd_per_million": [
+                    0.1,
+                    0.01,
+                    0.5
+                  ],
+                  "tier": "standard_text",
+                  "date": "2026-12-15"
+                },
+                "estimated_usd": 0.0007076,
+                "status": "completed"
+              }
+            ],
+            "status": "completed",
+            "tools": [],
+            "elapsed_ms": 9781.0
+          }
+        },
+        {
+          "actor": "kuro_01",
+          "phase": "write",
+          "state": "done",
+          "started": 1797296817122,
+          "finished": 1797296824036,
+          "error": null,
+          "reasoning": {
+            "requests": [
+              {
+                "model": "gpt-6-luna",
+                "route": "responses",
+                "capability": "supported",
+                "evidence": "openai_model_card",
+                "policy": null,
+                "decision": null,
+                "source": "default",
+                "parameter": "reasoning.effort",
+                "requested": null,
+                "mapped": "none",
+                "sent": "none",
+                "effective": "none",
+                "reported_model": "gpt-6-luna",
+                "input_tokens": 3717,
+                "cached_tokens": 0,
+                "output_tokens": 233,
+                "reasoning_tokens": 0,
+                "first_text_ms": 5640.0,
+                "elapsed_ms": 6890.0,
+                "cost_basis": {
+                  "usd_per_million": [
+                    0.1,
+                    0.01,
+                    0.5
+                  ],
+                  "tier": "standard_text",
+                  "date": "2026-12-15"
+                },
+                "estimated_usd": 0.0004882,
+                "status": "completed"
+              }
+            ],
+            "status": "completed",
+            "tools": [],
+            "elapsed_ms": 6890.0
+          }
+        },
+        {
+          "actor": "yumi_01",
+          "phase": "synthesis",
+          "state": "done",
+          "started": 1797296826910,
+          "finished": 1797296844920,
+          "error": null,
+          "reasoning": {
+            "requests": [
+              {
+                "model": "gpt-6-luna",
+                "route": "responses",
+                "capability": "supported",
+                "evidence": "openai_model_card",
+                "policy": null,
+                "decision": null,
+                "source": "override",
+                "parameter": "reasoning.effort",
+                "requested": "xhigh",
+                "mapped": "xhigh",
+                "sent": "xhigh",
+                "effective": "xhigh",
+                "reported_model": "gpt-6-luna",
+                "input_tokens": 1058,
+                "cached_tokens": 0,
+                "output_tokens": 3046,
+                "reasoning_tokens": 2588,
+                "first_text_ms": 15812.0,
+                "elapsed_ms": 17984.0,
+                "cost_basis": {
+                  "usd_per_million": [
+                    0.1,
+                    0.01,
+                    0.5
+                  ],
+                  "tier": "standard_text",
+                  "date": "2026-12-15"
+                },
+                "estimated_usd": 0.0016288,
+                "status": "completed"
+              }
+            ],
+            "status": "completed",
+            "tools": [],
+            "elapsed_ms": 17984.0
+          }
+        }
+      ]
+    }
+  ],
+  "formalUsage": {
+    "n": 8,
+    "input_tokens": 42672,
+    "output_tokens": 4878,
+    "cached_tokens": 0,
+    "reasoning_tokens": 3875,
+    "estimated_usd": 0.0067062
+  },
+  "observedTotal": {
+    "n": 26,
+    "input_tokens": 43598,
+    "output_tokens": 5759,
+    "cached_tokens": 0,
+    "reasoning_tokens": 4594,
+    "estimated_usd": 0.0072393
+  }
+}

@@ -28,6 +28,24 @@ function performanceMenu(state, actions) {
   ];
 }
 
+function vrmMenu(state, actions) {
+  const items = require("../vrm-actions.json");
+  const play = (id,label) => ({label,click:()=>actions.vrmAction(id)});
+  const group = (label,first,next) => {
+    const start = items.findIndex(item => item.id === first);
+    const end = next ? items.findIndex(item => item.id === next) : items.length;
+    return {label,submenu:items.slice(start,end).map(item=>play(item.id,item.label))};
+  };
+  return [
+    {label:"自然反應",type:"checkbox",checked:state.petIdle,click:actions.toggleIdle},
+    {label:"偶爾在附近移動",type:"checkbox",checked:state.petExplore,click:actions.toggleExplore},
+    play("floor","移到工作區底部"),play("travel","在桌面走幾步"),play("windowSeat","坐到附近視窗上緣"),
+    {type:"separator"},group("待機與生活","idle","wave"),group("交流與情緒","wave","walkStart"),
+    group("移動與跳躍","walkStart","squat"),group("姿勢與過渡","squat"),
+    {type:"separator"},play("idle","回到站姿")
+  ];
+}
+
 function createPetContextMenu(state, actions) {
   return Menu.buildFromTemplate([
     { label: "停止桌寵音效", click: actions.interruptOutput },
@@ -36,6 +54,7 @@ function createPetContextMenu(state, actions) {
     { label: "遊戲模式", type: "checkbox", checked: Boolean(state.petGameMode), click: actions.toggleGameMode },
     ...(actions.avatars ? [{ label: "桌寵外觀", submenu: actions.avatars }] : []),
     ...(state.native?.length ? [{label:"模型原生演出", submenu:nativeMenu(state.native, actions)}] : []),
+    ...(state.vrm ? [{ label: "VRM 動作", submenu: vrmMenu(state, actions) }] : []),
     ...(state.canPerform ? [{ label: "Live2D 演出", submenu: performanceMenu(state, actions) }] : []),
     { label: "移到下一個螢幕", click: actions.moveNextDisplay },
     ...(actions.arrange ? [{ label: "與同伴並排", click: actions.arrange }] : []),

@@ -134,7 +134,7 @@ def reconcile(c):
         if (not revision_pending and not busy(c, {}) and cfg.llm_host in LOCAL
                 and not life.activity.get("paused") and not life.activity.get("occupied")
                 and "bridge" not in life.suppressed
-                and not listener((cfg.llm_host, cfg.llm_port))):
+                and life.verify_recovery() and not listener((cfg.llm_host, cfg.llm_port))):
             try:
                 c.start_profile(_automatic=True)
             except Exception:
@@ -186,12 +186,16 @@ def reconcile(c):
             continue
         if proc is not child(c, name):
             continue
-        pid = listener(endpoint)
-        if pid and (state == "exited" or not proc or pid != proc.pid):
-            continue
         if name == "conversation" and state == "unhealthy" and report.get("controllable_client_uids"):
             if life.activity.get("uid") not in report["controllable_client_uids"]:
                 continue
+        if not life.verify_recovery():
+            return
+        if name in life.suppressed or (state != "exited" and busy(c, report)):
+            continue
+        pid = listener(endpoint)
+        if pid and (state == "exited" or not proc or pid != proc.pid):
+            continue
         life.recover(name, lambda: repair(c, name, endpoint, proc))
 
 
@@ -207,6 +211,8 @@ def repair_renderers(c, proc, endpoint, shell, report):
             state = "waiting"
         if not life.sample("pet/" + actor, state):
             continue
+        if not life.verify_recovery() or "pet" in life.suppressed or busy(c, report):
+            return
         if child(c, "pet") is not proc or proc.poll() is not None or listener(endpoint) != proc.pid:
             return
         life.recover("pet/" + actor, lambda: c.run_pet_command("reload-frontend", dict(

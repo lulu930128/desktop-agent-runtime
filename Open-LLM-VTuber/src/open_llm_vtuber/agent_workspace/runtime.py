@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import sqlite3
+from time import perf_counter_ns
 
 from loguru import logger
 
@@ -38,6 +39,7 @@ class Workspace:
         self.dispatched = set()
         self.playing = set()
         self.wake = asyncio.Event()
+        self._watched_turns = set()
         self.changed = set()
         self.failure = ""
         self.stopping = False
@@ -91,6 +93,9 @@ class Workspace:
                     for task in running:
                         task.cancel()
                     await asyncio.gather(*running, return_exceptions=True)
+                    for turn in self._watched_turns:
+                        turn.remove_done_callback(self._turn_ended)
+                    self._watched_turns.clear()
                     await self.pet_activity.close()
                     gateway = getattr(self.desktop, "gateway", None)
                     if gateway:
@@ -151,6 +156,19 @@ class Workspace:
         if job:
             self.changed.add(job)
         self.wake.set()
+
+    def watch_turn(self, turn):
+        if isinstance(turn, asyncio.Future) and not turn.done():
+            if turn not in self._watched_turns:
+                self._watched_turns.add(turn)
+                turn.add_done_callback(self._turn_ended)
+            return True
+        return False
+
+    def _turn_ended(self, turn):
+        self._watched_turns.discard(turn)
+        if not self.stopping:
+            self.touch()
 
     def bind(self, context):
         executor = getattr(context, "tool_executor", None)
@@ -309,7 +327,10 @@ class Workspace:
                         self.journal.block_invalid(key)
                         self.changed.add(key)
                         logger.warning("Blocked invalid work item ({})", type(exc).__name__)
+                notify = perf_counter_ns()
                 await self.publish()
+                logger.trace("workspace publish us={} active={} playing={}",
+                             (perf_counter_ns() - notify) // 1000, len(self.active), len(self.playing))
                 delay = self.journal.wait_seconds(as_of, min(filter(None, deadlines), default=None))
                 if gateway is not None and gateway.store.db.execute("SELECT 1 FROM erasures").fetchone():
                     delay = min(delay or 60,60)
@@ -339,6 +360,7 @@ class Workspace:
             self.touch(key)
             return
         session = life.owner(self.journal,job)
+        local_author = False
         if session and pending[0]["state"] == "queued":
             phase = pending[0]["phase"]
             if not session["enabled"] and phase != "save":
@@ -350,13 +372,19 @@ class Workspace:
             if session["paused"] and session["enabled"]:
                 return
             if phase in ("choose","write"):
+                locked = life.load(self.journal, "lock:" + key)
+                local_author = life_budget.local_lab((locked or session)["config"])
                 try:
-                    life_budget.limits(self.journal,session,as_of)
-                    if life_budget.foreground_busy(self.desktop, session["actor"]):
-                        raise life_budget.Wait("chat", as_of + 3000)
+                    life_budget.round_ready(self, session, as_of, local_author, (key, pending[0]["seq"]))
                 except life_budget.Wait as wait:
                     if wait.reason == "paused":
                         return
+                    if wait.reason in life.RESOURCE_WAITS:
+                        # Preserve the original slot across release, restart and
+                        # midnight. Do not rewrite receipts on unrelated touches.
+                        if self.journal.wait_resource(pending[0], wait.reason):
+                            self.changed.add(key)
+                        return wait.due if wait.due > as_of else None
                     with self.journal.write():
                         if wait.due is None:
                             self.journal.block_life(key,wait.reason)
@@ -398,15 +426,11 @@ class Workspace:
                 for earlier in pending
             ):
                 continue
-            # One local author at a time. Leave the other actor queued, without
-            # reserving tokens or counting time spent waiting for the GPU.
-            local_author = False
-            if session and phase in ("choose", "write"):
-                locked = life.load(self.journal, "lock:" + key)
-                local_author = life_budget.local_lab((locked or session)["config"])
-                if local_author and self.local_inference is not None:
-                    return as_of + 1000
+            tick = perf_counter_ns()
             claimed = self.journal.claim(key, step)
+            logger.trace("workspace claim actor={} phase={} local_author={} due_lag_ms={} wake_lag_ms={} us={}",
+                         actor, phase, local_author, max(0, as_of - job["due"]),
+                         max(0, claimed["started"] - as_of), (perf_counter_ns() - tick) // 1000)
             index = (key, step["seq"])
             task = asyncio.create_task(self._run(job, claimed))
             self.active[index] = task
@@ -580,6 +604,10 @@ class Workspace:
             logger.warning("Work step {} {} failed ({})", actor, phase, type(exc).__name__)
             error = "work_step_failed"
         uncertain = phase in {"choose", "plan", "write", "synthesis"} and error in {"model_connection", "work_step_failed"}
+        tick = perf_counter_ns()
         committed = self.journal.finish(step, result, base, error=error, unknown=uncertain)
+        logger.trace("workspace finish actor={} phase={} elapsed_ms={} commit_us={} committed={}",
+                     actor, phase, max(0, stamp() - step["started"]),
+                     (perf_counter_ns() - tick) // 1000, committed)
         return bool(committed and error and job["mode"] == "explore"
                     and self.journal.step(key, step["seq"])["state"] in ("failed", "unknown"))

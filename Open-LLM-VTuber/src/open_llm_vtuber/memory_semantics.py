@@ -7,9 +7,15 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
 from pathlib import Path
+from time import perf_counter
 
 from .memory_profile import LocalProfile
+from .character_memory_repository import memory_namespaces
 
 
 class LocalEncoder:
@@ -62,6 +68,67 @@ class LocalEncoder:
 local_encoder = LocalProfile("ENCODER", LocalEncoder)
 
 
+class _QueryVectors:
+    """One worker per lookup. No entries, permissions or SQL results are cached."""
+
+    def __init__(self):
+        self.encoder = None
+        self.profile = None
+        self.vectors = {}
+
+    def vector(self, encoder, query, stats):
+        # LocalEncoder.revision covers the model, tokenizer bytes and pooling.
+        # Compare the live tokenizer/truncation too. Retire the whole generation
+        # on a profile switch, even if a previous model is later restored.
+        tokenizer = getattr(encoder, "tokenizer", None)
+        profile = (encoder.revision, id(tokenizer), getattr(tokenizer, "truncation", None))
+        if self.encoder is not encoder or self.profile != profile:
+            self.encoder, self.profile = encoder, profile
+            self.vectors.clear()
+        if query not in self.vectors:
+            start = perf_counter()
+            stats["encodes"] += 1
+            self.vectors[query] = encoder.encode([query])[0]
+            stats["encode_ms"] += round(1000 * (perf_counter() - start), 3)
+        return self.vectors[query]
+
+
+@dataclass
+class _Recall:
+    lookup: object
+    owners: tuple
+    stats: Counter = field(default_factory=Counter)
+    cache: _QueryVectors | None = field(default_factory=_QueryVectors)
+
+
+_recall = ContextVar("memory_recall", default=None)
+
+
+@contextmanager
+def recall_scope(lookup):
+    """Bind to the captured turn, including to_thread and direct prompt calls."""
+    current = _recall.get()
+    if current is not None and current.lookup is lookup:
+        yield current.stats
+        return
+    state = _Recall(lookup, tuple(memory_namespaces(lookup.actor, getattr(lookup, "project", ""))))
+    token = _recall.set(state)
+    try:
+        yield state.stats
+    finally:
+        # Cancelling to_thread leaves a copy of this context in the worker.
+        # Detach instead of mutating an in-flight dictionary during inference.
+        state.cache = None
+        state.lookup = None
+        _recall.reset(token)
+
+
+def recall_count(key, amount=1):
+    state = _recall.get()
+    if state is not None:
+        state.stats[key] += amount
+
+
 def vector_schema(conn):
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS semantic_vectors(
@@ -105,7 +172,10 @@ def vector_hits(
 ):
     import numpy as np
 
-    vector = encoder.encode([query])[0]
+    state = _recall.get()
+    recall_count("vector_queries")
+    cache = state.cache if state and owner in state.owners else None
+    vector = cache.vector(encoder, query, state.stats) if cache else encoder.encode([query])[0]
     terms = _terms(vector)
     placeholders = ",".join("?" for _ in terms)
     # Weight rare coordinates: repetitive day-to-day exchanges may share most
@@ -145,4 +215,5 @@ def vector_hits(
         (identity, float(np.frombuffer(blob, dtype="<f4") @ vector))
         for identity, blob in rows
     ]
+    recall_count("cosine_candidates", len(scores))
     return {identity: score for identity, score in scores if score >= threshold}

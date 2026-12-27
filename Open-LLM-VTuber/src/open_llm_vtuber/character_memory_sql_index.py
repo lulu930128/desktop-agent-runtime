@@ -4,6 +4,7 @@ import hashlib
 from .character_memory_repository import CharacterMemoryRepository, MemoryVisibility, store_lock
 from .memory_semantics import (
     local_encoder,
+    recall_count,
     vector_schema,
     remove_vector,
     put_vector,
@@ -13,6 +14,7 @@ import json
 import sqlite3
 from contextlib import closing
 from functools import lru_cache
+from time import perf_counter
 from typing import Any
 
 
@@ -202,7 +204,9 @@ class SQLiteMemoryIndex:
         cutoff="",
         visibility=None,
     ):
+        recall_count("lookups")
         if not self._repository.store_path(namespace).is_file():
+            recall_count("missing_stores")
             return []
         if visibility is None:
             # The original date may be outside the shortened ranking text.
@@ -220,6 +224,8 @@ class SQLiteMemoryIndex:
             query_terms(plan.query_text), key=lambda term: (-len(term), term)
         )
         encoder = local_encoder()
+        if not encoder:
+            recall_count("text_only")
         if not terms and not encoder:
             return []
         expression = " OR ".join('"' + term.replace('"', '""') + '"' for term in terms)
@@ -235,24 +241,31 @@ class SQLiteMemoryIndex:
         with closing(self._connect()) as conn:
             conn.create_function("scope_visible", 2, lambda level, owner: visibility.scope(namespace, level, owner))
             conn.create_function("time_visible", 3, visibility.time)
+            # Reuse decoded FTS rows only within the same SQLite read snapshot.
+            conn.execute("BEGIN")
             hits = {}
+            decoded = set()
             if terms:
+                start = perf_counter()
                 rows = conn.execute(
-                    f"""SELECT entry_json,bm25(memory_entries_fts) rank FROM memory_entries m
+                    f"""SELECT entry_id,entry_json,bm25(memory_entries_fts) rank FROM memory_entries m
                     JOIN memory_entries_fts ON memory_entries_fts.rowid=m.rowid
                     WHERE {where} AND memory_entries_fts MATCH ? ORDER BY rank,entry_id LIMIT ?""",
                     (*args, expression, limit),
                 )
                 for row in rows:
                     entry = json.loads(row["entry_json"])
+                    decoded.add(row["entry_id"])
                     if not has_save_authorization(entry):
                         continue
-                    hits[entry["id"]] = MemorySearchHit(
+                    hits[row["entry_id"]] = MemorySearchHit(
                         entry, 1.0 - row["rank"], ("fts",)
                     )
+                recall_count("fts_candidates", len(decoded))
+                recall_count("fts_ms", round((perf_counter() - start) * 1000, 3))
             if encoder:
                 predicate = f"AND EXISTS (SELECT 1 FROM memory_entries WHERE entry_id=s.id AND {where})"
-                for identity, score in vector_hits(
+                dense = vector_hits(
                     conn,
                     namespace,
                     encoder,
@@ -261,18 +274,28 @@ class SQLiteMemoryIndex:
                     limit,
                     eligible_sql=predicate,
                     eligible_args=args,
-                ).items():
-                    row = conn.execute(
-                        f"SELECT entry_json FROM memory_entries WHERE {where} AND entry_id=?",
-                        (*args, identity),
-                    ).fetchone()
-                    if row and has_save_authorization(json.loads(row[0])):
-                        previous = hits.get(identity)
-                        hits[identity] = MemorySearchHit(
-                            json.loads(row[0]),
-                            score + (previous.score if previous else 0),
-                            ("fts", "vector") if previous else ("vector",),
-                        )
+                )
+                for identity in dense.keys() & hits.keys():
+                    previous = hits[identity]
+                    hits[identity] = MemorySearchHit(
+                        previous.entry, dense[identity] + previous.score, ("fts", "vector")
+                    )
+                remaining = dense.keys() - decoded
+                if remaining:
+                    # One bound JSON array avoids the host's SQL parameter limit.
+                    recall_count("dense_batches")
+                    rows = conn.execute(
+                        f"SELECT entry_id,entry_json FROM memory_entries WHERE {where} "
+                        "AND entry_id IN (SELECT value FROM json_each(?))",
+                        (*args, json.dumps(sorted(remaining))),
+                    )
+                    for row in rows:
+                        entry = json.loads(row["entry_json"])
+                        if has_save_authorization(entry):
+                            hits[row["entry_id"]] = MemorySearchHit(
+                                entry, dense[row["entry_id"]], ("vector",)
+                            )
+            recall_count("memory_hits", len(hits))
             return sorted(hits.values(), key=lambda h: (-h.score, h.entry["id"]))
 
     def search(self, entries, plan, *, namespace=""):

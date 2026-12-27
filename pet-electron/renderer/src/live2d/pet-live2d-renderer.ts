@@ -51,6 +51,7 @@ export type PetModelEnvelopeUpdate = {
   transformRevision: number;
   modelScreenBounds: ModelScreenBounds;
   placementScreenBounds: ModelScreenBounds;
+  vrmBusy?: boolean;
 };
 
 type AnchorDragState = {
@@ -138,6 +139,11 @@ export class PetLive2DRenderer {
   // The second WebGL context is created only when a second format is selected.
   private subdelegate: LAppSubdelegate | null = null;
   private avatar: AvatarStage | null = null;
+  public vrmWalking = false;
+  public vrmPaused = false;
+  public motionText(text: string) {
+    if (this.idleEnabled && !this.vrmPaused) this.avatar?.hear(text);
+  }
   private selection = 0;
   private speechEmotion: string | null = null;
   private lipSync = 0;
@@ -312,10 +318,17 @@ export class PetLive2DRenderer {
   }
 
   private frame3D(stage: AvatarStage, time: number, viewport: CanvasViewportBounds) {
+    const display = window.screen as Screen & { availLeft?: number; availTop?: number };
+    const workArea = display?.availLeft != null && display.availTop != null
+      ? { x: display.availLeft, y: display.availTop, width: display.availWidth, height: display.availHeight }
+      : undefined;
     return stage.frame({
+      workArea,
       time, viewport, anchor: this.anchorScreenPoint, zoom: this.zoomScale,
       expression: this.expressionId || "neutral", speech: this.speechEmotion,
-      activity: this.aiState, lip: this.lipSync
+      activity: this.aiState, lip: this.lipSync,
+      automatic: this.idleEnabled && !this.vrmPaused && !this.anchorDrag && !document.hidden,
+      walking: this.vrmWalking && !this.anchorDrag
     });
   }
 
@@ -1136,7 +1149,7 @@ export class PetLive2DRenderer {
     }
 
     const now = performance.now();
-    if (this.pointerActive || now < this.forceActiveUntilMs) {
+    if (this.pointerActive || this.avatar?.moving || now < this.forceActiveUntilMs) {
       return ACTIVE_RENDER_FPS;
     }
 
@@ -1325,6 +1338,7 @@ export class PetLive2DRenderer {
     );
   }
 
+  private lastVrmBusy = false;
   private maybeReportModelEnvelope(
     modelScreenBounds: ModelScreenBounds,
     placement: () => ModelScreenBounds | null,
@@ -1335,8 +1349,9 @@ export class PetLive2DRenderer {
     }
 
     const previous = this.lastReportedModelScreenBounds;
+    const vrmBusy = this.avatar?.canTravel === false;
     const materiallyChanged =
-      !previous ||
+      !previous || vrmBusy !== this.lastVrmBusy ||
       Math.abs(previous.left - modelScreenBounds.left) >= MODEL_ENVELOPE_REPORT_THRESHOLD_DIP ||
       Math.abs(previous.top - modelScreenBounds.top) >= MODEL_ENVELOPE_REPORT_THRESHOLD_DIP ||
       Math.abs(previous.right - modelScreenBounds.right) >= MODEL_ENVELOPE_REPORT_THRESHOLD_DIP ||
@@ -1349,11 +1364,13 @@ export class PetLive2DRenderer {
       return;
     }
 
+    this.lastVrmBusy = vrmBusy;
     this.lastReportedModelScreenBounds = { ...modelScreenBounds };
     this.lastModelEnvelopeReportedAtMs = frameTimeMs;
     this.modelEnvelopeListener({
       transformRevision: this.transformRevision,
       modelScreenBounds: { ...modelScreenBounds },
+      vrmBusy,
       placementScreenBounds: placement() || { ...modelScreenBounds }
     });
   }

@@ -79,7 +79,10 @@ def prepare_file(actor, name, args):
             relative = space_files.revision_reference(actor, args[field])
             if relative:
                 return failure("use_actor_relative_path", path=relative)
-            space_files._parts(args[field], root=name == "list_personal_files", mutate=mutate)
+            parts = space_files._parts(args[field], root=name == "list_personal_files", mutate=mutate)
+            if (mutate and len(parts) >= 3 and parts[0].casefold() == "projects"
+                    and parts[2].casefold() in {"runs", "out", "previous"}):
+                return failure("protected_personal_path")
         except WorkError as exc:
             return failure(str(exc))
     if name == "search_text" and not args["query"].strip():

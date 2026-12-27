@@ -1,0 +1,203 @@
+{
+  "scope": "isolated synthetic fixtures only, no production process, model, pet or market data",
+  "at": "2026-12-15T15:19:07.376659+08:00",
+  "head": "bb8ef38c952ddaec5e3e4d5aafdc3de3d99a9e7b",
+  "python": "3.10.12",
+  "node": "v24.14.1",
+  "sha256": {
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/market.py": "a1dbd57b9f0a5b19641f48a5493b83d7320c4dc9118bd12caac18387abf7748e",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/gateway.py": "7c8d8f043ec128f714c3ed18f1a773e46ae1c8ed438638111c923dad5d2f9506",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/controls.py": "57839b93d883806c8156940ca0102b7782cbb39da4daa83f819a8c7a686d9986",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/receipts.py": "2a69fadf31268b5dfff0049141110d53c05289b04ecc28f319c4b2d62d40ce07",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/projects.py": "ddedd5051c69405b7a42cdb211c4be3289818e2f280f69290ebcddc6ae43c79a",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/turns.py": "ec24a46e1517c3fb8cf4d07bc9dc3c64bfadf3e775a7fc787351a605d3d6fe42",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/runtime.py": "af11bef308057ed03b35d7e4801d785d87438917c0f07c3acb20141a906ea44f",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/voice.py": "bf68e4885f77b6ecd94c706cbe86f559be0a036a3d5c12101b808a0dad4ccd71",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/routes.py": "0bcb8be1d785b4acb8991873b3a7fbd7b37747e83c804d39b99dbf841983f9a7",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/websocket_handler.py": "c926d5b7db9f5750444f64bff9d36784e58a7904b1ea725f078d86cd3133f976",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/desktop_sessions.py": "1a73ba0deb1f8a7998816863c8629cb70de25c2576bda1e79ccb1cc39a08baea",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/agent/agents/basic_memory_agent.py": "edf72419b492e0dc5058e9e68de108d4bc8728baa3d4d0c263b802148b2b9e96",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/mcpp/tool_executor.py": "1df84bc3982dca4bb7f8b3bdd34e0784ce9037ba9aa9176412669e26f6a59d2f",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/mcpp/turn_scope.py": "b041d598593bf6d51ab97e081cc21579ffe7bad66038a06f24388e8f6f732ccf",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/mcpp/tool_manager.py": "ed30a988f0be584218bb73f349b87f7133e2f7601799bde804caf6b91aa9a7b3",
+    "desktop-agent-runtime/Open-LLM-VTuber/src/open_llm_vtuber/conversations/single_conversation.py": "c7ef7e508aad6f90ca2c0fa0cc710dd51edc4fdc1672426881ad3dc65c41d01f",
+    "desktop-agent-runtime/tests/test_lululab_runtime.py": "ef1094e8d2fa23f22e53bf8dbfb13adcf8f07faadac3c495de7f8d4a7d2dc50f",
+    "desktop-agent-runtime/kuro_launcher/qt_workspace.py": "13bcde2f8af5cf71cd348aef6abff5ba60705595bd3ed994b2dfe1965ffe45d4",
+    "desktop-agent-runtime/kuro_launcher/qt_workspace_device.py": "f79e93a15a52ea8ae61e8e20cda868da408776e680b1062258fd209dd9e0cbeb",
+    "desktop-agent-runtime/kuro_launcher/services.py": "758e0a0f44cf4b68b52fba4ead7bd58a41d46761f2eb8427b2d0fcd0877ba345",
+    "lululab-site-public-export-current/gateway/desktop.mjs": "75d902b80871d71a516b9b939aea9d9ba721fe31c17d137d72cbfdcd5159c3bb",
+    "lululab-site-public-export-current/gateway/protocol.mjs": "7c75d6be7dec2c6b33ac40f566c38f48da524ef64d44c88999226cbc92a43138"
+  },
+  "receipts": [
+    {
+      "request": "96653974-4f7b-4a99-84c5-05504b5b5362",
+      "actor": "kuro",
+      "history": "2026-12-15_15-19-05_fc2351eadfd14093a9ba1241d761d064",
+      "project": "user-b0d7385f68754372a1758c7f062185cd",
+      "revision": 1,
+      "source": "web",
+      "state": "finished",
+      "text": "測試回覆 kuro OMI 123",
+      "updated": "2026-12-15T07:19:06.117820+00:00",
+      "tools": [
+        {
+          "name": "omi-search::omi_ask",
+          "state": "completed",
+          "received": true,
+          "market": {
+            "symbol": "2330",
+            "source": "snapshot",
+            "quote_time": "2026-12-15T07:19:06.081745+00:00",
+            "price": 123,
+            "market_session": "fixture",
+            "is_realtime": true,
+            "freshness": "fresh",
+            "answer_ready": true
+          }
+        }
+      ],
+      "model": "fixture"
+    },
+    {
+      "request": "f9cc8c8e-511e-4f75-818e-da7abc8624ff",
+      "actor": "yuki",
+      "history": "2026-12-15_15-19-06_7a9e29194bb94994855363a3462c0de7",
+      "project": "user-1ff50694657842a4ba334eef7a844b85",
+      "revision": 1,
+      "source": "web",
+      "state": "finished",
+      "text": "測試回覆 yuki",
+      "updated": "2026-12-15T07:19:06.204300+00:00",
+      "tools": [],
+      "model": "fixture"
+    },
+    {
+      "request": "57732a73-09e8-4cfa-9a8e-71f73d45210d",
+      "actor": "kuro",
+      "history": "2026-12-15_15-19-05_fc2351eadfd14093a9ba1241d761d064",
+      "project": "user-b0d7385f68754372a1758c7f062185cd",
+      "revision": 2,
+      "source": "qt",
+      "state": "finished",
+      "text": "測試回覆 kuro OMI 123",
+      "updated": "2026-12-15T07:19:06.313566+00:00",
+      "tools": [],
+      "model": "fixture"
+    },
+    {
+      "request": "6c0dabc7-aaaa-4ab9-b3ae-846dd49cf0db",
+      "actor": "kuro",
+      "history": "2026-12-15_15-19-06_b36982462d4149c0a510388d82df073d",
+      "project": "user-9882b321ccad422cbd8f0c934009fe33",
+      "revision": 1,
+      "source": "web",
+      "state": "finished",
+      "text": "OMI 報價快照，2330 最後有效價 123，時間 2026-12-15T13:30:00+08:00，交易時段未提供。這是快照，非即時報價。整體分析尚未就緒。缺項為intraday。\n",
+      "updated": "2026-12-15T07:19:06.568104+00:00",
+      "tools": [
+        {
+          "name": "omi-search::omi_read_stock_context",
+          "state": "completed",
+          "received": true,
+          "market": {
+            "symbol": "2330",
+            "source": "evidence.data.quote.snapshot",
+            "last_trade_time": "2026-12-15T13:30:00+08:00",
+            "quote_time": "2026-12-15T13:30:00+08:00",
+            "last_price": 123,
+            "answer_ready": false,
+            "cache_only": true,
+            "missing": [
+              "intraday"
+            ]
+          }
+        }
+      ],
+      "model": "fixture"
+    },
+    {
+      "request": "743024de-b6f2-4b26-8ff2-de3996b1b331",
+      "actor": "yuki",
+      "history": "2026-12-15_15-19-06_9194c3a649b8479e8b5ba0cf59eb9f55",
+      "project": "",
+      "revision": 0,
+      "source": "web",
+      "state": "finished",
+      "text": "測試回覆 yuki",
+      "updated": "2026-12-15T07:19:07.041533+00:00",
+      "tools": [],
+      "model": "fixture"
+    }
+  ],
+  "reads": [
+    {
+      "adapter": "web",
+      "actor": "kuro",
+      "history": "2026-12-15_15-19-05_fc2351eadfd14093a9ba1241d761d064",
+      "answers": [
+        {
+          "request": "96653974-4f7b-4a99-84c5-05504b5b5362",
+          "message_id": "e1e47dcd063241f583e5b1ed15e141bd",
+          "text": "測試回覆 kuro OMI 123"
+        },
+        {
+          "request": "57732a73-09e8-4cfa-9a8e-71f73d45210d",
+          "message_id": "c4fff6c30ded44d38e37a16cf32a2c06",
+          "text": "測試回覆 kuro OMI 123"
+        }
+      ]
+    },
+    {
+      "adapter": "web",
+      "actor": "kuro",
+      "history": "2026-12-15_15-19-06_b36982462d4149c0a510388d82df073d",
+      "answers": [
+        {
+          "request": "6c0dabc7-aaaa-4ab9-b3ae-846dd49cf0db",
+          "message_id": "b5e12a24f97e454db95bf011967fbcb1",
+          "text": "OMI 報價快照，2330 最後有效價 123，時間 2026-12-15T13:30:00+08:00，交易時段未提供。這是快照，非即時報價。整體分析尚未就緒。缺項為intraday。\n"
+        }
+      ]
+    },
+    {
+      "adapter": "web",
+      "actor": "yuki",
+      "history": "2026-12-15_15-19-06_9194c3a649b8479e8b5ba0cf59eb9f55",
+      "answers": [
+        {
+          "request": "743024de-b6f2-4b26-8ff2-de3996b1b331",
+          "message_id": "330fd456c54b418a98f1cdfb88d85f42",
+          "text": "測試回覆 yuki"
+        }
+      ]
+    },
+    {
+      "adapter": "web",
+      "device": {
+        "agentId": "yuki",
+        "presentationInstance": "synthetic",
+        "instanceId": "window",
+        "opacity": 60.5,
+        "scale": 125,
+        "alwaysOnTop": true,
+        "x": -10,
+        "y": 20,
+        "scope": "actor"
+      },
+      "state": "applied",
+      "request": "f0f6865c-8d68-45a9-be63-76e7418c9a6a"
+    },
+    {
+      "adapter": "qt",
+      "actor": "yuki",
+      "history": "2026-12-15_15-19-06_9194c3a649b8479e8b5ba0cf59eb9f55",
+      "answers": [
+        {
+          "request": "743024de-b6f2-4b26-8ff2-de3996b1b331",
+          "message_id": "330fd456c54b418a98f1cdfb88d85f42",
+          "text": "測試回覆 yuki"
+        }
+      ]
+    }
+  ]
+}

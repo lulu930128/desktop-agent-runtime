@@ -106,9 +106,10 @@ def compare(previous, text, purpose):
 READ = {"read_personal_file", "fetch_content", "private_read"}
 SEARCH = {"search_web", "smart_search_web", "advanced_search_web", "search_text"}
 EDIT = {"save_personal_file", "patch_text_file", "append_text_file"}
-RESEARCH = READ | SEARCH | {"run_project", "calculate"}
+EXPERIMENT = {"run_project", "implement_python"}
+RESEARCH = READ | SEARCH | EXPERIMENT | {"calculate"}
 MATCH = {
-    "experiment": {"run_project"},
+    "experiment": EXPERIMENT,
     "plan": {"create_my_plan", "reschedule_my_plan", "cancel_my_plan"},
     "organize": EDIT | {"create_personal_folder", "move_personal_file"},
     "read": READ,
@@ -134,9 +135,14 @@ def evidence(pick, writing, papers, outcome):
                                       "duplicate_stopped" if item.get("reason") == "no_progress_finish_task"
                                       else "result_unknown" if item.get("reason") == "personal_result_unknown"
                                       else "failed")))
+            if item["tool"] in EXPERIMENT:
+                tools[-1].update({k: item[k] for k in ("exit", "artifactCount") if k in item})
     result = dict(purpose=pick.get("purpose", "rest" if pick.get("choice") == "rest" else "unspecified"),
                   actions=tools, sources=papers)
     failures = [t for t in tools if not t["ok"]]
+    runs = [t for t in tools if t["tool"] in EXPERIMENT and t["outcome"] != "duplicate_stopped"]
+    if runs:
+        result["experiment"] = runs[-1]
     skipped = pick.get("querySkipped") or pick.get("exchangeSkipped")
     if skipped:
         result["skipped"] = skipped
@@ -180,6 +186,15 @@ def reflection(item, outcome):
         parts.append("已保存新稿")
     if item["actions"]:
         parts.append(f"本期工具成功 {sum(t['ok'] for t in item['actions'])} / {len(item['actions'])}")
+    if run := item.get("experiment"):
+        if run["ok"] and run.get("exit") == 0:
+            parts.append("實驗正常結束" + (f"，發布 {run['artifactCount']} 個檔案" if "artifactCount" in run else ""))
+        elif run["reason"] == "no_artifact":
+            parts.append("程式正常退出，未發布產物")
+        elif run["reason"] == "artifact_readback_failed":
+            parts.append("程式正常退出，產物尚未確認讀回")
+        elif not run["ok"]:
+            parts.append("最後一次實驗未確認成功")
     if item["sources"]:
         parts.append(f"取得 {len(item['sources'])} 筆文獻資料")
     if item.get("exchange"):

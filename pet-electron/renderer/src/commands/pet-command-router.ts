@@ -41,7 +41,11 @@ export function bindPetCommands({
       return;
     }
 
-    if (payload.type === "pet-native") {
+    if (payload.type === "vrm-travel") {
+      renderer.vrmWalking = payload.enabled === true;
+    } else if (payload.type === "vrm-paused") {
+      renderer.vrmPaused = payload.enabled === true;
+    } else if (payload.type === "pet-native") {
       renderer.previewNative(payload.id || "");
     } else if (payload.type === "pet-preview") {
       renderer.previewBeat(payload.beat || "");

@@ -1,0 +1,1013 @@
+{
+  "start": "2026-12-15T08:55:35.612397+08:00",
+  "sdk": "1.109.1",
+  "capability": {
+    "model": "gpt-6-luna",
+    "status": "supported",
+    "route": "responses",
+    "levels": [
+      "none",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "default": "none",
+    "provider_default": "medium",
+    "parameter": "reasoning.effort",
+    "evidence": "openai_model_card",
+    "auto_policy": null
+  },
+  "corpus": "c5ac844b3acaf58eafc26ccf4dbb7e8c3b0bb417f11458c2b819b796d777a31d",
+  "source": "configured factory, synthetic cases",
+  "results": [
+    {
+      "case": "daily",
+      "level": "low",
+      "correct": true,
+      "visible_chars": 5,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "low",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 40,
+          "cached_tokens": 0,
+          "output_tokens": 119,
+          "reasoning_tokens": 110,
+          "first_text_ms": 4500.0,
+          "elapsed_ms": 4594.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 6.35e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 4594.0
+    },
+    {
+      "case": "daily",
+      "level": "high",
+      "correct": true,
+      "visible_chars": 5,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "high",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 40,
+          "cached_tokens": 0,
+          "output_tokens": 64,
+          "reasoning_tokens": 55,
+          "first_text_ms": 2688.0,
+          "elapsed_ms": 2750.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 3.6e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 2750.0
+    },
+    {
+      "case": "zh",
+      "level": "low",
+      "correct": true,
+      "visible_chars": 4,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "low",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 26,
+          "cached_tokens": 0,
+          "output_tokens": 8,
+          "reasoning_tokens": 0,
+          "first_text_ms": 594.0,
+          "elapsed_ms": 672.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 6.6e-06,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 672.0
+    },
+    {
+      "case": "zh",
+      "level": "high",
+      "correct": true,
+      "visible_chars": 4,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "high",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 26,
+          "cached_tokens": 0,
+          "output_tokens": 44,
+          "reasoning_tokens": 34,
+          "first_text_ms": 594.0,
+          "elapsed_ms": 656.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 2.46e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 656.0
+    },
+    {
+      "case": "ja",
+      "level": "low",
+      "correct": true,
+      "visible_chars": 5,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "low",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 36,
+          "cached_tokens": 0,
+          "output_tokens": 32,
+          "reasoning_tokens": 24,
+          "first_text_ms": 531.0,
+          "elapsed_ms": 656.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 1.96e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 656.0
+    },
+    {
+      "case": "ja",
+      "level": "high",
+      "correct": true,
+      "visible_chars": 5,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "high",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 36,
+          "cached_tokens": 0,
+          "output_tokens": 46,
+          "reasoning_tokens": 38,
+          "first_text_ms": 641.0,
+          "elapsed_ms": 688.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 2.66e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 688.0
+    },
+    {
+      "case": "knowledge",
+      "level": "low",
+      "correct": true,
+      "visible_chars": 7,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "low",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 18,
+          "cached_tokens": 0,
+          "output_tokens": 6,
+          "reasoning_tokens": 0,
+          "first_text_ms": 375.0,
+          "elapsed_ms": 437.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 4.8e-06,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 437.0
+    },
+    {
+      "case": "knowledge",
+      "level": "high",
+      "correct": true,
+      "visible_chars": 7,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "high",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 18,
+          "cached_tokens": 0,
+          "output_tokens": 26,
+          "reasoning_tokens": 18,
+          "first_text_ms": 438.0,
+          "elapsed_ms": 500.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 1.48e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 500.0
+    },
+    {
+      "case": "memory",
+      "level": "low",
+      "correct": true,
+      "visible_chars": 2,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "low",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 42,
+          "cached_tokens": 0,
+          "output_tokens": 28,
+          "reasoning_tokens": 20,
+          "first_text_ms": 454.0,
+          "elapsed_ms": 532.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 1.82e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 532.0
+    },
+    {
+      "case": "memory",
+      "level": "high",
+      "correct": true,
+      "visible_chars": 2,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "high",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 42,
+          "cached_tokens": 0,
+          "output_tokens": 51,
+          "reasoning_tokens": 43,
+          "first_text_ms": 640.0,
+          "elapsed_ms": 703.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 2.97e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 703.0
+    },
+    {
+      "case": "tool",
+      "level": "low",
+      "correct": true,
+      "visible_chars": 3,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "low",
+          "tool_count": 2,
+          "continuation": false,
+          "opaque_present": false
+        },
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "low",
+          "tool_count": 2,
+          "continuation": true,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 82,
+          "cached_tokens": 0,
+          "output_tokens": 19,
+          "reasoning_tokens": 0,
+          "first_text_ms": null,
+          "elapsed_ms": 625.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 1.77e-05,
+          "status": "tool_requested"
+        },
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 114,
+          "cached_tokens": 0,
+          "output_tokens": 6,
+          "reasoning_tokens": 0,
+          "first_text_ms": 437.0,
+          "elapsed_ms": 531.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 1.44e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [
+        "synthetic_read_completed"
+      ],
+      "elapsed_ms": 1156.0
+    },
+    {
+      "case": "tool",
+      "level": "high",
+      "correct": true,
+      "visible_chars": 3,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "high",
+          "tool_count": 2,
+          "continuation": false,
+          "opaque_present": false
+        },
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "high",
+          "tool_count": 2,
+          "continuation": true,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 82,
+          "cached_tokens": 0,
+          "output_tokens": 19,
+          "reasoning_tokens": 0,
+          "first_text_ms": null,
+          "elapsed_ms": 484.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 1.77e-05,
+          "status": "tool_requested"
+        },
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 114,
+          "cached_tokens": 0,
+          "output_tokens": 6,
+          "reasoning_tokens": 0,
+          "first_text_ms": 344.0,
+          "elapsed_ms": 407.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 1.44e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [
+        "synthetic_read_completed"
+      ],
+      "elapsed_ms": 891.0
+    },
+    {
+      "case": "analysis",
+      "level": "low",
+      "correct": true,
+      "visible_chars": 2,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "low",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 51,
+          "cached_tokens": 0,
+          "output_tokens": 124,
+          "reasoning_tokens": 116,
+          "first_text_ms": 1281.0,
+          "elapsed_ms": 1328.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 6.71e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 1328.0
+    },
+    {
+      "case": "analysis",
+      "level": "high",
+      "correct": true,
+      "visible_chars": 2,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "high",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 51,
+          "cached_tokens": 0,
+          "output_tokens": 192,
+          "reasoning_tokens": 184,
+          "first_text_ms": 1797.0,
+          "elapsed_ms": 1859.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 0.0001011,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 1859.0
+    },
+    {
+      "case": "engineering",
+      "level": "low",
+      "correct": true,
+      "visible_chars": 1,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "low",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": "low",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 54,
+          "cached_tokens": 0,
+          "output_tokens": 35,
+          "reasoning_tokens": 28,
+          "first_text_ms": 656.0,
+          "elapsed_ms": 703.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 2.29e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 703.0
+    },
+    {
+      "case": "engineering",
+      "level": "high",
+      "correct": true,
+      "visible_chars": 1,
+      "wire": [
+        {
+          "status": 200,
+          "model": "gpt-6-luna",
+          "path": "/v1/responses",
+          "stream": true,
+          "store": false,
+          "effort": "high",
+          "tool_count": 0,
+          "continuation": false,
+          "opaque_present": false
+        }
+      ],
+      "requests": [
+        {
+          "model": "gpt-6-luna",
+          "route": "responses",
+          "capability": "supported",
+          "evidence": "openai_model_card",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "reasoning.effort",
+          "requested": "high",
+          "mapped": "high",
+          "sent": "high",
+          "effective": "high",
+          "reported_model": "gpt-6-luna",
+          "input_tokens": 54,
+          "cached_tokens": 0,
+          "output_tokens": 56,
+          "reasoning_tokens": 49,
+          "first_text_ms": 657.0,
+          "elapsed_ms": 703.0,
+          "cost_basis": {
+            "usd_per_million": [
+              0.1,
+              0.01,
+              0.5
+            ],
+            "tier": "standard_text",
+            "date": "2026-12-15"
+          },
+          "estimated_usd": 3.34e-05,
+          "status": "completed"
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 703.0
+    }
+  ],
+  "end": "2026-12-15T08:55:54.449131+08:00"
+}

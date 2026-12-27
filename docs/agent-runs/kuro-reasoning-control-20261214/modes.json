@@ -1,0 +1,518 @@
+{
+  "start": "2026-12-15T08:43:06.715216+08:00",
+  "hashes": {
+    "ollama_llm.py": "4d1a7ceb7fc4b16171ed2c4a64ea8325c41b35bdb7a71629057b7f1f173c440c",
+    "openai_compatible_llm.py": "736815e8cea14a50e0845fe546cf9e9ce61fbee0e6e226af250f8a758471d2fb",
+    "reasoning.py": "a79a64cec994a357a8aa3d543e2237314f4d2608415cb6f55e73238e470a8323",
+    "stateless_llm_factory.py": "dbbf80b685079c7a32db7d707a9a715cfb0bbea254946396cd9cbe1355d1a1f9",
+    "benchmark.py": "cb0910c44fcf97cfda418da253cfb27240f40d965bb93ba86c73e524e2f88538"
+  },
+  "model": "qwen3.5:9b-q4_K_M",
+  "capability": {
+    "model": "qwen3.5:9b-q4_K_M",
+    "status": "supported",
+    "route": "ollama",
+    "levels": [
+      "off",
+      "on"
+    ],
+    "default": null,
+    "provider_default": "on",
+    "parameter": "think",
+    "evidence": "ollama_show",
+    "auto_policy": null
+  },
+  "python": "3.10.12 | packaged by conda-forge | (main, Jun 23 2023, 22:34:57) [MSC v.1936 64 bit (AMD64)]",
+  "sdk": "1.109.1",
+  "source": "13e20ac63f093de1d6db6ca627e1d6f85a0625ca",
+  "corpus": "c5ac844b3acaf58eafc26ccf4dbb7e8c3b0bb417f11458c2b819b796d777a31d",
+  "baseline_mib": 15277,
+  "engine": "ollama version is 0.40.22",
+  "temperature": 0,
+  "state": "synthetic-only",
+  "results": [
+    {
+      "wire": [
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": false,
+          "stream": true,
+          "tool_count": 0,
+          "http_status": 200
+        }
+      ],
+      "case": "daily",
+      "level": "off",
+      "correct": false,
+      "visible_chars": 5,
+      "requests": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "off",
+          "mapped": false,
+          "sent": false,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 47,
+          "cached_tokens": null,
+          "output_tokens": 6,
+          "reasoning_tokens": null,
+          "first_text_ms": 8922.0,
+          "elapsed_ms": 9000.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 67004999,
+          "load_ns": 8684859600,
+          "tokens_per_second": 89.55
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 9000.0,
+      "gpu_used_mib": 15277,
+      "samples": 11,
+      "digest": "56671c2ab9385f9c"
+    },
+    {
+      "wire": [
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": true,
+          "stream": true,
+          "tool_count": 0,
+          "http_status": 200
+        }
+      ],
+      "case": "daily",
+      "level": "on",
+      "correct": false,
+      "visible_chars": 0,
+      "requests": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "on",
+          "mapped": true,
+          "sent": true,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 45,
+          "cached_tokens": null,
+          "output_tokens": 4051,
+          "reasoning_tokens": null,
+          "first_text_ms": null,
+          "elapsed_ms": 40204.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "truncated",
+          "eval_ns": 40106627000,
+          "load_ns": 8423200,
+          "tokens_per_second": 101.01
+        }
+      ],
+      "status": "truncated",
+      "tools": [],
+      "elapsed_ms": 40204.0,
+      "gpu_used_mib": 8946,
+      "samples": 48,
+      "digest": "56671c2ab9385f9c"
+    },
+    {
+      "wire": [
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": false,
+          "stream": true,
+          "tool_count": 2,
+          "http_status": 200
+        },
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": false,
+          "stream": true,
+          "tool_count": 2,
+          "http_status": 200
+        }
+      ],
+      "case": "tool",
+      "level": "off",
+      "correct": true,
+      "visible_chars": 3,
+      "requests": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "off",
+          "mapped": false,
+          "sent": false,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 353,
+          "cached_tokens": null,
+          "output_tokens": 26,
+          "reasoning_tokens": null,
+          "first_text_ms": null,
+          "elapsed_ms": 437.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "tool_requested",
+          "eval_ns": 253187000,
+          "load_ns": 6845100,
+          "tokens_per_second": 102.69
+        },
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "off",
+          "mapped": false,
+          "sent": false,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 395,
+          "cached_tokens": null,
+          "output_tokens": 4,
+          "reasoning_tokens": null,
+          "first_text_ms": 109.0,
+          "elapsed_ms": 141.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 31889000,
+          "load_ns": 5998300,
+          "tokens_per_second": 125.44
+        }
+      ],
+      "status": "completed",
+      "tools": [
+        "synthetic_read_completed"
+      ],
+      "elapsed_ms": 578.0,
+      "gpu_used_mib": 8907,
+      "samples": 1,
+      "digest": "56671c2ab9385f9c"
+    },
+    {
+      "wire": [
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": true,
+          "stream": true,
+          "tool_count": 2,
+          "http_status": 200
+        },
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": true,
+          "stream": true,
+          "tool_count": 2,
+          "http_status": 200
+        }
+      ],
+      "case": "tool",
+      "level": "on",
+      "correct": true,
+      "visible_chars": 3,
+      "requests": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "on",
+          "mapped": true,
+          "sent": true,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 351,
+          "cached_tokens": null,
+          "output_tokens": 60,
+          "reasoning_tokens": null,
+          "first_text_ms": null,
+          "elapsed_ms": 672.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "tool_requested",
+          "eval_ns": 579420000,
+          "load_ns": 6448300,
+          "tokens_per_second": 103.55
+        },
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "on",
+          "mapped": true,
+          "sent": true,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 397,
+          "cached_tokens": null,
+          "output_tokens": 34,
+          "reasoning_tokens": null,
+          "first_text_ms": 421.0,
+          "elapsed_ms": 453.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 325476000,
+          "load_ns": 6822800,
+          "tokens_per_second": 104.46
+        }
+      ],
+      "status": "completed",
+      "tools": [
+        "synthetic_read_completed"
+      ],
+      "elapsed_ms": 1125.0,
+      "gpu_used_mib": 8911,
+      "samples": 2,
+      "digest": "56671c2ab9385f9c"
+    },
+    {
+      "wire": [
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": false,
+          "stream": true,
+          "tool_count": 0,
+          "http_status": 200
+        }
+      ],
+      "case": "analysis",
+      "level": "off",
+      "correct": false,
+      "visible_chars": 4,
+      "requests": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "off",
+          "mapped": false,
+          "sent": false,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 49,
+          "cached_tokens": null,
+          "output_tokens": 5,
+          "reasoning_tokens": null,
+          "first_text_ms": 109.0,
+          "elapsed_ms": 140.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 42717000,
+          "load_ns": 6054600,
+          "tokens_per_second": 117.05
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 140.0,
+      "gpu_used_mib": 8911,
+      "samples": 1,
+      "digest": "56671c2ab9385f9c"
+    },
+    {
+      "wire": [
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": true,
+          "stream": true,
+          "tool_count": 0,
+          "http_status": 200
+        }
+      ],
+      "case": "analysis",
+      "level": "on",
+      "correct": true,
+      "visible_chars": 2,
+      "requests": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "on",
+          "mapped": true,
+          "sent": true,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 47,
+          "cached_tokens": null,
+          "output_tokens": 3420,
+          "reasoning_tokens": null,
+          "first_text_ms": 33922.0,
+          "elapsed_ms": 33938.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 33851309000,
+          "load_ns": 5511900,
+          "tokens_per_second": 101.03
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 33938.0,
+      "gpu_used_mib": 8916,
+      "samples": 41,
+      "digest": "56671c2ab9385f9c"
+    },
+    {
+      "wire": [
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": false,
+          "stream": true,
+          "tool_count": 0,
+          "http_status": 200
+        }
+      ],
+      "case": "engineering",
+      "level": "off",
+      "correct": true,
+      "visible_chars": 1,
+      "requests": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "off",
+          "mapped": false,
+          "sent": false,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 54,
+          "cached_tokens": null,
+          "output_tokens": 2,
+          "reasoning_tokens": null,
+          "first_text_ms": 140.0,
+          "elapsed_ms": 156.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 12398000,
+          "load_ns": 6854100,
+          "tokens_per_second": 161.32
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 156.0,
+      "gpu_used_mib": 8911,
+      "samples": 1,
+      "digest": "56671c2ab9385f9c"
+    },
+    {
+      "wire": [
+        {
+          "path": "/api/chat",
+          "model": "qwen3.5:9b-q4_K_M",
+          "think": true,
+          "stream": true,
+          "tool_count": 0,
+          "http_status": 200
+        }
+      ],
+      "case": "engineering",
+      "level": "on",
+      "correct": true,
+      "visible_chars": 1,
+      "requests": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "on",
+          "mapped": true,
+          "sent": true,
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 52,
+          "cached_tokens": null,
+          "output_tokens": 684,
+          "reasoning_tokens": null,
+          "first_text_ms": 6797.0,
+          "elapsed_ms": 6797.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 6714986000,
+          "load_ns": 7114300,
+          "tokens_per_second": 101.86
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 6813.0,
+      "gpu_used_mib": 8911,
+      "samples": 9,
+      "digest": "56671c2ab9385f9c"
+    }
+  ],
+  "end": "2026-12-15T08:44:38.767117+08:00"
+}

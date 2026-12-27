@@ -1,0 +1,164 @@
+{
+  "status": "ISOLATED_DOM_PASS",
+  "checks": [
+    {
+      "name": "off-record",
+      "passed": true
+    },
+    {
+      "name": "model-options",
+      "passed": true
+    },
+    {
+      "name": "role-default",
+      "passed": true
+    },
+    {
+      "name": "one-turn",
+      "passed": true
+    },
+    {
+      "name": "provider-return",
+      "passed": true
+    },
+    {
+      "name": "provider-usage",
+      "passed": true
+    },
+    {
+      "name": "missing-effective",
+      "passed": true
+    }
+  ],
+  "productionAdoption": false,
+  "consumer": {
+    "model": "qwen3.8:latest",
+    "synthetic": true,
+    "productionAdoption": false,
+    "wire": [
+      {
+        "model": "qwen3.8:latest",
+        "think": "medium",
+        "http_status": 200
+      }
+    ],
+    "start": {
+      "type": "control",
+      "text": "conversation-chain-start",
+      "turn_id": "efcd7f9101f04c6ba869687085f82f3d"
+    },
+    "chat_correct": true,
+    "history": [
+      {
+        "turn_id": "efcd7f9101f04c6ba869687085f82f3d",
+        "project_id": "",
+        "requests": [
+          {
+            "model": "qwen3.8:latest",
+            "route": "ollama",
+            "capability": "supported",
+            "evidence": "ollama_show",
+            "policy": null,
+            "decision": null,
+            "source": "override",
+            "parameter": "think",
+            "requested": "medium",
+            "mapped": "medium",
+            "sent": "medium",
+            "effective": null,
+            "reported_model": null,
+            "input_tokens": 1225,
+            "cached_tokens": null,
+            "output_tokens": 91,
+            "reasoning_tokens": null,
+            "first_text_ms": 42765.0,
+            "elapsed_ms": 43797.0,
+            "cost_basis": null,
+            "estimated_usd": null,
+            "status": "completed",
+            "eval_ns": 5189802000,
+            "load_ns": 20148592100
+          }
+        ],
+        "status": "completed",
+        "tools": [],
+        "elapsed_ms": 43828.0
+      }
+    ],
+    "ws": [
+      {
+        "type": "model-usage",
+        "turn_id": "efcd7f9101f04c6ba869687085f82f3d",
+        "project_id": "",
+        "requests": [
+          {
+            "model": "qwen3.8:latest",
+            "route": "ollama",
+            "capability": "supported",
+            "evidence": "ollama_show",
+            "policy": null,
+            "decision": null,
+            "source": "override",
+            "parameter": "think",
+            "requested": "medium",
+            "mapped": "medium",
+            "sent": "medium",
+            "effective": null,
+            "reported_model": null,
+            "input_tokens": 1225,
+            "cached_tokens": null,
+            "output_tokens": 91,
+            "reasoning_tokens": null,
+            "first_text_ms": 42765.0,
+            "elapsed_ms": 43797.0,
+            "cost_basis": null,
+            "estimated_usd": null,
+            "status": "completed",
+            "eval_ns": 5189802000,
+            "load_ns": 20148592100
+          }
+        ],
+        "status": "completed",
+        "tools": [],
+        "elapsed_ms": 43828.0
+      }
+    ],
+    "work": {
+      "requests": [
+        {
+          "model": "qwen3.8:latest",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "role",
+          "parameter": "think",
+          "requested": "low",
+          "mapped": "low",
+          "sent": "low",
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 358,
+          "cached_tokens": null,
+          "output_tokens": 184,
+          "reasoning_tokens": null,
+          "first_text_ms": 17063.0,
+          "elapsed_ms": 17063.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 10794300000,
+          "load_ns": 6314000
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 17063.0
+    },
+    "work_state": "done",
+    "work_correct": true,
+    "replay": true
+  },
+  "fingerprint": "1123abe2426befdaf3d26c8cdb66d2f131ca1a382f4a997813c35c461fd05298"
+}

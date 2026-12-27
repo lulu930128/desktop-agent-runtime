@@ -517,7 +517,10 @@ export class Live2DDebugOverlay {
         ? `viewport ${formatNumber(snapshot.actualViewportBounds.x, 0)},${formatNumber(snapshot.actualViewportBounds.y, 0)} err ${formatNumber(snapshot.viewportOriginError?.x || 0)},${formatNumber(snapshot.viewportOriginError?.y || 0)}`
         : "viewport unavailable",
       snapshot.avatar
-        ? "vertices " + snapshot.avatar.vertices + " clips " + snapshot.avatar.features.clips
+        ? snapshot.avatar.motion
+          ? "VRM " + snapshot.avatar.motion.base + " / " + (snapshot.avatar.motion.upper || "—") +
+            "   " + snapshot.avatar.features.clips + " actions"
+          : "vertices " + snapshot.avatar.vertices + " clips " + snapshot.avatar.features.clips
         : model
         ? `params ${model.parameters.length} parts ${model.parts.length} drawables ${model.drawables.length}`
         : "params 0 parts 0 drawables 0",

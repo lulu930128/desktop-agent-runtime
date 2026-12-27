@@ -1069,6 +1069,7 @@ export class BackendClient {
         });
       }
       const matchesActor = !event.actor || event.actor === this.presentation?.confUid;
+      if (matchesActor && event.displayText) this.renderer.motionText?.(event.displayText);
       this.playAudioPayload(event.audioBase64, event.segmentId, matchesActor ? event.emotion : undefined);
     } else if (event.type === "synth-complete") {
       this.markBackendSynthComplete();
@@ -1094,6 +1095,7 @@ export class BackendClient {
     } else if (event.type === "audio-play-start") {
       this.updateState({ aiState: "speaking" });
     } else if (event.type === "assistant-text") {
+      this.renderer.motionText?.(event.text);
       const text = this.setAssistantText(event.text);
       if (text) {
         this.updateState({ latestAssistantText: text });

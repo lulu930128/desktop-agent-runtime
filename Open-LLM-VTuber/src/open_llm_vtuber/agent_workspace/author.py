@@ -416,12 +416,22 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
                    "when present in handoff.references. They are second-hand, not a fresh paper search.")
     if life:
         system += life_actions.DESK
+        if personal and "implement_python" in personal.names:
+            system += ("\n若本期選擇實作 Python，請直接用 implement_python 送出自行設計的完整程式。"
+                       "首次自訂 project，續作沿用 projects 中的 project 原名。此動作一次完成建目錄、"
+                       "保存版本、執行、發布與小檔讀回，確認產物後結束工具階段。無產物或讀回失敗可修正程式。"
+                       "Python 的工作目錄就是該專案，切勿 chdir、加 Projects/ 前綴或用宿主機路徑。"
+                       "直接讀 guestInput 相對路徑，寫 out/ 即可。只有已有原始碼才用 run_project。"
+                       "這些是可選能力，沒有實作意圖時照常自行決定。")
     data = dict(topic=job["topic"], author=actor, contributors=[dict(id=a,name=names[a]) for a in job["actors"]],
                 roleName=role.character_name, observations=traits, handoff=handoff)
     if dialogue is not None:
         data.update(dialogue)
     if activity is not None:
         data.update(life_actions.history_for_model(activity) if life else activity)
+        if life and local_ollama and personal and "run_project" in personal.names:
+            from . import lab_projects
+            data["projects"] = lab_projects.context(life.j, actor)
         if life:
             data["currentEvidence"] = []
             if phase == "write":
@@ -584,16 +594,25 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         name = next(iter(output))
         signature = json.dumps(output, ensure_ascii=False, sort_keys=True)
         if signature in seen:
-            finishing = True
-            if final_schema:
-                llm.response_schema = final_schema
-            system += ("\nThe same file request already has a receipt and no new change occurred. "
-                       "File calls have ended. Return the original task's final JSON directly.")
             receipt = dict(ok=False, reason="no_progress_finish_task", outcome="duplicate_stopped")
+            # One opportunity to switch actions, never a second dispatch of this duplicate.
+            if (lab and personal and "implement_python" in personal.names and
+                    name in {"list_personal_files", "read_personal_file", "run_project", "implement_python",
+                             "create_personal_folder", "save_personal_file", "patch_text_file", "append_text_file"}
+                    and not any(t.get("outcome") in ("duplicate_stopped", "result_unknown") for t in tool_events)):
+                receipt["hint"] = ("Do not repeat this request. Use the receipt already supplied. "
+                                   "If implementing, choose a different action or corrected source, "
+                                   "otherwise finish or rest.")
+            else:
+                finishing = True
+                if final_schema:
+                    llm.response_schema = final_schema
+                system += ("\nThe same request already has a receipt. "
+                           "File calls have ended. Return the final JSON directly.")
         elif personal is None:
             receipt = dict(ok=False, reason="tool_unavailable", outcome="not_sent")
         else:
-            if lab and name == "run_project" and not recovering:
+            if lab and name in ("run_project", "implement_python") and not recovering:
                 # Pin the selected experiment and its ordinal before reservation. A retry
                 # must look up this exact receipt before the model can request another tool.
                 save_round(pendingExperiment=output)
@@ -615,6 +634,19 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         tool_events.append(dict(tool=name, ok=receipt["ok"], reason=receipt.get("reason"),
                                 outcome=receipt.get("outcome", "succeeded" if receipt["ok"] else "failed"),
                                 replay=receipt.get("replay", False)))
+        if name in ("run_project", "implement_python"):
+            for key in ("exit", "artifactCount"):
+                if key in receipt:
+                    tool_events[-1][key] = receipt[key]
+            if name == "implement_python" and receipt.get("outcome") == "result_unknown":
+                finishing = True
+                llm.response_schema = final_schema
+                system += "\nResult unknown. Do not retry or claim success. Return the final JSON."
+            elif (name == "implement_python" and receipt["ok"] and receipt.get("exit") == 0
+                  and any(a.get("verified") for a in receipt.get("artifacts", ()))):
+                finishing = True
+                llm.response_schema = final_schema
+                system += "\nReview the verified artifact receipt and return the final JSON directly."
         messages.extend((dict(role="assistant", content=pack({"output": output})),
                          dict(role="user", content=pack({"privateToolReceipt": receipt}))))
         if life:
@@ -622,7 +654,8 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
 
     try:
         if pending_experiment is not None:
-            expect(lab and isinstance(pending_experiment, dict) and set(pending_experiment) == {"run_project"},
+            expect(lab and isinstance(pending_experiment, dict)
+                   and set(pending_experiment) in ({"run_project"}, {"implement_python"}),
                    "invalid_life_receipt")
             await dispatch_tool(pending_experiment, recovering=True)
         while not pending_letter:

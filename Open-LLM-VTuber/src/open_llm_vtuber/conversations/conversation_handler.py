@@ -8,6 +8,7 @@ from loguru import logger
 
 from ..chat_group import ChatGroupManager
 from ..chat_history_manager import store_message
+from ..chat_event_manager import await_history_write
 from ..service_context import ServiceContext
 from .group_conversation import process_group_conversation
 from .single_conversation import process_single_conversation
@@ -138,18 +139,17 @@ async def handle_individual_interrupt(
             logger.error(f"Error handling interrupt: {e}")
 
         if context.history_uid:
+            actor, history = context.character_config.conf_uid, context.history_uid
             if heard_response and heard_response != "launcher-interrupt":
-                store_message(
-                    conf_uid=context.character_config.conf_uid,
-                    history_uid=context.history_uid,
+                await await_history_write(store_message,
+                    conf_uid=actor, history_uid=history,
                     role="ai",
                     content=heard_response,
                     name=context.character_config.character_name,
                     avatar=context.character_config.avatar,
                 )
-            store_message(
-                conf_uid=context.character_config.conf_uid,
-                history_uid=context.history_uid,
+            await await_history_write(store_message,
+                conf_uid=actor, history_uid=history,
                 role="system",
                 content="[Interrupted by user]",
             )
@@ -199,17 +199,16 @@ async def handle_group_interrupt(
                 try:
                     member_ctx = client_contexts[member_uid]
                     member_ctx.agent_engine.handle_interrupt(heard_response)
-                    store_message(
-                        conf_uid=member_ctx.character_config.conf_uid,
-                        history_uid=member_ctx.history_uid,
+                    actor, history = member_ctx.character_config.conf_uid, member_ctx.history_uid
+                    await await_history_write(store_message,
+                        conf_uid=actor, history_uid=history,
                         role="ai",
                         content=heard_response,
                         name=context.character_config.character_name,
                         avatar=context.character_config.avatar,
                     )
-                    store_message(
-                        conf_uid=member_ctx.character_config.conf_uid,
-                        history_uid=member_ctx.history_uid,
+                    await await_history_write(store_message,
+                        conf_uid=actor, history_uid=history,
                         role="system",
                         content="[Interrupted by user]",
                     )

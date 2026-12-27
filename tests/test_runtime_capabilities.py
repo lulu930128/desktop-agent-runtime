@@ -86,7 +86,7 @@ class LifecycleTests(unittest.TestCase):
             tts.assert_not_called()
 
     def test_model_path_must_stay_in_canonical_root(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / 'launcher_logs') as directory:
+        with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'live2d-models').mkdir()
             character = SimpleNamespace(live2d_model_name='fixture', conf_uid='fixture', conf_name='fixture')

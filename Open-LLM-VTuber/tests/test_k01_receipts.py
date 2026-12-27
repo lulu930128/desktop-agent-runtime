@@ -47,7 +47,7 @@ class Receipts(unittest.IsolatedAsyncioTestCase):
             if row["type"]=="tool_call_status":
                 self.events.append(row)
                 _record_speech_status(self.states,row)
-                _store_tool_status_event(context=self.ctx,output_item=row,skip_history=False,
+                await _store_tool_status_event(actor="fixture",history="thread",notify=None,output_item=row,skip_history=False,
                                          turn_id="original",project_id="project")
 
     async def test_cancel_before_confirmation(self):

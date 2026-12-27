@@ -25,6 +25,7 @@ from .types import (
 )
 from ..service_context import ServiceContext
 from ..chat_history_manager import store_message
+from ..chat_event_manager import await_history_write, store_history_event_async
 from ..mcpp.privacy import project, safe_text
 from .tts_manager import TTSTaskManager
 
@@ -73,6 +74,8 @@ async def process_group_conversation(
 
         # Initialize group conversation context for each AI
         init_group_conversation_contexts(client_contexts)
+        member_histories = [(client_contexts[uid].character_config.conf_uid, client_contexts[uid].history_uid)
+                            for uid in group_members]
 
         # Get human name from initiator context
         initiator_context = client_contexts.get(initiator_client_uid)
@@ -111,11 +114,9 @@ async def process_group_conversation(
         skip_history = metadata and metadata.get("skip_history", False)
 
         if not skip_history:
-            for member_uid in group_members:
-                member_context = client_contexts[member_uid]
-                store_message(
-                    conf_uid=member_context.character_config.conf_uid,
-                    history_uid=member_context.history_uid,
+            for actor, history in member_histories:
+                await await_history_write(store_message,
+                    conf_uid=actor, history_uid=history,
                     role="human",
                     content=visible_input_text,
                     name=human_name,
@@ -132,7 +133,8 @@ async def process_group_conversation(
                 current_member_uid = state.group_queue.pop(0)
 
                 # Native control applies to every responder in the group.
-                current_metadata = {k: v for k, v in (metadata or {}).items() if k == "reasoning_effort"} or None
+                current_metadata = {k: v for k, v in (metadata or {}).items()
+                                    if k in ("reasoning_effort", "skip_history")} or None
                 if is_first_responder:
                     current_metadata = metadata
                     is_first_responder = False
@@ -258,20 +260,23 @@ async def handle_group_member_turn(
 ) -> None:
     """Handle a single group member's conversation turn"""
     from ..agent.stateless_llm.reasoning import role_turn
-    from ..chat_event_manager import store_history_event
     from uuid import uuid4
     # Update current speaker before processing
     state.current_speaker_uid = current_member_uid
 
-    await broadcast_thinking_state(broadcast_func, group_members)
-
     context = client_contexts[current_member_uid]
     current_ws_send = client_connections[current_member_uid].send_text
+    actor = context.character_config.conf_uid
+    history = context.history_uid
+    project_id = getattr(context.character_config, "active_project_id", "") or ""
+    skip_history = bool((metadata or {}).get("skip_history"))
+    members = [(client_contexts[uid].character_config.conf_uid, client_contexts[uid].history_uid)
+               for uid in group_members]
+    await broadcast_thinking_state(broadcast_func, group_members)
 
     new_messages = state.conversation_history[state.memory_index[current_member_uid] :]
     new_context = "\n".join(new_messages) if new_messages else ""
 
-    actor = context.character_config.conf_uid
     llm = getattr(context.agent_engine, "_llm", None)
     reasoning = role_turn(actor, getattr(llm, "model", ""), (metadata or {}).get("reasoning_effort"))
     turn_id = uuid4().hex
@@ -315,14 +320,23 @@ async def handle_group_member_turn(
     finally:
         if reasoning.requests:
             statuses = [status for name, status in tool_states.values() if name != "model"]
-            detail = dict(turn_id=turn_id, **reasoning.receipt(state_code, statuses + ["unknown"] * len(pending)))
-            if not metadata.get("skip_history"):
-                store_history_event(conf_uid=actor, history_uid=context.history_uid, event_type="model_usage",
+            detail = dict(turn_id=turn_id, project_id=project_id,
+                          **reasoning.receipt(state_code, statuses + ["unknown"] * len(pending)))
+            if history and not skip_history:
+                await store_history_event_async(conf_uid=actor, history_uid=history, notify=current_ws_send,
+                                    event_type="model_usage",
                                     title="模型用量", status=state_code, detail=detail, compact_detail=False)
             try:
                 await current_ws_send(json.dumps(dict(type="model-usage", **detail)))
             except Exception:
                 logger.warning("Group usage delivery unavailable")
+
+    if full_response and not skip_history:
+        for member_actor, member_history in members:
+            await await_history_write(store_message, conf_uid=member_actor, history_uid=member_history,
+                                      role="ai", content=full_response,
+                                      name=context.character_config.character_name,
+                                      avatar=context.character_config.avatar)
 
     if tts_manager.task_list:
         await asyncio.gather(*tts_manager.task_list)
@@ -345,19 +359,6 @@ async def handle_group_member_turn(
         ai_message = f"{context.character_config.character_name}: {full_response}"
         state.conversation_history.append(ai_message)
         logger.info('Appended complete response; payload details omitted.')
-
-        for member_uid in group_members:
-            member_context = client_contexts[member_uid]
-            store_message(
-                conf_uid=member_context.character_config.conf_uid,
-                history_uid=member_context.history_uid,
-                role="ai",
-                content=full_response,
-                name=context.character_config.character_name,
-                avatar=context.character_config.avatar,
-            )
-        else:
-            logger.debug("Skipping storing AI response to history (proactive speak)")
 
     state.memory_index[current_member_uid] = len(state.conversation_history)
     state.group_queue.append(current_member_uid)

@@ -1,0 +1,7 @@
+search True None 4
+read False source_auth_denied
+read True None
+kuro_01 rest 1353
+yumi_01 new 4141
+Ran 71 tests in 86.615s
+OK

@@ -1,0 +1,1051 @@
+{
+  "english-study::english_create_item": {
+    "draft": true,
+    "expectedFingerprint": true,
+    "operationId": true
+  },
+  "english-study::english_get_due_reviews": {
+    "limit": false
+  },
+  "english-study::english_get_item": {
+    "itemId": true
+  },
+  "english-study::english_get_plan": {
+    "limit": false
+  },
+  "english-study::english_get_practice_session": {
+    "sessionId": true
+  },
+  "english-study::english_get_reference_entry": {
+    "entryId": true
+  },
+  "english-study::english_get_summary": null,
+  "english-study::english_preview_item_creation": {
+    "draft": true
+  },
+  "english-study::english_preview_item_enrichment": {
+    "itemId": true,
+    "referenceEntryIds": false
+  },
+  "english-study::english_preview_practice_record": {
+    "submission": true
+  },
+  "english-study::english_record_attempt": {
+    "eventId": true,
+    "itemId": true,
+    "metadata": false,
+    "occurredAt": false,
+    "result": true,
+    "sessionId": false
+  },
+  "english-study::english_record_practice": {
+    "expectedFingerprint": true,
+    "submission": true
+  },
+  "english-study::english_search_items": {
+    "cefrLevel": false,
+    "kind": false,
+    "limit": false,
+    "offset": false,
+    "query": false
+  },
+  "english-study::english_search_reference_entries": {
+    "limit": false,
+    "offset": false,
+    "partOfSpeech": false,
+    "query": true,
+    "sourceId": false
+  },
+  "english-study::english_set_manual_labels": {
+    "labels": true,
+    "operationId": true
+  },
+  "japanese-study::study_add_study_list_items": {
+    "items": true,
+    "listId": true,
+    "operationId": true
+  },
+  "japanese-study::study_apply_item_lifecycle": {
+    "action": true,
+    "expectedFingerprint": true,
+    "itemId": true,
+    "operationId": true,
+    "reason": true,
+    "replacementItemId": false
+  },
+  "japanese-study::study_apply_item_revision": {
+    "changes": true,
+    "expectedFingerprint": true,
+    "itemId": true,
+    "operationId": true,
+    "reason": true
+  },
+  "japanese-study::study_apply_practice_target_overrides": {
+    "expectedFingerprint": true,
+    "operationId": true,
+    "overrides": true,
+    "sessionId": true
+  },
+  "japanese-study::study_create_item": {
+    "draft": true,
+    "expectedFingerprint": true,
+    "operationId": true
+  },
+  "japanese-study::study_create_study_list": {
+    "description": false,
+    "kind": true,
+    "listId": true,
+    "operationId": true,
+    "title": true
+  },
+  "japanese-study::study_get_diagnosis_catalog": {
+    "active": false,
+    "limit": false,
+    "polarity": false,
+    "query": false,
+    "skillKey": false
+  },
+  "japanese-study::study_get_due_reviews": {
+    "kind": false,
+    "limit": false
+  },
+  "japanese-study::study_get_item": {
+    "itemId": true
+  },
+  "japanese-study::study_get_learner_policy": null,
+  "japanese-study::study_get_learning_context": {
+    "diagnosisLimit": false,
+    "kind": false,
+    "practiceType": false,
+    "recentSessionLimit": false,
+    "requestedLevel": false,
+    "targetLevels": false,
+    "targetLimit": false
+  },
+  "japanese-study::study_get_plan": {
+    "kind": false,
+    "limit": false,
+    "targetLevels": false
+  },
+  "japanese-study::study_get_practice_session": {
+    "sessionId": true
+  },
+  "japanese-study::study_get_quality_inbox": {
+    "issueType": false,
+    "kind": false,
+    "limit": false,
+    "offset": false
+  },
+  "japanese-study::study_get_summary": null,
+  "japanese-study::study_list_practice_sessions": {
+    "cursor": false,
+    "dateFrom": false,
+    "dateTo": false,
+    "hasUnresolvedTargets": false,
+    "includeSuperseded": false,
+    "limit": false,
+    "practiceType": false,
+    "requestedLevel": false
+  },
+  "japanese-study::study_list_study_lists": {
+    "kind": false,
+    "limit": false
+  },
+  "japanese-study::study_open_review": {
+    "kind": false
+  },
+  "japanese-study::study_preview_item_creation": {
+    "draft": true
+  },
+  "japanese-study::study_preview_item_lifecycle": {
+    "action": true,
+    "itemId": true,
+    "reason": true,
+    "replacementItemId": false
+  },
+  "japanese-study::study_preview_item_revision": {
+    "changes": true,
+    "itemId": true,
+    "reason": true
+  },
+  "japanese-study::study_preview_practice_record": {
+    "practiceContractVersion": false,
+    "questions": true,
+    "schemaVersion": false,
+    "session": true,
+    "submissionId": true
+  },
+  "japanese-study::study_preview_practice_target_resolution": {
+    "sessionId": true,
+    "targetKeys": false
+  },
+  "japanese-study::study_preview_question_candidates": {
+    "itemIds": true,
+    "questionTypes": true
+  },
+  "japanese-study::study_preview_target_resolution": {
+    "targets": true
+  },
+  "japanese-study::study_promote_question_candidate": {
+    "candidateId": true,
+    "expectedPayloadHash": true,
+    "operationId": true,
+    "reviewNote": true
+  },
+  "japanese-study::study_record_attempt": {
+    "eventId": true,
+    "itemId": true,
+    "metadata": false,
+    "occurredAt": false,
+    "result": true,
+    "sessionId": false
+  },
+  "japanese-study::study_record_practice": {
+    "practiceContractVersion": false,
+    "questions": true,
+    "schemaVersion": false,
+    "session": true,
+    "submissionId": true
+  },
+  "japanese-study::study_record_practice_revision": {
+    "changedQuestionKeys": false,
+    "originalSessionId": true,
+    "reason": true,
+    "revisionId": true,
+    "submission": true
+  },
+  "japanese-study::study_retire_question_candidate": {
+    "candidateId": true,
+    "operationId": true,
+    "reason": true
+  },
+  "japanese-study::study_save_question_candidate": {
+    "candidate": true,
+    "expectedFingerprint": true,
+    "operationId": true
+  },
+  "japanese-study::study_search_items": {
+    "anchor": false,
+    "jlptLevel": false,
+    "kind": false,
+    "limit": false,
+    "manualLabel": false,
+    "neighbor": false,
+    "offset": false,
+    "query": false,
+    "view": false
+  },
+  "japanese-study::study_set_learner_policy": {
+    "operationId": true,
+    "policy": true
+  },
+  "japanese-study::study_set_manual_labels": {
+    "labels": true,
+    "preserveNotes": false
+  },
+  "japanese-study::study_supersede_practice_session": {
+    "changedQuestionKeys": false,
+    "originalSessionId": true,
+    "reason": true,
+    "replacementSessionId": true,
+    "revisionId": true
+  },
+  "listening-audio::listening_create_exam": {
+    "language": false,
+    "presentation": false,
+    "set": true
+  },
+  "listening-audio::listening_get_question": {
+    "questionId": true,
+    "setId": true
+  },
+  "listening-audio::listening_health": {},
+  "listening-audio::listening_prepare_audio": {
+    "questionId": true,
+    "setId": true
+  },
+  "listening-audio::listening_render_question": {
+    "questionId": true,
+    "setId": true
+  },
+  "listening-audio::listening_submit_answer": {
+    "answers": true,
+    "attemptId": true,
+    "setId": true,
+    "submissionId": true
+  },
+  "omi-search::omi_ask": null,
+  "omi-search::omi_cancel_candidate": {
+    "expected_revision": true,
+    "id": true
+  },
+  "omi-search::omi_cancel_candidate_pending": {
+    "expected_revision": true,
+    "id": true
+  },
+  "omi-search::omi_cancel_desk_order": {
+    "id": true,
+    "market": true
+  },
+  "omi-search::omi_cancel_trade_plan": {
+    "expected_digest": true,
+    "expected_revision": true,
+    "id": true,
+    "request_id": true
+  },
+  "omi-search::omi_create_candidate": {
+    "owner_id": false,
+    "raw": true
+  },
+  "omi-search::omi_create_desk_draft": {
+    "action": true,
+    "client_intent_id": true,
+    "condition": true,
+    "lot": true,
+    "market": false,
+    "price": true,
+    "protection": false,
+    "quantity_shares": true,
+    "settlement_mode": false,
+    "symbol": true
+  },
+  "omi-search::omi_create_research_proposal": {
+    "data": true
+  },
+  "omi-search::omi_create_trade_plan": {
+    "plan": true
+  },
+  "omi-search::omi_delete_research_proposal": {
+    "expected_revision_id": true,
+    "id": true
+  },
+  "omi-search::omi_delete_trade_plan": {
+    "expected_digest": true,
+    "expected_revision": true,
+    "id": true,
+    "request_id": true
+  },
+  "omi-search::omi_disable_protection_trade_plan": {
+    "expected_digest": true,
+    "expected_revision": true,
+    "id": true,
+    "request_id": true
+  },
+  "omi-search::omi_list_candidates": {
+    "after": false,
+    "limit": false
+  },
+  "omi-search::omi_list_fixed_research_groups": {
+    "as_of": false,
+    "direction": false,
+    "event_subtype": false,
+    "latest_events": false,
+    "limit": false,
+    "offset": false,
+    "origin": false,
+    "research_category": false,
+    "screening_family": false
+  },
+  "omi-search::omi_list_research_proposals": {
+    "direction": false,
+    "event_subtype": false,
+    "latest_events": false,
+    "limit": false,
+    "market": false,
+    "offset": false,
+    "origin": false,
+    "research_category": false,
+    "screening_family": false,
+    "view": false
+  },
+  "omi-search::omi_list_trade_plans": {},
+  "omi-search::omi_move_research_proposal": {
+    "expected_revision_id": true,
+    "id": true,
+    "origin": true
+  },
+  "omi-search::omi_nominate_research_stocks": {
+    "data": true
+  },
+  "omi-search::omi_open_tw_market_dashboard": {
+    "as_of": false,
+    "breadth": true,
+    "freshness": true,
+    "headline_breadth_field": false,
+    "headline_index_field": false,
+    "hot_groups": true,
+    "indices": true,
+    "kind": false,
+    "limitations": false,
+    "resolved_breadth": false,
+    "resolved_indices": false,
+    "session": true,
+    "snapshot_id": true,
+    "state_version": true,
+    "trade_date": true,
+    "version": false,
+    "warnings": false,
+    "watchlist": true
+  },
+  "omi-search::omi_open_tw_workspace": {
+    "stock_id": false,
+    "timeframe": false,
+    "watchlist_group_id": false
+  },
+  "omi-search::omi_open_tw_workspace_v2": {
+    "stock_id": false,
+    "timeframe": false,
+    "watchlist_group_id": false
+  },
+  "omi-search::omi_open_tw_workspace_v3": {
+    "stock_id": false,
+    "timeframe": false,
+    "watchlist_group_id": false
+  },
+  "omi-search::omi_open_tw_workspace_v4": {
+    "stock_id": false,
+    "timeframe": false,
+    "watchlist_group_id": false
+  },
+  "omi-search::omi_pause_candidate": {
+    "expected_revision": true,
+    "id": true
+  },
+  "omi-search::omi_pause_trade_plan": {
+    "expected_digest": true,
+    "expected_revision": true,
+    "id": true,
+    "request_id": true
+  },
+  "omi-search::omi_prepare_candidate_pending": {
+    "id": true
+  },
+  "omi-search::omi_read_candidate": {
+    "id": true
+  },
+  "omi-search::omi_read_candidate_monitor_status": {},
+  "omi-search::omi_read_candidate_pending": {
+    "id": true
+  },
+  "omi-search::omi_read_candidate_revisions": {
+    "id": true
+  },
+  "omi-search::omi_read_capability_status": {
+    "capability_id": false,
+    "continuation": false,
+    "conversation_context": false,
+    "diagnostics_level": false,
+    "enabled_only": false,
+    "include_children": false,
+    "include_intraday": false,
+    "include_raw": false,
+    "intraday_limit": false,
+    "limit": false,
+    "market": false,
+    "market_data_params": false,
+    "payload_level": false,
+    "position_context": false,
+    "question": false,
+    "realtime_policy": false,
+    "refresh_if_missing": false,
+    "refresh_policy": false,
+    "selection": false,
+    "status": false,
+    "tool_budget": false
+  },
+  "omi-search::omi_read_data_freshness": {
+    "continuation": false,
+    "conversation_context": false,
+    "diagnostics_level": false,
+    "include_intraday": false,
+    "include_raw": false,
+    "intraday_limit": false,
+    "market": false,
+    "market_data_params": false,
+    "payload_level": false,
+    "position_context": false,
+    "question": false,
+    "realtime_policy": false,
+    "refresh_if_missing": false,
+    "refresh_policy": false,
+    "selection": false,
+    "tool_budget": false
+  },
+  "omi-search::omi_read_desk_fills": {},
+  "omi-search::omi_read_desk_inventory": {},
+  "omi-search::omi_read_desk_order": {
+    "id": true,
+    "market": true
+  },
+  "omi-search::omi_read_desk_orders": {},
+  "omi-search::omi_read_desk_stage": {
+    "id": true
+  },
+  "omi-search::omi_read_desk_staged": {
+    "after": false,
+    "limit": false
+  },
+  "omi-search::omi_read_desk_status": {},
+  "omi-search::omi_read_fixed_postclose": {
+    "basis": false,
+    "limit": false,
+    "offset": false,
+    "stock_id": false
+  },
+  "omi-search::omi_read_fixed_research_roster": {},
+  "omi-search::omi_read_market_overview": {
+    "continuation": false,
+    "conversation_context": false,
+    "diagnostics_level": false,
+    "include_intraday": false,
+    "include_raw": false,
+    "intraday_limit": false,
+    "market": false,
+    "market_data_params": false,
+    "payload_level": false,
+    "position_context": false,
+    "question": false,
+    "realtime_policy": false,
+    "refresh_if_missing": false,
+    "refresh_policy": false,
+    "selection": false,
+    "tool_budget": false
+  },
+  "omi-search::omi_read_refresh_status": {
+    "job_id": true
+  },
+  "omi-search::omi_read_research_proposal": {
+    "decision_at": false,
+    "id": true,
+    "read_scope": false
+  },
+  "omi-search::omi_read_research_revisions": {
+    "id": true
+  },
+  "omi-search::omi_read_research_schema": {},
+  "omi-search::omi_read_runtime_operation": {
+    "request_id": true
+  },
+  "omi-search::omi_read_runtime_status": {},
+  "omi-search::omi_read_source_health": {
+    "continuation": false,
+    "conversation_context": false,
+    "diagnostics_level": false,
+    "include_healthy": false,
+    "include_intraday": false,
+    "include_raw": false,
+    "intraday_limit": false,
+    "limit": false,
+    "market": false,
+    "market_data_params": false,
+    "payload_level": false,
+    "position_context": false,
+    "problems_only": false,
+    "provider": false,
+    "question": false,
+    "realtime_policy": false,
+    "refresh_if_missing": false,
+    "refresh_policy": false,
+    "resource": false,
+    "selection": false,
+    "status_filter": false,
+    "target_id": false,
+    "tool_budget": false
+  },
+  "omi-search::omi_read_stock_context": {
+    "continuation": false,
+    "conversation_context": false,
+    "diagnostics_level": false,
+    "include_intraday": false,
+    "include_raw": false,
+    "intraday_limit": false,
+    "market": false,
+    "market_data_params": false,
+    "payload_level": false,
+    "position_context": false,
+    "question": false,
+    "realtime_policy": false,
+    "refresh_if_missing": false,
+    "refresh_policy": false,
+    "selection": false,
+    "symbol": true,
+    "tool_budget": false
+  },
+  "omi-search::omi_read_trade_plan": {
+    "id": true
+  },
+  "omi-search::omi_read_tw_market_dashboard": {
+    "group_limit": false,
+    "include_watchlist_children": false,
+    "watchlist_group_id": false,
+    "watchlist_limit": false
+  },
+  "omi-search::omi_read_tw_stock_chart": {
+    "bars": false,
+    "stock_id": true,
+    "timeframe": false
+  },
+  "omi-search::omi_read_tw_stock_dashboard_detail": {
+    "bars": false,
+    "stock_id": true,
+    "timeframe": false
+  },
+  "omi-search::omi_read_tw_stock_research": {
+    "analysis_anchor": false,
+    "calculation_from": false,
+    "calculation_limit": false,
+    "calculation_to": false,
+    "cursor": false,
+    "expected_read_revision": false,
+    "include_partial": false,
+    "indicators": false,
+    "max_response_bytes": false,
+    "page_size": false,
+    "price_view": false,
+    "projection": false,
+    "sections": false,
+    "stock_id": true,
+    "timeframe": false,
+    "view": false
+  },
+  "omi-search::omi_read_tw_workspace_header": {},
+  "omi-search::omi_read_tw_workspace_hot_groups": {
+    "group_limit": false
+  },
+  "omi-search::omi_read_tw_workspace_watchlist": {
+    "include_watchlist_children": false,
+    "watchlist_group_id": false,
+    "watchlist_limit": false
+  },
+  "omi-search::omi_recover_failed_start": {
+    "confirmation": true,
+    "expected_owner_id": true,
+    "request_id": true
+  },
+  "omi-search::omi_restart_backend": {
+    "confirmation": true,
+    "expected_owner_id": true,
+    "request_id": true
+  },
+  "omi-search::omi_resume_candidate": {
+    "expected_revision": true,
+    "id": true
+  },
+  "omi-search::omi_revise_candidate": {
+    "expected_revision": true,
+    "id": true,
+    "raw": true
+  },
+  "omi-search::omi_revise_candidate_pending": {
+    "expected_revision": true,
+    "id": true,
+    "price": true,
+    "quantity": true
+  },
+  "omi-search::omi_revise_order_protection_draft": {
+    "expected_revision": true,
+    "id": true,
+    "market": true,
+    "request_id": true,
+    "rules": true
+  },
+  "omi-search::omi_revise_research_order": {
+    "data": true,
+    "id": true
+  },
+  "omi-search::omi_revise_research_proposal": {
+    "data": true,
+    "id": true
+  },
+  "omi-search::omi_revise_trade_plan_draft": {
+    "expected_digest": true,
+    "expected_revision": true,
+    "id": true,
+    "plan": true,
+    "reason": true,
+    "request_id": true
+  },
+  "omi-search::omi_search_tw_symbols": {
+    "keyword": true,
+    "limit": false
+  },
+  "omi-search::omi_stage_research_order": {
+    "data": true,
+    "id": true
+  },
+  "omi-search::omi_start_backend": {
+    "confirmation": true,
+    "expected_owner_id": true,
+    "request_id": true
+  },
+  "omi-search::omi_update_fixed_research_roster": {
+    "expected_revision": true,
+    "stocks": true
+  },
+  "omi-search::omi_upgrade_db_schema": {
+    "confirmation": true,
+    "expected_owner_id": true,
+    "request_id": true
+  },
+  "personal-asset-os::get_asset_overview": null,
+  "personal-asset-os::get_asset_system_status": null,
+  "personal-asset-os::get_pending_financial_events": {
+    "limit": false
+  },
+  "personal-asset-os::get_reconciliation_status": null,
+  "personal-asset-os::list_asset_accounts": {
+    "include_system": false
+  },
+  "personal-asset-os::list_asset_positions": null,
+  "personal-asset-os::list_recent_asset_transactions": {
+    "limit": false
+  },
+  "project-workspace::append_text_file": {
+    "content": true,
+    "create_if_missing": false,
+    "expected_sha256": false,
+    "operation_id": true,
+    "path": true,
+    "root": true
+  },
+  "project-workspace::check_tcp_port": {
+    "host": true,
+    "port": true,
+    "timeoutMs": false
+  },
+  "project-workspace::create_text_file": {
+    "content": true,
+    "operation_id": true,
+    "path": true,
+    "root": true
+  },
+  "project-workspace::fetch_asset": {
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::fetch_zip": {
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::find_files": {
+    "extensions": false,
+    "maxResults": false,
+    "path": false,
+    "pattern": true,
+    "root": false
+  },
+  "project-workspace::find_references": {
+    "maxResults": false,
+    "path": false,
+    "root": false,
+    "symbol": true
+  },
+  "project-workspace::find_symbol": {
+    "maxResults": false,
+    "path": false,
+    "root": false,
+    "symbol": true
+  },
+  "project-workspace::finish_segmented_transfer": {
+    "action": true,
+    "archiveSha256": false,
+    "taskId": true
+  },
+  "project-workspace::get_segmented_transfer": {
+    "taskId": true
+  },
+  "project-workspace::get_write_operation": {
+    "operation_id": true
+  },
+  "project-workspace::git_diff": {
+    "includeUntracked": false,
+    "maxFiles": false,
+    "maxLines": false,
+    "mode": false,
+    "path": false,
+    "project": false,
+    "root": false
+  },
+  "project-workspace::git_diff_file": {
+    "includeUntracked": false,
+    "maxLines": false,
+    "mode": false,
+    "path": true,
+    "project": false,
+    "root": false
+  },
+  "project-workspace::git_status_summary": {
+    "project": false,
+    "root": false
+  },
+  "project-workspace::http_health_check": {
+    "maxBodyBytes": false,
+    "timeoutMs": false,
+    "url": true
+  },
+  "project-workspace::import_graph": {
+    "maxResults": false,
+    "path": false,
+    "root": false
+  },
+  "project-workspace::inspect_asset": {
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::inspect_git": {
+    "branch": false,
+    "commit": false,
+    "followRenames": false,
+    "length": false,
+    "mode": false,
+    "offset": false,
+    "operation": true,
+    "path": false,
+    "project": false,
+    "revision": false,
+    "root": false,
+    "tag": false
+  },
+  "project-workspace::inspect_pdf": {
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::inspect_port_owner": {
+    "address": false,
+    "maxResults": false,
+    "port": true,
+    "timeoutMs": false
+  },
+  "project-workspace::inspect_runtime": {
+    "include": false,
+    "profile": false,
+    "target": true,
+    "windowMinutes": false
+  },
+  "project-workspace::inspect_sqlite": {
+    "close": false,
+    "cursor": false,
+    "operation": false,
+    "pageSize": false,
+    "parameters": false,
+    "path": true,
+    "root": false,
+    "sql": false
+  },
+  "project-workspace::inspect_zip": {
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::list_dir": {
+    "depth": false,
+    "maxEntries": false,
+    "path": false,
+    "root": false
+  },
+  "project-workspace::list_listening_ports": {
+    "address": false,
+    "family": false,
+    "maxResults": false,
+    "port": false,
+    "timeoutMs": false
+  },
+  "project-workspace::list_projects": {
+    "root": false
+  },
+  "project-workspace::list_segmented_transfer": {
+    "collection": false,
+    "limit": false,
+    "offset": false,
+    "taskId": true
+  },
+  "project-workspace::list_zip_entries": {
+    "limit": false,
+    "offset": false,
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::make_directory": {
+    "operation_id": true,
+    "parents": false,
+    "path": true,
+    "root": true
+  },
+  "project-workspace::mcp_component_diagnostics": {
+    "componentId": true
+  },
+  "project-workspace::mcp_component_preview": {
+    "action": true,
+    "componentId": true
+  },
+  "project-workspace::mcp_component_receipt": {
+    "requestId": true
+  },
+  "project-workspace::mcp_component_restart": {
+    "action": true,
+    "componentId": true,
+    "confirmation": true,
+    "requestId": true
+  },
+  "project-workspace::mcp_component_status": {
+    "componentId": false
+  },
+  "project-workspace::mcp_component_update": {
+    "action": true,
+    "componentId": true,
+    "confirmation": true,
+    "expectedSourceDigest": true,
+    "idlePolicy": true,
+    "requestId": true,
+    "versionId": true
+  },
+  "project-workspace::mcp_component_update_preview": {
+    "action": true,
+    "componentId": true,
+    "expectedSourceDigest": false,
+    "idlePolicy": true,
+    "versionId": true
+  },
+  "project-workspace::mcp_component_update_receipt": {
+    "requestId": true
+  },
+  "project-workspace::mcp_component_update_status": {
+    "componentId": false
+  },
+  "project-workspace::package_folder_zip": {
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::patch_text_file": {
+    "expected_sha256": true,
+    "operation_id": true,
+    "operations": true,
+    "path": true,
+    "root": true
+  },
+  "project-workspace::ping_host": {
+    "host": true,
+    "timeoutMs": false
+  },
+  "project-workspace::project_context": {
+    "project": false,
+    "root": false
+  },
+  "project-workspace::project_map": {
+    "maxFiles": false,
+    "maxResults": false,
+    "maxSymbolsPerFile": false,
+    "maxTotalSymbols": false,
+    "path": false,
+    "root": false
+  },
+  "project-workspace::read_audio": {
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::read_document": {
+    "maxBlocks": false,
+    "maxChars": false,
+    "path": true,
+    "scope": true,
+    "startBlock": false
+  },
+  "project-workspace::read_file": {
+    "delivery": false,
+    "format": false,
+    "includeSha256": false,
+    "length": false,
+    "maxLines": false,
+    "offset": false,
+    "path": true,
+    "root": false,
+    "snapshotId": false,
+    "startLine": false
+  },
+  "project-workspace::read_files": {
+    "fileIndex": false,
+    "files": true,
+    "root": false
+  },
+  "project-workspace::read_image": {
+    "maxDimension": false,
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::read_pdf_page": {
+    "maxDimension": false,
+    "page": false,
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::read_pdf_text": {
+    "maxChars": false,
+    "pageCount": false,
+    "pageStart": false,
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::read_presentation": {
+    "includeNotes": false,
+    "maxChars": false,
+    "maxSlides": false,
+    "path": true,
+    "scope": true,
+    "startSlide": false
+  },
+  "project-workspace::read_spreadsheet": {
+    "maxCells": false,
+    "maxColumns": false,
+    "maxRows": false,
+    "path": true,
+    "range": false,
+    "scope": true,
+    "sheet": false
+  },
+  "project-workspace::read_zip_entry": {
+    "encoding": false,
+    "entry": true,
+    "maxBytes": false,
+    "offset": false,
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::resolve_dns": {
+    "family": false,
+    "hostname": true,
+    "maxResults": false,
+    "timeoutMs": false
+  },
+  "project-workspace::search_text": {
+    "afterLines": false,
+    "beforeLines": false,
+    "caseSensitive": false,
+    "contextMode": false,
+    "cursor": false,
+    "excludeGlobs": false,
+    "fileKinds": false,
+    "fixedString": false,
+    "glob": false,
+    "includeGitInternals": false,
+    "includeGlobs": false,
+    "maxResults": false,
+    "path": false,
+    "query": true,
+    "root": false
+  },
+  "project-workspace::start_segmented_transfer": {
+    "chunkBytes": false,
+    "kind": true,
+    "path": true,
+    "scope": true
+  },
+  "project-workspace::update_json_value": {
+    "expected_sha256": true,
+    "json_pointer": true,
+    "operation_id": true,
+    "path": true,
+    "root": true,
+    "value": true
+  },
+  "project-workspace::workspace_info": null,
+  "project-workspace::workspace_runtime_status": {}
+}

@@ -4,9 +4,11 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+from time import perf_counter
 from dataclasses import replace
 
 from .memory_profile import LocalProfile
+from .memory_semantics import recall_count
 
 # cross-encoder/mmarco-mMiniLMv2-L12-H384-v1, 1427fd65 (Apache 2.0).
 # The host loads the reviewed ONNX data only. No remote code or downloads.
@@ -76,7 +78,10 @@ def ranked_excerpts(ranker, query, candidates):
 
     if not candidates:
         return []
+    start = perf_counter()
     logits = ranker.score(query, [hit.content for hit in candidates])
+    recall_count("rerank_items", len(candidates))
+    recall_count("rerank_ms", round((perf_counter() - start) * 1000, 3))
     # Use relative evidence, not a threshold that presumes calibrated logits
     # across languages. No model is allowed to invent a snippet or its scope.
     # When multiple events are similarly relevant, a rank prior can hide

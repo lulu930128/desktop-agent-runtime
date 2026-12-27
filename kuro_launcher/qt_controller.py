@@ -30,7 +30,7 @@ from .memory_support import (
     memory_record_is_active,
     memory_status_from_entry,
 )
-from .procs import ManagedProc
+from .procs import ManagedProc, spawn_diagnostic
 from .project_manager import ProjectDefinition, list_project_definitions, profile_key
 from .records import CharacterRecord, HistoryRecord, MemoryRecord
 from open_llm_vtuber.character_memory_lifecycle import review_digest
@@ -1562,25 +1562,43 @@ class QtLauncherController:
             self.lifecycle.voice = {"state": "unavailable", "reason": "中央語音目前不可用，文字對話仍可使用", "errorType": type(exc).__name__}
             return False
 
-    def reconcile_runtime(self) -> dict:
+    def maintain_runtime(self) -> None:
+        """Single-flight Qt worker, independent of the health probe cadence."""
         from .runtime_revision import inventory
-        scanned = inventory(self.cfg.root)
         from .asset_inventory import capacity
+        life = self.lifecycle
+        boot, previous = life.boot_id, life.disk_inputs
+        if life.closing:
+            return
+        # Only this worker uses the incremental cache. Startup, CLI adoption
+        # and recovery each take independent full samples.
+        scanned = inventory(self.cfg.root, cache=life.scan_cache)
+        with life.lock:
+            if self.lifecycle is not life or life.boot_id != boot or life.closing:
+                return
+            if life.disk_inputs is previous:
+                life.check_inputs(scanned)
         capacity(self)
+        if life.closing or self.lifecycle is not life or life.boot_id != boot:
+            return
         if time.time() >= getattr(self, "_next_log_check", 0):
             from .log_lifecycle import maintain
             try:
-                self.log_status = maintain(self.cfg, apply=True)
+                status = maintain(self.cfg, apply=True)
             except Exception as exc:
-                self.log_status = dict(state="failed", reason=type(exc).__name__)
-            self._next_log_check = time.time() + (60 if self.log_status["state"] != "ready" else 3600)
-            self.log_status["next"] = int(self._next_log_check)
-        if not self.lifecycle.lock.acquire(blocking=False):
+                status = dict(state="failed", reason=type(exc).__name__)
+            with life.lock:
+                if life.closing or self.lifecycle is not life or life.boot_id != boot:
+                    return
+                self._next_log_check = time.time() + (60 if status["state"] != "ready" else 3600)
+                self.log_status = dict(status, next=int(self._next_log_check))
+
+    def reconcile_runtime(self) -> dict:
+        if self.lifecycle.closing or not self.lifecycle.lock.acquire(blocking=False):
             return self.lifecycle.snapshot()
         try:
             resolved = self.reconcile_profile_effect()
             self.lifecycle.checked_at = time.time()
-            self.lifecycle.check_inputs(scanned)
             if self.cfg.tts_mode == 'central':
                 self._check_voice_capability()
             if resolved and self.lifecycle.desired_running and not self.lifecycle.closing:
@@ -2062,14 +2080,32 @@ class QtLauncherController:
         return True
 
     def _recent_process_log_excerpt(self, proc: Optional[ManagedProc], *, max_lines: int = 10) -> str:
-        if not proc or not proc.combined_path.exists():
+        if not proc or max_lines <= 0:
             return ""
         try:
-            lines = proc.combined_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            if isinstance(proc, ManagedProc) and proc.popen and proc.popen.poll() is not None:
+                proc.close()
+            path = proc.combined_path
+            if path is None:
+                return ""
+            with path.open("rb") as file:
+                offset = max(0, file.seek(0, os.SEEK_END) - 64 * 1024)
+                file.seek(offset)
+                data = file.read(64 * 1024)
+            if offset:
+                data = b"[...]" + data
+            lines = data.decode("utf-8", "replace").splitlines()
         except Exception:
-            return ""
+            from .procs import record_capture_failure
+            record_capture_failure("excerpt")
+            return "[diagnostic excerpt unavailable]"
         tail = [line.rstrip() for line in lines[-max_lines:] if line.strip()]
         return "\n".join(tail)
+
+    def _startup_diagnostics(self, proc):
+        excerpt = self._recent_process_log_excerpt(proc)
+        where = f"\nlog={proc.diagnostic_location}" if isinstance(proc, ManagedProc) else ""
+        return where + (f"\n{excerpt}" if excerpt else "")
 
     def _wait_for_port_closed(self, name: str, host: str, port: int, *, timeout_s: float) -> tuple[bool, str]:
         deadline = time.time() + timeout_s
@@ -2101,11 +2137,8 @@ class QtLauncherController:
         stable_hits = 0
         while time.time() < deadline:
             if proc and proc.popen and proc.popen.poll() is not None:
-                excerpt = self._recent_process_log_excerpt(proc)
                 message = f"{name} 程序提前結束，exit code={proc.popen.returncode}"
-                if excerpt:
-                    message += f"\n最近 log：\n{excerpt}"
-                return False, message
+                return False, message + self._startup_diagnostics(proc)
             listener_pid = get_listening_pid_windows(port)
             is_open = port_is_open(host, port, 0.2)
             if is_open and listener_pid and previous_pid and listener_pid == previous_pid:
@@ -2119,11 +2152,8 @@ class QtLauncherController:
             else:
                 stable_hits = 0
             time.sleep(0.25)
-        excerpt = self._recent_process_log_excerpt(proc)
         message = f"{name} 在 {timeout_s:.0f}s 內沒有成功上線"
-        if excerpt:
-            message += f"\n最近 log：\n{excerpt}"
-        return False, message
+        return False, message + self._startup_diagnostics(proc)
 
     def _wait_for_tts_smoke_ready(
         self,
@@ -2140,11 +2170,8 @@ class QtLauncherController:
         saw_port = False
         while time.time() < deadline:
             if proc and proc.popen and proc.popen.poll() is not None:
-                excerpt = self._recent_process_log_excerpt(proc)
                 message = f"TTS 啟動後提前結束，exit code={proc.popen.returncode}"
-                if excerpt:
-                    message += f"\n最近 log：\n{excerpt}"
-                return False, message
+                return False, message + self._startup_diagnostics(proc)
             if not port_is_open(self.cfg.tts_host, self.cfg.tts_port, 0.2):
                 time.sleep(0.4)
                 continue
@@ -2160,13 +2187,10 @@ class QtLauncherController:
                 return True, message
             last_probe_message = message
             time.sleep(1.0)
-        excerpt = self._recent_process_log_excerpt(proc)
         message = f"TTS port 已開，但 {timeout_s:.0f}s 內 smoke test 沒成功" if saw_port else f"TTS 在 {timeout_s:.0f}s 內沒有成功開 port"
         if last_probe_message:
             message += f"：{last_probe_message}"
-        if excerpt:
-            message += f"\n最近 log：\n{excerpt}"
-        return False, message
+        return False, message + self._startup_diagnostics(proc)
 
     def _pet_electron_runtime(self) -> tuple[Optional[Path], Optional[str]]:
         pet_dir = self.cfg.pet_electron_dir
@@ -2286,21 +2310,11 @@ class QtLauncherController:
                     "KURO_MAIL_STATUS_FILE", "KURO_MAIL_WORK_FILE", "KURO_MAIL_POLLER_OWNER"):
             env.pop(key, None)
         log_path = self.cfg.logs_dir / "pet-electron" / f"{instance_id}.log"
-        from .log_lifecycle import open_log
-        output = open_log(log_path, self.cfg.logs_dir, "ab")
-        try:
-            proc = subprocess.Popen(
-                [str(runtime_exe), "."],
-                cwd=str(self.cfg.pet_electron_dir),
-                close_fds=True,
-                env=env,
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                **popen_kwargs,
-            )
-        except Exception:
-            output.close()
-            raise
+        output = spawn_diagnostic(
+            "pet-electron", [str(runtime_exe), "."], log_path, self.cfg.logs_dir,
+            merged=True, cwd=str(self.cfg.pet_electron_dir), close_fds=True, env=env, **popen_kwargs,
+        )
+        proc = output.popen
         self._pet_output = output
         self._pet_instance_id = instance_id
         self.proc_pet_electron = proc
@@ -2321,9 +2335,11 @@ class QtLauncherController:
         while time.monotonic() < deadline:
             exit_code = proc.poll()
             if exit_code is not None:
+                output = getattr(self, "_pet_output", None)
                 self._reconcile_tracked_pet_process()
+                where = f"，log={output.diagnostic_location}" if output else ""
                 raise RuntimeError(
-                    f"Kuro Pet shell 啟動後提前退出：pid={proc.pid}，exit_code={exit_code}"
+                    f"Kuro Pet shell 啟動後提前退出：pid={proc.pid}，exit_code={exit_code}{where}"
                 )
             try:
                 return self._read_pet_shell_status(timeout=0.6)
@@ -2332,9 +2348,9 @@ class QtLauncherController:
             except Exception as exc:
                 last_error = str(exc)
             time.sleep(0.2)
-        raise RuntimeError(
-            f"Kuro Pet shell 在 {timeout_s:.1f}s 內未 ready：{last_error}"
-        )
+        output = getattr(self, "_pet_output", None)
+        where = f"，log={output.diagnostic_location}" if output else ""
+        raise RuntimeError(f"Kuro Pet shell 在 {timeout_s:.1f}s 內未 ready：{last_error}{where}")
 
     def _ensure_pet_shell_ready_locked(self, *, timeout_s: float = 15.0) -> dict:
         self._reconcile_tracked_pet_process()
@@ -2629,6 +2645,7 @@ class QtLauncherController:
         if not isinstance(proc, ManagedProc):
             raise RuntimeError("Bridge has no verified owned ManagedProc.")
         if proc.popen.poll() is not None:
+            proc.close()
             self.proc_bridge = None
             return False
         proc.stop()

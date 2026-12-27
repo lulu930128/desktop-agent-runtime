@@ -1,0 +1,115 @@
+﻿{
+    "at":  "2026-12-15T09:33:44.5272577+08:00",
+    "boot":  "7c3bd321c70e4d66bfbfd39cd117cd84",
+    "pid":  69836,
+    "pids":  {
+                 "llm":  12984,
+                 "bridge":  64432,
+                 "core":  49256,
+                 "tts":  null,
+                 "pet":  67616,
+                 "mail":  54360
+             },
+    "operation":  "0e0404b6f8384d4c9f22e5169a5a59bc",
+    "action":  "status",
+    "result":  "observed",
+    "exit":  0,
+    "state":  "ready",
+    "visible":  true,
+    "taskbar":  true,
+    "roles":  [
+                  {
+                      "id":  "kuro_01",
+                      "ready":  true,
+                      "active":  true,
+                      "state":  "idle",
+                      "working":  0,
+                      "visible":  true,
+                      "petState":  "ready",
+                      "model":  "gpt-6-luna"
+                  },
+                  {
+                      "id":  "yumi_01",
+                      "ready":  true,
+                      "active":  false,
+                      "state":  "idle",
+                      "working":  0,
+                      "visible":  true,
+                      "petState":  "ready",
+                      "model":  "gpt-6-luna"
+                  }
+              ],
+    "workRequests":  0,
+    "mutationPending":  false,
+    "uncertain":  false,
+    "bundle":  "13843a0ddfcc49e5dca83f34c0620c4b5b571c10b747c1ef18548fcab9f7261b",
+    "diskManifest":  "84bfe0a8660e218fa93ec6529aa61f484dcea1c745d79767b978385afd88fed9",
+    "adoption":  "aligned",
+    "changed":  [
+
+                ],
+    "owners":  {
+                   "launcher":  {
+                                    "boot":  "f8f864f893420581",
+                                    "disk":  "f8f864f893420581",
+                                    "state":  "match"
+                                },
+                   "qtBundle":  {
+                                    "boot":  "62727e934576913d",
+                                    "disk":  "62727e934576913d",
+                                    "state":  "match"
+                                },
+                   "core":  {
+                                "boot":  "7b59b8879b138fa5",
+                                "disk":  "7b59b8879b138fa5",
+                                "state":  "match"
+                            },
+                   "conversation":  {
+                                        "boot":  "652e7daf15034554",
+                                        "disk":  "652e7daf15034554",
+                                        "state":  "match"
+                                    },
+                   "profiles":  {
+                                    "boot":  "06875d0bbff39aab",
+                                    "disk":  "06875d0bbff39aab",
+                                    "state":  "match"
+                                },
+                   "tools":  {
+                                 "boot":  "dacfb90cb345918f",
+                                 "disk":  "dacfb90cb345918f",
+                                 "state":  "match"
+                             },
+                   "retrieval":  {
+                                     "boot":  "289a66fd7e6cbaa0",
+                                     "disk":  "289a66fd7e6cbaa0",
+                                     "state":  "match"
+                                 },
+                   "bridge":  {
+                                  "boot":  "99857da91e4c0642",
+                                  "disk":  "99857da91e4c0642",
+                                  "state":  "match"
+                              },
+                   "pet":  {
+                               "boot":  "80314a2f9b9996e9",
+                               "disk":  "80314a2f9b9996e9",
+                               "state":  "match"
+                           },
+                   "presentation":  {
+                                        "boot":  "3c4cc603ecb9a96a",
+                                        "disk":  "3c4cc603ecb9a96a",
+                                        "state":  "match"
+                                    },
+                   "mail":  {
+                                "boot":  "7c084dbce24cbf2c",
+                                "disk":  "7c084dbce24cbf2c",
+                                "state":  "match"
+                            }
+               },
+    "restartRequired":  false,
+    "chat":  {
+                 "connected":  true,
+                 "handshake":  true,
+                 "characterMatch":  true,
+                 "projectMatch":  true
+             }
+}

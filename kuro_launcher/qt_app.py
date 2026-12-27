@@ -11,7 +11,7 @@ from .qt_branding import load_kuro_icon
 from .qt_chat_client import QtRuntimeChatClient
 from .qt_controller import QtLauncherController, RuntimeStatus
 from .qt_notifications import QtScheduleDelivery
-from .qt_web_release import VerifiedOwnerBundle
+from .qt_web_release import VerifiedOwnerBundle, bind_loaded_bundle
 from .utils import log_ts
 
 
@@ -32,6 +32,7 @@ class KuroQtLauncherWindow(QMainWindow):
         self.setWindowIcon(icon)
         self.work_web_candidate = None
         self._lifecycle_tasks = set()
+        self._maintenance_pending = False
         self.explicit_quitting = False
         self._cleanup_done = False
         self.tray = None
@@ -62,6 +63,7 @@ class KuroQtLauncherWindow(QMainWindow):
         from .qt_pet_layout import PanelLayout
         self.panel_layout = PanelLayout(self)
         self.setCentralWidget(create_existing_window_host(self, bundle))
+        bind_loaded_bundle(self.controller, bundle)
         self.task_finished.connect(self._on_web_task_finished)
         self.task_failed.connect(self._on_web_task_failed)
         self.log_signal.connect(self._append_log)
@@ -101,6 +103,16 @@ class KuroQtLauncherWindow(QMainWindow):
     def _reconcile(self):
         self._observe_activity()
         self._run_task("runtime-reconcile", self.controller.reconcile_runtime, quiet=True)
+        if self._cleanup_done or self._maintenance_pending or "start-profile" in self._lifecycle_tasks:
+            return
+        self._maintenance_pending = True
+
+        def complete(result):
+            self._maintenance_pending = False
+            if not self._cleanup_done and result and result.get("ok") is False:
+                self._append_log("[runtime] maintenance failed")
+
+        self.work_web_candidate.owner_port.run_worker(self.controller.maintain_runtime, complete)
 
     def _apply_lifecycle_status(self, status) -> None:
         if self._cleanup_done: return

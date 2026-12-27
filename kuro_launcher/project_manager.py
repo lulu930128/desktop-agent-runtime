@@ -38,10 +38,11 @@ def _resolve_local_path(base_dir: Path, raw_value: str, fallback: str) -> Path:
     return (base_dir / candidate).resolve()
 
 
-def load_project_definition(project_yaml: Path) -> ProjectDefinition:
+def load_project_definition(project_yaml: Path, *, read_yaml=None) -> ProjectDefinition:
     project_yaml = Path(project_yaml).resolve()
     try:
-        data = yaml.safe_load(project_yaml.read_text(encoding="utf-8-sig"))
+        data = (read_yaml(project_yaml) if read_yaml else
+                yaml.safe_load(project_yaml.read_text(encoding="utf-8-sig")))
     except (yaml.YAMLError, UnicodeError):
         raise ValueError("Invalid project YAML") from None
     if not isinstance(data, dict) or not data:
@@ -105,12 +106,14 @@ def iter_project_files(projects_dir: Path) -> Iterable[Path]:
     return [path for path in files if path.is_file()]
 
 
-def list_project_definitions(projects_dir: Path) -> List[ProjectDefinition]:
+def list_project_definitions(projects_dir: Path, *, read_yaml=None) -> List[ProjectDefinition]:
     groups: dict[str, list[ProjectDefinition]] = {}
     for path in iter_project_files(projects_dir):
         try:
-            project = load_project_definition(path)
+            project = load_project_definition(path, read_yaml=read_yaml)
         except (ValueError, OSError, RuntimeError) as exc:
+            if read_yaml and isinstance(exc, OSError):
+                raise  # A revision scan cannot attest an unreadable project.
             LOG.warning("Skipping project %s (%s)", path, exc)
         else:
             groups.setdefault(profile_key(project.project_id), []).append(project)

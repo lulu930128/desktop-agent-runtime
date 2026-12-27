@@ -3,7 +3,7 @@
 Writers and repair hold store_lock(transcript). A small, fsynced intent is
 published before touching the array. It names no destination path. Recovery
 can only finish the same append against the same file and immutable body.
-Readers optimistically take a stable snapshot or join the writer lock.
+Readers join the shared History recovery boundary.
 """
 from __future__ import annotations
 
@@ -17,7 +17,6 @@ import os
 from pathlib import Path
 import threading
 
-from .character_memory_repository import store_lock
 
 
 def _encode(value):
@@ -240,13 +239,8 @@ def recover_locked(path):
 
 
 def read_rows(path):
+    from .history_lifecycle import locked
     path = Path(path)
-    marker = journal(path)
-    before = path.stat()
-    if not marker.exists():
+    with locked(path):
         raw = path.read_bytes()
-        if stamp(before) == stamp(path.stat()) and not marker.exists():
-            return json.loads(raw)
-    with store_lock(path, wait=True):
-        recover_locked(path)
-        return json.loads(path.read_bytes())
+    return json.loads(raw)

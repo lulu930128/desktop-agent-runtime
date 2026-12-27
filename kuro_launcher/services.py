@@ -43,7 +43,7 @@ def start_bridge(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str | No
 
     logger_cb(f"[{log_ts()}] 啟動 Bridge：{' '.join(cmd)}")
     proc = spawn_process("bridge", cmd, cfg.bridge_dir, logs_root, env=env, run_id=run_id, aggregate_daily=True)
-    logger_cb(f"[{log_ts()}] Bridge logs：{proc.combined_path}")
+    logger_cb(f"[{log_ts()}] Bridge logs：{proc.combined_path or 'no captured output yet'}")
     return proc
 
 
@@ -318,8 +318,8 @@ def start_tts(
         logger_cb(f"[{log_ts()}] TTS infer source：{infer_source}")
         logger_cb(f"[{log_ts()}] TTS infer runtime：{infer_file}")
 
-    proc = proc = spawn_process("tts", cmd, cfg.tts_dir, logs_root, env=env, run_id=run_id, aggregate_daily=False)
-    logger_cb(f"[{log_ts()}] TTS logs：{proc.combined_path}")
+    proc = spawn_process("tts", cmd, cfg.tts_dir, logs_root, env=env, run_id=run_id, aggregate_daily=False)
+    logger_cb(f"[{log_ts()}] TTS logs：{proc.combined_path or 'no captured output yet'}")
     return proc
 
 
@@ -384,5 +384,5 @@ def start_llm(cfg: AppConfig, logger_cb, *, logs_root: Path, run_id: str, core_e
 
     logger_cb(f"[{log_ts()}] 啟動 LLM：{' '.join(cmd)}")
     proc = spawn_process("llm", cmd, cfg.open_llm_dir, logs_root, env=env, run_id=run_id, aggregate_daily=False)
-    logger_cb(f"[{log_ts()}] LLM logs：{proc.combined_path}")
+    logger_cb(f"[{log_ts()}] LLM logs：{proc.combined_path or 'no captured output yet'}")
     return proc

@@ -14,6 +14,10 @@ type Frame = {
   speech: string | null;
   lip: number;
   activity: string;
+  automatic?: boolean;
+  walking?: boolean;
+  workArea?: CanvasViewportBounds;
+  contact?: AvatarPose["contact"];
 };
 
 const HIT_ALPHA = 20;
@@ -47,6 +51,9 @@ export class AvatarStage {
   private yaw = 0;
   private bounds: ModelScreenBounds | null = null;
   private vertices = 0;
+  private lastX?: number;
+  private cursor?: ScreenPoint;
+  private lastPlane = 0;
   private readonly sample = new Vector3();
 
   static async prepare(kind: AvatarKind, bytes: Uint8Array | null) {
@@ -169,9 +176,9 @@ export class AvatarStage {
       return;
     }
     // A full CPU skinning pass can stall audio and input on dense avatars.
-    // Keep the exact rest envelope and sample posed vertices in world space.
+    // Sample only posed vertices so a lying avatar can have a low silhouette.
     // Pointer picking still reads the rendered alpha, never this estimate.
-    this.dynamic.copy(this.rest);
+    this.dynamic.makeEmpty();
     const step = Math.ceil(this.vertices / 12000);
     this.rig.model.traverseVisible(object => {
       const mesh = object as Mesh;
@@ -203,19 +210,54 @@ export class AvatarStage {
     p.blink = Math.max(0, 1 - near / .102);
     const progress = (p.time - this.gestureAt) / 1.25;
     p.gesture = progress >= 0 && progress < 1 ? Math.sin(Math.PI * progress) : 0;
+    p.automatic = !!frame.automatic && !frame.walking;
+    p.walking = frame.walking;
+    p.contact = frame.contact;
+    if (!p.contact && this.cursor && this.rig.motion) {
+      const dx = (this.cursor.x-anchor.x)*this.metersPerDip;
+      const y = (anchor.y-this.cursor.y)*this.metersPerDip+this.origin.y;
+      const point = this.rig.motion.contactOnPlane(dx+this.origin.x*Math.cos(this.yaw)-this.origin.z*Math.sin(this.yaw),y,this.yaw);
+      if (Math.abs(point.x)<.53 && Math.abs(point.y-.26)<.4 && point.z>0) p.contact = point;
+    }
+    p.yaw = this.yaw;
+    const travel = (anchor.x - (this.lastX ?? anchor.x)) * this.metersPerDip;
+    p.shift = frame.walking && Math.abs(travel)<.16*this.height*this.metersPerDip ? travel : 0;
+    this.lastX = anchor.x;
     this.rig.update(p);
-    this.renderer.render(this.scene, this.camera);
-    if (this.failed) throw new Error("avatar-shader");
-    if (time >= this.nextMeasure) {
-      // Heavy skinned meshes need a sparse CPU sample. The stable placement
-      // envelope below is never recomputed from a transient animated pose.
+    // Keep the rest anchor stable. For a reclined rig correct the camera from
+    // the skinned support surface rather than moving the host or the springs.
+    const bed = this.rig.motion?.lying ?? 0;
+    if (time >= this.nextMeasure || (bed > 0 && !this.lastPlane)) {
+      this.rig.model.updateMatrixWorld(true);
       this.measurePose();
       const extent = size(this.dynamic);
       if (!Number.isFinite(extent.x + extent.y) || extent.x <= 0 || extent.y <= 0) this.dynamic.copy(this.rest);
-      this.nextMeasure = time + (this.vertices > 64000 ? 180 : 90);
+      this.nextMeasure = time + (this.moving ? 40 : this.vertices > 64000 ? 180 : 90);
     }
-    this.bounds = this.envelope(this.dynamic, anchor);
-    return { visual: this.bounds, placement: this.envelope(this.rest, anchor) };
+    this.lastPlane = bed > 0 ? this.dynamic.min.y - this.rest.min.y : 0;
+    const placement = this.envelope(this.rest, anchor);
+    const visual = { x: anchor.x, y: anchor.y + this.lastPlane*Math.min(1,bed*2)/this.metersPerDip };
+    const area = frame.workArea;
+    if (area && this.rig.motion && (bed || this.moving)) {
+      // Only compensate for overflow caused by the animation. A deliberately
+      // offscreen rest pose and the saved anchor stay under user control.
+      const b = this.envelope(this.dynamic, visual);
+      const left = Math.min(area.x, placement.left), right = Math.max(area.x+area.width,placement.right);
+      const top = Math.min(area.y, placement.top), bottom = Math.max(area.y+area.height,placement.bottom);
+      if (b.width < right-left) visual.x += Math.max(left-b.left, Math.min(0,right-b.right));
+      if (b.height < bottom-top) visual.y += Math.max(top-b.top, Math.min(0,bottom-b.bottom));
+    }
+    const dx = (anchor.x-visual.x)*this.metersPerDip;
+    const dy = (visual.y-anchor.y)*this.metersPerDip;
+    if (dx || dy) {
+      this.camera.left += dx; this.camera.right += dx;
+      this.camera.top += dy; this.camera.bottom += dy;
+      this.camera.updateProjectionMatrix();
+    }
+    this.renderer.render(this.scene, this.camera);
+    if (this.failed) throw new Error("avatar-shader");
+    this.bounds = this.envelope(this.dynamic,visual);
+    return { visual: this.bounds, placement };
   }
 
   hit(x: number, y: number, view: CanvasViewportBounds) {
@@ -235,6 +277,7 @@ export class AvatarStage {
 
   look(screenX: number, screenY: number, anchor: ScreenPoint) {
     if (!this.height || !Number.isFinite(screenX) || !Number.isFinite(screenY)) return;
+    this.cursor = { x:screenX, y:screenY };
     this.target.x = clamp((screenX - anchor.x) / this.height);
     this.target.y = clamp((anchor.y - this.height * .78 - screenY) / this.height);
   }
@@ -242,6 +285,8 @@ export class AvatarStage {
   home() {
     this.heading = 0;
     this.gestureAt = -Infinity;
+    this.cursor = undefined;
+    this.lastX = undefined;
     this.target = { x: 0, y: 0 };
     this.nextMeasure = 0;
     this.rig.home?.();
@@ -251,15 +296,21 @@ export class AvatarStage {
     this.heading = (this.heading + Math.sign(direction) * 15 + 360) % 360;
   }
 
+  get canTravel() { return this.rig.motion?.canTravel ?? true; }
+  get moving() { return !!this.rig.motion?.active; }
+
+  hear(text: string) { this.rig.motion?.hear(text); }
+
   gesture(group: string, index: number | null) {
+    if (this.rig.motion?.play(group)) { this.nextMeasure=0; return; }
     this.gestureAt = this.state.time;
-    this.rig.play?.(group, index);
+    if (!this.rig.motion) this.rig.play?.(group, index);
   }
 
   snapshot() {
     const p = this.state;
     return {
-      kind: this.rig.kind, heading: this.heading, features: { ...this.rig.features }, vertices: this.vertices,
+      motion: this.rig.motion?.info(), kind: this.rig.kind, heading: this.heading, features: { ...this.rig.features }, vertices: this.vertices,
       emotion: p.emotion, jaw: p.jaw, blink: p.blink, lookX: p.lookX, lookY: p.lookY, gesture: p.gesture
     };
   }

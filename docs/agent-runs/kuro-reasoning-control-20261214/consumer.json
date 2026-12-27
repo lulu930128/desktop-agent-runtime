@@ -1,0 +1,117 @@
+{
+  "model": "qwen3.8:latest",
+  "synthetic": true,
+  "productionAdoption": false,
+  "chat_correct": true,
+  "history": [
+    {
+      "turn_id": "0f01918421f643cdb49f71e0f30c18a6",
+      "project_id": "",
+      "requests": [
+        {
+          "model": "qwen3.8:latest",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "medium",
+          "mapped": "medium",
+          "sent": "medium",
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 1225,
+          "cached_tokens": null,
+          "output_tokens": 91,
+          "reasoning_tokens": null,
+          "first_text_ms": 5218.0,
+          "elapsed_ms": 6390.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 5650577000,
+          "load_ns": 7125500
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 6422.0
+    }
+  ],
+  "ws": [
+    {
+      "type": "model-usage",
+      "turn_id": "0f01918421f643cdb49f71e0f30c18a6",
+      "project_id": "",
+      "requests": [
+        {
+          "model": "qwen3.8:latest",
+          "route": "ollama",
+          "capability": "supported",
+          "evidence": "ollama_show",
+          "policy": null,
+          "decision": null,
+          "source": "override",
+          "parameter": "think",
+          "requested": "medium",
+          "mapped": "medium",
+          "sent": "medium",
+          "effective": null,
+          "reported_model": null,
+          "input_tokens": 1225,
+          "cached_tokens": null,
+          "output_tokens": 91,
+          "reasoning_tokens": null,
+          "first_text_ms": 5218.0,
+          "elapsed_ms": 6390.0,
+          "cost_basis": null,
+          "estimated_usd": null,
+          "status": "completed",
+          "eval_ns": 5650577000,
+          "load_ns": 7125500
+        }
+      ],
+      "status": "completed",
+      "tools": [],
+      "elapsed_ms": 6422.0
+    }
+  ],
+  "work": {
+    "requests": [
+      {
+        "model": "qwen3.8:latest",
+        "route": "ollama",
+        "capability": "supported",
+        "evidence": "ollama_show",
+        "policy": null,
+        "decision": null,
+        "source": "role",
+        "parameter": "think",
+        "requested": "low",
+        "mapped": "low",
+        "sent": "low",
+        "effective": null,
+        "reported_model": null,
+        "input_tokens": 358,
+        "cached_tokens": null,
+        "output_tokens": 184,
+        "reasoning_tokens": null,
+        "first_text_ms": 11688.0,
+        "elapsed_ms": 11688.0,
+        "cost_basis": null,
+        "estimated_usd": null,
+        "status": "completed",
+        "eval_ns": 11209123000,
+        "load_ns": 7621300
+      }
+    ],
+    "status": "completed",
+    "tools": [],
+    "elapsed_ms": 11688.0
+  },
+  "work_state": "done",
+  "work_correct": true,
+  "replay": true
+}

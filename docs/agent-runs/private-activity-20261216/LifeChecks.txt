@@ -1,0 +1,113 @@
+Isolated regression — 2026-12-17 Asia/Taipei
+Python — test_autonomous_life test_personal_files test_project_workspace_cutover test_private_activity test_agent_workspace test_web_work test_work_archive test_turn_recall test_work_isolation test_qt_owner_publish test_reasoning_control test_work_transport
+Ran 127 tests in 51.091s
+OK
+test_foreground_group_yields_until_turn_finishes
+test_four_days_and_offline
+test_intents
+test_transfer_and_rollback
+test_budget_resume_and_lock
+test_unknown_and_pause
+test_tools_checkpoint
+test_model_outage
+test_calendar
+test_configured_model_adapter_and_local_only
+test_midnight_and_runtime_limit
+test_source_failure_and_offline_save
+test_restore_after_rename_before_receipt
+test_handoff_active_and_reentry
+test_concurrent_controls_and_ambiguous_request
+test_actor_tool_and_event_scope
+Qt command reconciliation
+✔ timeout, late successful commit, receipt lookup and no second post (1.4166ms)
+✔ offline and pending receipts remain unresolved while another role works (2.4783ms)
+✔ explicit retry must confirm a miss and reuse the full immutable operation (0.4423ms)
+✔ a late receipt supersedes an explicit retry and terminal failure is returned (0.3905ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 231.7391
+build.log
+▲ Next.js 16.2.3 (Turbopack)
+✓ Compiled successfully in 2.7s
+  Finished TypeScript in 10.9s ...
+✓ Generating static pages using 23 workers (25/25) in 811ms
+ui.log
+✔ desktop life settings (3297.5644ms)
+✔ desktop conversation and background work (2217.0025ms)
+✔ mobile life settings (2934.872ms)
+✔ mobile conversation and background work (2350.2402ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 11444.9846
+gateway.log
+✔ Next checks origin, owner, logout and exact schema before signing any Agent request (22.773ms)
+✔ client → actual Next POST → signed loopback gateway → isolated Qt workspace and receipt readback (74.4277ms)
+✔ owner Next POST signs every family and keeps Runtime UUID, actor, action and payload unchanged (53.555ms)
+✔ Next rejects bad family requests without signing; gateway independently authenticates and validates (21.197ms)
+✔ full media chunk and staged send fit the existing signed body limit; one extra byte never dispatches (25.5795ms)
+✔ upgrade, bind, unbind and delete keep separate project receipts and old text-only turns still work (10.1151ms)
+✔ family errors preserve safe codes and incompatible receipts never look like confirmed writes (35.4425ms)
+✔ Core and Qt negative outcomes remain distinguishable from a successful action or an unknown transport result (10.4305ms)
+✔ Next keeps specific owner reason codes and hides gateway diagnostics (5.7372ms)
+✔ only transient reads retry once, with fresh signed observations (460.6269ms)
+✔ browser expires the existing session and never retries a disconnected write (0.4397ms)
+✔ all owner operations classify reads and confirmed writes, including nested voice actions (4.3323ms)
+✔ overview accepts only distinct reads for a single actor (0.2807ms)
+✔ no origin spoofing, Qt acknowledgements, client speech text, arbitrary forwarding or cross-action writes (4.1559ms)
+✔ seven exact owner families fail closed on unknown actions, wrong direction and extra payload fields (10.0878ms)
+✔ typed payloads protect nested command, approval, ownership and voice boundaries (0.4937ms)
+✔ only upgrade accepts folderId and only staged handles may accompany a Web turn (2.9965ms)
+✔ pet appearance uses actor-scoped partial values, supports negative anchor coordinates and rejects instance selection (0.3551ms)
+✔ only the fixed Runtime endpoint receives a fresh local bearer, never origin, cookies or Qt source (22.6664ms)
+✔ timeouts, mismatched receipts and malformed responses never cause replay or success (1.8599ms)
+✔ only an addressed device receipt and matching actor appearance can confirm a change (0.5859ms)
+✔ playback receipts cannot be borrowed from another message, device or automatic turn (0.4405ms)
+ℹ tests 22
+ℹ suites 0
+ℹ pass 22
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 974.4583
+life-wire.txt
+  ✔ work (41.9537ms)
+  ✔ archive (16.1157ms)
+  ✔ memory (14.187ms)
+  ✔ toolPolicy (15.2332ms)
+  ✔ calendar (10.8666ms)
+  ✔ speech (12.6965ms)
+  ✔ media (12.0197ms)
+  ✔ existing read operations and Qt appearance acknowledgement (182.5438ms)
+  ✔ work options and actor scope (47.9715ms)
+  ✔ owner life settings round trip (79.6599ms)
+  ✔ archive revision, replay, actor isolation and collision (112.3847ms)
+  ✔ memory add and stale revision denial (126.9189ms)
+  ✔ tool policy refuses unpaired approvals (41.7983ms)
+  ✔ calendar hides identity and preserves queued status (53.1282ms)
+  ✔ speech controls and filtered Qt result (31.6892ms)
+  ✔ media upload, wrong actor, remove and expired handle (63.4223ms)
+  ✔ kuro synthetic send, silent receipt and history (830.8662ms)
+  ✔ yuki synthetic send, silent receipt and history (456.2075ms)
+✔ signed Next → Gateway → Runtime handlers, fixture Qt and model (7255.6954ms)
+ℹ tests 19
+ℹ suites 0
+ℹ pass 19
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7579.8689
+Identical Qt, Web and staged sources
+life-panel.ts A344E7CE24EC7AC26B8F6174E8F323106E758FEE665085199E2F3C71F139E81F
+life-panel.css 9746A52B0D0152EF8DB7DEC8CCBC6944B97F30617F5528C415CD5D714A67735C

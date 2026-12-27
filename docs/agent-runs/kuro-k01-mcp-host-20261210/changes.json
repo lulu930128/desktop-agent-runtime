@@ -1,0 +1,174 @@
+{
+  "base": "opening working tree, not HEAD",
+  "columns": [
+    "before",
+    "after"
+  ],
+  "patch_directory": ".tmp/k01",
+  "patch_sha256": {
+    "ac06.patch": "d071d3dede3e27d4a43b77c66ad1631247b5d59358adee0e6603a9e0f7d28dbc",
+    "host.patch": "44d13d8063e5f6c6938fccdcfa5cb68a93324d17f99d16795b1055a95d042693",
+    "settings.patch": "86594ecc6913b6e8e21d5ea010a32968f334196e828ab425e4bfdb40b16a11ca",
+    "tests.patch": "82a3c61c487d256242575cb527692069388496690fb9fc7a2d05c1b94d9bd4d4"
+  },
+  "files": {
+    "Open-LLM-VTuber/src/open_llm_vtuber/agent/agents/basic_memory_agent.py": [
+      "72c74059b775a020e764c7a79e0566eb0b1d5c4e0c17bea51cc44b39014ff303",
+      "fb90cf2061b35a90ee2862615a904ce4eb5c3eafde08e0af39c790ca3f340a9e"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/conversations/single_conversation.py": [
+      "5fd72781f6fdd75f96883dd08c156f3cb9ce7265e2af28efa0a75dfd9d35f437",
+      "e0141c2fbafa7bbba0835aeb13f85535538db2a53a9e4d1031cfe539e4a8e2ad"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/market_turn.py": [
+      "38dc883a02413c3db1497c15780e9eda283b81ad43b365a5475e6d467f53ba88",
+      null
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/mcp_client.py": [
+      "70d0261b83ddb9c035dff58ff0b746bfe48a4246add7de33154e3c781b7a529f",
+      "b40c69265a9838c5c8c4a175db843246c7d27585f02acdc6f9a0625e63e32f0a"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/server_registry.py": [
+      "108112724dfa9cc31d5d7f74a1f4d80153b1c9281e54d507bf73b881c5e78125",
+      "d8e88c6e9b9931d6d8f1883b7262d3b73e73f2c62c98b6532c05770059745d36"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/tool_adapter.py": [
+      "a841797027f1bed2de209979022e75e1dc4b49c6b51a1f767b4e32c767800266",
+      "5d3f236f5a1f75501127bc7e93860ab88f77cbab1ac6f40de326dbdfb7aabed6"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/tool_executor.py": [
+      "febf4ac6936d5d923c70d02c0954b73af638ca30e300957bad335b05105afd00",
+      "518b195da4d98e0bcd5a64f2269173c781b62a9f08422f68bf8b38da90593684"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/tool_identity.py": [
+      "3062d0d8c9735f79e292b0cff7437a41b43e56849e5627cab4a799561ae6dc97",
+      "a397bd1ab61da2080f6711ee5d08d489c4032d3813dafb5fc355b4556ad91e2b"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/tool_manager.py": [
+      "b18f36851d02f01ffea80a59aefd0a1658412f38323cb0800e2292de2adc967d",
+      "65af34466019e0ebf73dcebe09805c96ea9ad07ccc1c7148c7c1a134af06f581"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/tool_policy_manager.py": [
+      "43190153446dad92d978f91e9925143e0e800367e35cb684a035a32c7ab5e69e",
+      "0013299b4ae3bd376951e9f53049e74860e911b27d5947b94157d2cbd427d7b8"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/tool_result.py": [
+      "7ddbee14303059885b1d15b3b3f042b7c3dc65c9b432e44e764ac8d0ba4e74cc",
+      "c9fbe9fce213501e92e12400f8dbad8b41aee704a879f19881d418b115977dcc"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/turn_scope.py": [
+      "9c58f1089ff1b24fb5a7a4ea2554095c57388816dca95febab7dcf28e56728f4",
+      "554157d64fd84b89d08fc68ad7a01d5ebf081a23d268dc6299edb936a5498c4c"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/types.py": [
+      "184390c797da0e2087051280624c586ef34122ba90111bc83176f4ccf5762251",
+      "923c2ff856dd8cef19649043d9a175e8f02136964144e511cec01c70320a2638"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/routes.py": [
+      "2ba0c415f901790d2785f14f139c4a373abac6d3db779ec9918e20dd9f001c0f",
+      "1c9a8fa893df16d6f55bcae1b8ae7b0962a258d3dbc2f233d4e89523199fddc2"
+    ],
+    "kuro_launcher/qt_web_host.py": [
+      "8f2daaaf22543fdc61dec916a82bd3288d6bce16a38359b2607bec6cc77a415b",
+      "8b971894e7ce9ab89d766a6d247bdd911ed4f51830704611c1af5e65da95718e"
+    ],
+    "kuro_launcher/tool_policy_settings.py": [
+      "fa01a39252156c5b42b1676e3a8c0c2c64f00732ab354c012b40d32c111ba98e",
+      "08dc2e98bcded52e16890b156f04077969eb6ed82735923fd57ca41571c94cfe"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/execution_evidence.py": [
+      null,
+      "edc62898bceba44fb63c392c63dbffbdc6baa78b194ce988b1f2c16d4c2937ca"
+    ],
+    "Open-LLM-VTuber/tests/test_dynamic_tool_turn.py": [
+      "9f6ccce7054cdb50af240d80298c7e4f219f0c94d11452cdbf84c77c22701f54",
+      "3f4533cc8ef8bf33b1c00465419a0a5145b08867bbc23f5c4a79f6a1046f47b1"
+    ],
+    "Open-LLM-VTuber/tests/test_mcp_m0_consumers.py": [
+      "73ada2699439e1a57a1c326938df9b03fbf008e08000ba8f2a2ba8ef118fc693",
+      "d511c1abc4cd818a5a2f5215664b8d3520e2cfebb5495de744b7ac7c122761f9"
+    ],
+    "Open-LLM-VTuber/tests/test_no_tool_query_truth.py": [
+      "a823442f00177ddd3e63db695ce709055b57b0b2d02d012b973cb404e2a5053a",
+      "1270d0058ceaf43170c063071d57fd8f3a6a4404f7af051db134a88826b5f606"
+    ],
+    "Open-LLM-VTuber/tests/test_omi_effective_arguments.py": [
+      "a5dec1bbdb0352195310a3c4ac63ae032387a49d880519e9c7bc782d123a6bdd",
+      "ff06167580022ce0086975f4e97458982a3ec0f76c4240a5420e35ecdec4704f"
+    ],
+    "Open-LLM-VTuber/tests/test_selection_lifecycle.py": [
+      "f7a2b8dd3274c1f1cdfbadcd913f8277fda650b624703e5a16536ee2b77cffed",
+      "8334e6786731beb48cf7f5a12e409bfeeeed168b2d97780f1f1d3364cc730179"
+    ],
+    "Open-LLM-VTuber/tests/test_speech_long_inventory.py": [
+      "d205c58b0825dc2b8ae5364027e3965ac0c7882dc607f477f6f7b71c001d3f4e",
+      "173f51aeee5b5b2874842fd8711c582aa505d140920e2e61d77dc675d281265d"
+    ],
+    "Open-LLM-VTuber/tests/test_turn_constraints.py": [
+      "539b1f9839981229e134b60f5d26837881ab9428d2c7315848532ebb19a6d736",
+      "7db08b4f876b3d2c8639e1dbe348d7b18e892db0f37ffbbbcd241636a78a8b54"
+    ],
+    "Open-LLM-VTuber/tests/test_web_research.py": [
+      "49298aff78f0979af8f8125b4f991e4306cc273f2987e22604342e808fa48864",
+      "7474bffae6dfc0e5a58645be024e849934af257d13f1f3b1aeb1765a790ea513"
+    ],
+    "Open-LLM-VTuber/tests/test_write_recovery.py": [
+      "07002d78aba30989cfbc7b500bad6973a83cc4a99719a27dc1e2efe3b634b34b",
+      "d4f01e79e0bc5430af3053dc42bd37633ff53098be1d29b5a60b8bd88b9943b0"
+    ],
+    "tests/test_calendar_tools.py": [
+      "bb83fc55dd167586abd44d759fa693aba65cfd4b6033c32aab3ec0601ec4f24c",
+      "33d135943e0d797839ceaab77b696e8cc3fb171554bed5e157e3918d5aa67dfc"
+    ],
+    "tests/test_g2_tool_settings.py": [
+      "57129dca6119dfde0caa976b12c7fca5a1ca5b86c4bd6b3f68d7715004f23a55",
+      "d3648d4287ecda048e87abb77840dfe8a7aa1ff70baf3aae7ff555b5d7e686c0"
+    ],
+    "tests/test_native_tool_review.py": [
+      "b98296a153723319923ab477c69c45db98af56889fee6dc707ff91443efa200d",
+      "1a7afae40b73041d23fb6a3e52248a064c84b2517857fb955f23c3c171cddb43"
+    ],
+    "Open-LLM-VTuber/tests/test_k01_execution.py": [
+      null,
+      "a81bc872358af79493cf5f291fd03f8d9fc874b070c08025340024c7e906cf1e"
+    ],
+    "Open-LLM-VTuber/tests/test_k01_host.py": [
+      null,
+      "b2e0cff28ff36f71322412afbe29ef56706074ee5b9d8de650afd7b6873ce3e1"
+    ],
+    "Open-LLM-VTuber/tests/test_k01_receipts.py": [
+      null,
+      "be2981a06db37258192ba37386fc93b124b476723fafc1da54485ce11dc47e9f"
+    ],
+    "Open-LLM-VTuber/tests/test_k01_registry.py": [
+      null,
+      "47350a39682a00f44f6fe9fe2c63b54c3d032621381ddb0c12d8dfc020e8e202"
+    ],
+    "Open-LLM-VTuber/mcp_servers.json": [
+      "386ef32de716c84be3ded33c0ebf4593cf35edceb6e0bb1c651f6f994807ad50",
+      "6fb548996e409c0b8f5cbf1ad7a01ed606f2aed0d6feaaf5b25105722eed6eb3"
+    ]
+  },
+  "ac06_only": {
+    "Open-LLM-VTuber/src/open_llm_vtuber/agent/agents/basic_memory_agent.py": [
+      "7a7006a1f407e64e94a9640ccdc3aaa74552b2d63e60d699ad789d8b10e43dff",
+      "fb90cf2061b35a90ee2862615a904ce4eb5c3eafde08e0af39c790ca3f340a9e"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/conversations/single_conversation.py": [
+      "add869e166860ff3b04c58a72e72c5cbc5db8a76adadb866067a813f4cc8a299",
+      "e0141c2fbafa7bbba0835aeb13f85535538db2a53a9e4d1031cfe539e4a8e2ad"
+    ],
+    "Open-LLM-VTuber/src/open_llm_vtuber/mcpp/execution_evidence.py": [
+      null,
+      "edc62898bceba44fb63c392c63dbffbdc6baa78b194ce988b1f2c16d4c2937ca"
+    ],
+    "Open-LLM-VTuber/tests/test_no_tool_query_truth.py": [
+      "cf8a74899c0d64454d4c0b01b7ad6f33c320f317149d2ed0524b96d93b719c89",
+      "1270d0058ceaf43170c063071d57fd8f3a6a4404f7af051db134a88826b5f606"
+    ],
+    "Open-LLM-VTuber/tests/test_k01_execution.py": [
+      null,
+      "a81bc872358af79493cf5f291fd03f8d9fc874b070c08025340024c7e906cf1e"
+    ]
+  }
+}

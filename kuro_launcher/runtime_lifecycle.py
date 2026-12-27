@@ -14,6 +14,7 @@ class RuntimeLifecycle:
         self.lock = threading.RLock()
         self.root, self.log = root, log
         self.boot_id = uuid.uuid4().hex
+        self.scan_cache = {}
         self.boot_inputs = inventory(root)
         self.disk_inputs = self.boot_inputs
         self.revision = revision(self.boot_inputs)
@@ -68,6 +69,17 @@ class RuntimeLifecycle:
     def check_inputs(self, values):
         self.disk_inputs = values
         self.disk_revision = revision(values)
+
+    def verify_recovery(self):
+        """Re-read all inputs under the existing lifecycle lock before a repair."""
+        if self.closing or not self.desired_running or self.snapshot()["restartRequired"]:
+            return False
+        boot = self.boot_id
+        values = inventory(self.root)
+        if self.closing or boot != self.boot_id or not self.desired_running:
+            return False
+        self.check_inputs(values)
+        return not self.snapshot()["restartRequired"]
 
     def record(self, phase, reason=''):
         self.phase, self.reason = phase, reason

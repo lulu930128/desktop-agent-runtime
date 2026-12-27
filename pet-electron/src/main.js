@@ -209,9 +209,19 @@ let latestFrontendState = {
 let appIsQuitting = false;
 let menuOpen = false;
 let nextPeerLook = 0;
-const exploration = require("./main-process/pet-exploration").createExploration({
-  sample: () => {
-    if (!availableForGesture() || !appState.petExplore || !fleet || binding.firstPlacement ||
+const { windowEdges, surface } = require("./main-process/vrm-space");
+function vrmAvailable() {
+  return avatars?.status().kind === "vrm" && !avatars.status().pending && !appIsQuitting &&
+    !appState.hidden && !appState.petGameMode && appState.petOpacity > 0 &&
+    isPetNativeWindowVisible() && !isPetInteractionActive() && !live2dPreviewCaptureInFlight;
+}
+let vrmBusy = false;
+function sampleSpace(manual = false, placement = false) {
+    if (!placement && vrmBusy && avatars?.status().kind === "vrm") return null;
+    if (!fleet || binding.firstPlacement) return null;
+    if (manual) {
+      if (!vrmAvailable()) return null;
+    } else if (!appState.petExplore || !availableForGesture() ||
         latestFrontendState.currentExpressionId !== "neutral") return null;
     const { anchor, revision } = ensurePetTransformState();
     const display = screen.getDisplayNearestPoint({ x: Math.round(anchor.x), y: Math.round(anchor.y) });
@@ -221,7 +231,15 @@ const exploration = require("./main-process/pet-exploration").createExploration(
       if (peer && peer.id !== binding.id) peers.push(peer.bounds);
     });
     return { anchor, revision, area: display.workArea, peers, cursor: screen.getCursorScreenPoint(),
-      bounds: latestPetModelScreenBounds };
+      bounds: avatars?.status().kind === "vrm" ? latestPlacementBounds : latestPetModelScreenBounds };
+}
+let vrmRoute = false;
+const exploration = require("./main-process/pet-exploration").createExploration({
+  sample: sampleSpace,
+  travel: enabled => {
+    if (!vrmRoute && avatars?.status().kind !== "vrm") return;
+    vrmRoute = enabled;
+    broadcast("pet-command", {type:"vrm-travel", enabled});
   },
   move: (x, y) => commitPetTransformValues({ anchor: { x, y } },
     { deferSave: true, exploring: true }).revision
@@ -232,7 +250,7 @@ function availableForGesture() {
     appState.petIdle && appState.petOpacity > 0 && isPetNativeWindowVisible() &&
     latestFrontendState.wsConnected && latestFrontendState.aiState === "idle" &&
     !isPetInteractionActive() && !componentHoverLeaseAt.size && !live2dPreviewCaptureInFlight &&
-    !avatars?.status().pending && canPerform();
+    !avatars?.status().pending && (canPerform() || avatars?.status().kind === "vrm");
 }
 
 function observeSpeaker(sourceId, x) {
@@ -550,7 +568,7 @@ function broadcastPetTransformState(sourceRequestId = null) {
 }
 
 function acceptPetTransformState(nextState, options = {}) {
-  if (!options.exploring && appState.petExplore) exploration.interrupt(true);
+  if (!options.exploring && (appState.petExplore || vrmRoute)) exploration.interrupt(true);
   petTransformState = createPetTransformState(
     nextState,
     {
@@ -758,6 +776,7 @@ function handlePetModelEnvelope(payload) {
   }
 
   latestPetModelScreenBounds = modelScreenBounds;
+  vrmBusy = payload.vrmBusy === true;
   // Animation bounds drive clipping. Use the projected neutral pose for layout.
   latestPlacementBounds = normalizeScreenBounds(payload?.placementScreenBounds) || modelScreenBounds;
   if (binding.firstPlacement && fleet) {
@@ -1246,6 +1265,9 @@ function broadcastPetCursorPoint(force = false) {
     return;
   }
 
+  if (avatars?.status().kind === "vrm") {
+    broadcast("pet-command", {type:"vrm-paused",enabled:!vrmAvailable() || menuOpen});
+  }
   lastPetCursorPoint = { x: point.x, y: point.y, sentAt: now };
   broadcast("pet-command", {
     type: "pet-pointer-set",
@@ -1713,7 +1735,7 @@ function getMenuState() {
   return { forceIgnoreMouse: appState.forceIgnoreMouse, petGameMode: appState.petGameMode,
     native: localPresentation && avatars?.status().kind === 'live2d'
       ? nativeCatalog(path.join(repoRoot, 'Open-LLM-VTuber'), localPresentation.modelUrl) : [],
-    canPerform: canPerform(), petEffects: appState.petEffects, petIdle: appState.petIdle,
+    vrm: avatars?.status().kind === "vrm", canPerform: canPerform(), petEffects: appState.petEffects, petIdle: appState.petIdle,
     petExplore: appState.petExplore };
 }
 
@@ -1728,8 +1750,29 @@ function togglePerformance(key, type) {
   broadcast("pet-command", { type, enabled: appState[key] });
 }
 
+let vrmCommand = 0;
+async function vrmAction(group) {
+  if (!vrmAvailable()) return;
+  const command = ++vrmCommand;
+  if (group === "travel") { exploration.once(); return; }
+  if (group === "floor" || group === "windowSeat") {
+    const seat = group === "windowSeat";
+    const revision = ensurePetTransformState().revision;
+    const windows = seat ? await windowEdges(screen, repoRoot) : [];
+    const state = sampleSpace(true, true);
+    if (!state || command !== vrmCommand || revision !== state.revision) return;
+    const target = surface(state, windows, seat);
+    if (!target) { petLog("vrm-no-clear-surface", {seat}); return; }
+    commitPetTransformValues({anchor:{x:target.x,y:target.y}},{deferSave:true});
+    group = seat ? "sit" : "idle";
+  }
+  if (group === "idle") exploration.interrupt(true);
+  broadcast("pet-command",{type:"motion-play",group});
+}
+
 function getMenuActions() {
   return {
+    vrmAction: group => void vrmAction(group).catch(()=>petLog("vrm-action-failed",{})),
     toggleIdle: () => togglePerformance("petIdle", "pet-idle"),
     toggleEffects: () => togglePerformance("petEffects", "pet-effects"),
     native: id => broadcast("pet-command", { type: "pet-native", id }),

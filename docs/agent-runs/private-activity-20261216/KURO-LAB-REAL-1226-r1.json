@@ -1,0 +1,595 @@
+{
+  "task_id": "KURO-LAB-REAL-1226",
+  "revision": "r1",
+  "protocol": "REP1.1 L2",
+  "branch": "main",
+  "base": "a41cbfe7e54b363bfddc74646b56d5f7e3eb0c24",
+  "scope": "本機桌寵。保留 WIP，無 commit、push、網站部署、模型或排程變更。",
+  "E3": {
+    "environment": "Windows，原兩角設定與 persona。ProjectTestTemp 下獨立 AgentSpaces 和 Journal，PersonalTurn 經 personal-workspace stdio。Docker Desktop 引擎 28.5.1，desktop-agent-lab:1 sha256:e844a020f2cf4ee12f6bae1a9cd5068fb90b13e5eb927a894033f039f88c3d1e。無宿主 shell。",
+    "AC1": "先執行空專案得到 project_not_found / not_sent。缺 Projects 父目錄時建子目錄、存檔均回 personal_path_unavailable。正確順序基線兩項通過。此重現無法推定 12/20 舊錯的唯一原因。新版本按需補目錄，版本依來源雜湊命名，先驗來源再執行，重複請求可改選一次。實驗證據與存稿分開記錄。",
+    "AC2": "兩角各從空專案開始。先試錯序，再建目錄、存檔、執行、取回，按舊雜湊改稿後讀 previous/ 重跑。sequence 是回執返回順序，巢狀動作先於外層。binary 使用 PNG 檔頭測試位元組。另驗不可重寫、不可越界、exit 7、無產物、文字預覽被拒、重播、來源換版。未知結果以注入 timeout 驗證三次同版本只派送一次。70 筆新失敗以合成 Journal 回執測試。",
+    "contract": {
+      "kuro_01": {
+        "sequence": [
+          "run_project=project_not_found",
+          "list_personal_files=personal_path_unavailable",
+          "create_personal_folder=succeeded",
+          "list_personal_files=personal_path_unavailable",
+          "create_personal_folder=succeeded",
+          "save_personal_file=succeeded",
+          "list_personal_files=succeeded",
+          "list_personal_files=succeeded",
+          "save_personal_file=personal_destination_exists",
+          "read_personal_file=succeeded",
+          "run_project=succeeded(0)",
+          "read_personal_file=succeeded",
+          "run_project=succeeded(0)[replay]",
+          "read_personal_file=succeeded",
+          "patch_text_file=succeeded",
+          "read_personal_file=succeeded",
+          "run_project=succeeded(0)",
+          "read_personal_file=succeeded"
+        ],
+        "verified": [
+          "da9101ad7c75da2736cf17fa005cc404078fb733d40b8d7a90b7c6f492058c85",
+          "bf67a4dff3d15a334f9f32f3d438ff23433f09dec7b2b33e117b673f7c96cff1",
+          "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437"
+        ],
+        "binary": {
+          "actor": "kuro_01",
+          "binaryBytes": 12,
+          "sha256": "1b56b50ac4e976f488f128cabdcdffb2fc9331d6974bb9968131a415d14ade24",
+          "published": true,
+          "previewSkipped": true,
+          "exit": 0
+        },
+        "actor": "kuro_01",
+        "previous": true,
+        "original": "da9101ad7c75da2736cf17fa005cc404078fb733d40b8d7a90b7c6f492058c85",
+        "resumed": "bf67a4dff3d15a334f9f32f3d438ff23433f09dec7b2b33e117b673f7c96cff1",
+        "olderThan70": true,
+        "sameVersionReplay": true,
+        "unknownDispatches": 1,
+        "exit7": true,
+        "boundaries": true
+      },
+      "yumi_01": {
+        "sequence": [
+          "run_project=project_not_found",
+          "list_personal_files=personal_path_unavailable",
+          "create_personal_folder=succeeded",
+          "list_personal_files=personal_path_unavailable",
+          "create_personal_folder=succeeded",
+          "save_personal_file=succeeded",
+          "list_personal_files=succeeded",
+          "list_personal_files=succeeded",
+          "save_personal_file=personal_destination_exists",
+          "read_personal_file=succeeded",
+          "run_project=succeeded(0)",
+          "read_personal_file=succeeded",
+          "run_project=succeeded(0)[replay]",
+          "read_personal_file=succeeded",
+          "patch_text_file=succeeded",
+          "read_personal_file=succeeded",
+          "run_project=succeeded(0)",
+          "read_personal_file=succeeded"
+        ],
+        "verified": [
+          "8f31c6f1a5f5750dce6224e750dcff505a80398a3010c06e1f37e8349d280611",
+          "810f2a600960bb6d9618861dc4a8d2bd4cd1d1c33919bccc9caa4c940ca3f63d",
+          "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437"
+        ],
+        "binary": {
+          "actor": "yumi_01",
+          "binaryBytes": 12,
+          "sha256": "1b56b50ac4e976f488f128cabdcdffb2fc9331d6974bb9968131a415d14ade24",
+          "published": true,
+          "previewSkipped": true,
+          "exit": 0
+        },
+        "actor": "yumi_01",
+        "previous": true,
+        "original": "8f31c6f1a5f5750dce6224e750dcff505a80398a3010c06e1f37e8349d280611",
+        "resumed": "810f2a600960bb6d9618861dc4a8d2bd4cd1d1c33919bccc9caa4c940ca3f63d",
+        "olderThan70": true,
+        "sameVersionReplay": true,
+        "unknownDispatches": 1,
+        "exit7": true,
+        "boundaries": true
+      }
+    },
+    "AC3": "正式自主選擇及推理路徑，隔離時鐘與合成題目。只指定 Python 計算 17+25 寫入 out/value.txt，續作讀 previous/value.txt 加 8。模型決定工具、專案與程式。核對來源 SHA、讀檔程式、發布檔與 stdio 回讀。control 以同一份程式在新容器把輸入改成 41，兩角均得到 49。writingDecision 是原活動結論。初期模型曾混用宿主及容器路徑，已分欄並補正提示。最終 Kuro 續作曾 exit 2，模型自行改用新版本成功。",
+    "model": {
+      "kuro_01": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "thinking": "off",
+          "phase": 1,
+          "tools": [
+            "implement_python=succeeded(0)"
+          ],
+          "internal": [
+            "list_personal_files=personal_path_unavailable",
+            "create_personal_folder=succeeded",
+            "list_personal_files=personal_path_unavailable",
+            "create_personal_folder=succeeded",
+            "save_personal_file=succeeded",
+            "read_personal_file=succeeded",
+            "read_personal_file=succeeded",
+            "run_project=succeeded(0)",
+            "implement_python=succeeded(0)"
+          ],
+          "tokens": {
+            "output_tokens": 194,
+            "cached_tokens": null,
+            "input_tokens": 10557
+          },
+          "writingDecision": "rest",
+          "exit": 0,
+          "value": "42",
+          "readbackSha256": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+          "sourceSha256": "46c301f1761e8bdf78c15c17f997a8460ae8e48d6735f8374b81c3ec7bf26c43",
+          "previousRead": false
+        },
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "thinking": "off",
+          "phase": 2,
+          "tools": [
+            "run_project=command_failed(2)",
+            "implement_python=succeeded(0)"
+          ],
+          "internal": [
+            "run_project=command_failed(2)",
+            "list_personal_files=succeeded",
+            "list_personal_files=succeeded",
+            "save_personal_file=succeeded",
+            "read_personal_file=succeeded",
+            "read_personal_file=succeeded",
+            "run_project=succeeded(0)",
+            "implement_python=succeeded(0)"
+          ],
+          "tokens": {
+            "output_tokens": 470,
+            "cached_tokens": null,
+            "input_tokens": 18218
+          },
+          "writingDecision": "rest",
+          "exit": 0,
+          "value": "50",
+          "readbackSha256": "1a6562590ef19d1045d06c4055742d38288e9e6dcd71ccde5cee80f1d5a774eb",
+          "sourceSha256": "77057d9eeafb5a13da4cbb94fe14d9f5927baac4511474e027f6a9a56024e44d",
+          "previousRead": true,
+          "control": {
+            "actor": "kuro_01",
+            "controlPrevious": 41,
+            "actual": 49,
+            "sourceSha256": "77057d9eeafb5a13da4cbb94fe14d9f5927baac4511474e027f6a9a56024e44d"
+          }
+        }
+      ],
+      "yumi_01": [
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "thinking": "off",
+          "phase": 1,
+          "tools": [
+            "implement_python=succeeded(0)"
+          ],
+          "internal": [
+            "list_personal_files=personal_path_unavailable",
+            "create_personal_folder=succeeded",
+            "list_personal_files=personal_path_unavailable",
+            "create_personal_folder=succeeded",
+            "save_personal_file=succeeded",
+            "read_personal_file=succeeded",
+            "read_personal_file=succeeded",
+            "run_project=succeeded(0)",
+            "implement_python=succeeded(0)"
+          ],
+          "tokens": {
+            "output_tokens": 173,
+            "cached_tokens": null,
+            "input_tokens": 7325
+          },
+          "writingDecision": "activity",
+          "exit": 0,
+          "value": "42",
+          "readbackSha256": "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+          "sourceSha256": "04ea4e048fbf983f25e566ecad62523b298cde2eef4f7f4997f0109ebf42ea25",
+          "previousRead": false
+        },
+        {
+          "model": "qwen3.5:9b-q4_K_M",
+          "thinking": "off",
+          "phase": 2,
+          "tools": [
+            "implement_python=succeeded(0)"
+          ],
+          "internal": [
+            "list_personal_files=succeeded",
+            "list_personal_files=succeeded",
+            "save_personal_file=succeeded",
+            "read_personal_file=succeeded",
+            "read_personal_file=succeeded",
+            "run_project=succeeded(0)",
+            "implement_python=succeeded(0)"
+          ],
+          "tokens": {
+            "output_tokens": 601,
+            "cached_tokens": null,
+            "input_tokens": 9604
+          },
+          "writingDecision": "activity",
+          "exit": 0,
+          "value": "50",
+          "readbackSha256": "1a6562590ef19d1045d06c4055742d38288e9e6dcd71ccde5cee80f1d5a774eb",
+          "sourceSha256": "7c9154a84d3c3f58abe089eab488d928d90835eb54994c13a58d23e236b599f5",
+          "previousRead": true,
+          "control": {
+            "actor": "yumi_01",
+            "controlPrevious": 41,
+            "actual": 49,
+            "sourceSha256": "7c9154a84d3c3f58abe089eab488d928d90835eb54994c13a58d23e236b599f5"
+          }
+        }
+      ]
+    },
+    "repeat": {
+      "kuro_01": [
+        {
+          "tools": [
+            "implement_python=succeeded(0)"
+          ],
+          "sourceSha256": "4e5068fec6c0972f4118ed060cf29182be9d8e1f8ed0306fe5379dbd0c2f5c76",
+          "value": "42"
+        },
+        {
+          "tools": [
+            "implement_python=command_failed(1)",
+            "implement_python=command_failed(1)",
+            "implement_python=succeeded(0)"
+          ],
+          "sourceSha256": "14df93458b84975e38644ab14ba4aca9ea4c64893dc5aef3e86661a4cd8ac04d",
+          "value": "50",
+          "control": 49
+        }
+      ],
+      "yumi_01": [
+        {
+          "tools": [
+            "implement_python=succeeded(0)"
+          ],
+          "sourceSha256": "11c20d36bd2fba8fec3482a1ab677f1f664762392ac03760becabfcc1ab0c28f",
+          "value": "42"
+        },
+        {
+          "tools": [
+            "implement_python=succeeded(0)"
+          ],
+          "sourceSha256": "364301123dedc133257e1e01ade334ffd2f5fad69834583d49043755fe711061",
+          "value": "50",
+          "control": 49
+        }
+      ]
+    }
+  },
+  "tests": {
+    "setup": "ProjectTestTemp.ps1 -ProjectRoot $PWD.Path -Test，PYTHONPATH 依序為 repo、tests、Open-LLM-VTuber/src、Open-LLM-VTuber/tests。KURO_LAB_RUN_TEST=1。實機案例另設 KURO_LAB_REAL=1。envs/kuro-llm310/python.exe -B -X utf8 -m unittest 後接下列測試名稱。",
+    "regression": {
+      "names": "test_lab_runner test_personal_tool_contract test_local_lab test_life_v3 test_life_v3_wake test_autonomous_life test_private_activity test_agent_workspace test_web_work test_web_health",
+      "ran": 157,
+      "passed": 149,
+      "skipped": 8,
+      "seconds": 104.371,
+      "exit": 0
+    },
+    "ollama": {
+      "names": "test_lab_real.RealProjects.test_kuro test_lab_real.RealProjects.test_yuki",
+      "passed": 2,
+      "seconds": 37.592,
+      "exit": 0
+    },
+    "finalFocused": {
+      "names": "test_lab_real.RealProjects.test_paired_contract test_lab_runner.LabRunner.test_both_actors_and_resume test_lab_runner.ExperimentRecovery.test_duplicate_read_and_incomplete_runs_allow_correction",
+      "passed": 3,
+      "seconds": 30.349,
+      "exit": 0
+    },
+    "reuse": "最後調整二進位預覽分流和回執欄位後只重跑定點案例。模型選擇、程式來源、文字輸入輸出與 Docker 執行邏輯未改。上述組別有重疊。git diff --check 與新增 Python 語法、行尾檢查通過。"
+  },
+  "E4": {
+    "AC4": "正式環境以 kuro.cmd status 確認閒置，restart --expected-boot 一次，hide 恢復主視窗隱藏。ai.roles 與 ai.workRead 的 life、detail、library experiments，唯讀 DB 及兩角原稿按路徑排序逐檔 SHA256 後彙總。前後比對使用完整 ID，文件保留 12 碼。",
+    "before": {
+      "at": "2026-12-26T21:10:46.2026345+08:00",
+      "boot": "24b9ecb02c73",
+      "state": "ready",
+      "revision": "3a3f792d2c609582",
+      "pid": 59476,
+      "pids": {
+        "llm": 19800,
+        "bridge": 44472,
+        "core": 36024,
+        "tts": null,
+        "pet": 53356,
+        "mail": 56180
+      },
+      "visible": false,
+      "chat": {
+        "connected": true,
+        "handshake": true,
+        "characterMatch": true,
+        "projectMatch": true
+      },
+      "pet": "ready",
+      "desktop": {
+        "workRequests": 0,
+        "mutationPending": false,
+        "uncertain": false,
+        "ready": 2
+      },
+      "agents": [
+        {
+          "id": "kuro_01",
+          "ready": true,
+          "active": true,
+          "state": "idle",
+          "paused": false,
+          "working": 0,
+          "visible": false,
+          "petState": "hidden",
+          "model": "gpt-6.3-astra"
+        },
+        {
+          "id": "yumi_01",
+          "ready": true,
+          "active": false,
+          "state": "idle",
+          "paused": false,
+          "working": 0,
+          "visible": false,
+          "petState": "hidden",
+          "model": "gpt-6.3-astra"
+        }
+      ],
+      "adoption": "pending",
+      "changedSinceLaunch": [
+        "conversation"
+      ],
+      "conversation": {
+        "boot": "a0ecb1f522654dc1",
+        "disk": "5bed475ed251ccac",
+        "state": "changed"
+      },
+      "qtBundle": {
+        "boot": "487dfe5de3c33ee5",
+        "disk": "487dfe5de3c33ee5",
+        "state": "match"
+      }
+    },
+    "restart": {
+      "at": "2026-12-26T21:12:00.2002351+08:00",
+      "cliExit": 0,
+      "operation": "56b9ac37f5a4",
+      "boot": "50c8e91b8b63",
+      "reason": "verified",
+      "state": "ready",
+      "result": "restarted"
+    },
+    "after": {
+      "at": "2026-12-26T21:12:24.4296529+08:00",
+      "boot": "50c8e91b8b63",
+      "state": "ready",
+      "revision": "aef86d2d4282ab98",
+      "pid": 42428,
+      "pids": {
+        "llm": 25352,
+        "bridge": 37716,
+        "core": 25216,
+        "tts": null,
+        "pet": 46008,
+        "mail": 60112
+      },
+      "visible": false,
+      "chat": {
+        "connected": true,
+        "handshake": true,
+        "characterMatch": true,
+        "projectMatch": true
+      },
+      "pet": "ready",
+      "desktop": {
+        "workRequests": 0,
+        "mutationPending": false,
+        "uncertain": false,
+        "ready": 2
+      },
+      "agents": [
+        {
+          "id": "kuro_01",
+          "ready": true,
+          "active": true,
+          "state": "idle",
+          "paused": false,
+          "working": 0,
+          "visible": false,
+          "petState": "hidden",
+          "model": "gpt-6.3-astra"
+        },
+        {
+          "id": "yumi_01",
+          "ready": true,
+          "active": false,
+          "state": "idle",
+          "paused": false,
+          "working": 0,
+          "visible": false,
+          "petState": "hidden",
+          "model": "gpt-6.3-astra"
+        }
+      ],
+      "adoption": "aligned",
+      "changedSinceLaunch": [],
+      "conversation": {
+        "boot": "5bed475ed251ccac",
+        "disk": "5bed475ed251ccac",
+        "state": "match"
+      },
+      "qtBundle": {
+        "boot": "487dfe5de3c33ee5",
+        "disk": "487dfe5de3c33ee5",
+        "state": "match"
+      }
+    },
+    "allOwnersMatch": true,
+    "sameDatabaseProjectionAndFiles": true,
+    "sameConsumerProjection": true,
+    "db": {
+      "jobs": [
+        {
+          "id": "98a52485f71b",
+          "state": "queued",
+          "due": "2026-12-27 09:00:00",
+          "actor": "kuro_01"
+        },
+        {
+          "id": "ded0d47f9881",
+          "state": "queued",
+          "due": "2026-12-27 09:00:00",
+          "actor": "yumi_01"
+        }
+      ],
+      "counts": [
+        {
+          "state": "cancelled",
+          "n": 1
+        },
+        {
+          "state": "completed",
+          "n": 71
+        },
+        {
+          "state": "queued",
+          "n": 2
+        }
+      ],
+      "steps": [],
+      "runs": 3,
+      "life": {
+        "life:kuro_01": {
+          "job": "98a52485f71b",
+          "unknown": false,
+          "version": 5,
+          "settings": "af8b1ca219bf5dda852b742910a884df91434b1be140d5b692385d967f28c983"
+        },
+        "life:yumi_01": {
+          "job": "ded0d47f9881",
+          "unknown": false,
+          "version": 4,
+          "settings": "af8b1ca219bf5dda852b742910a884df91434b1be140d5b692385d967f28c983"
+        }
+      },
+      "spaces": {
+        "Kuro": {
+          "present": true,
+          "projects": false,
+          "markdown": 23,
+          "digest": "ac0ecbb7338f8b4a8a8289c98b47b73a534e049d6865d93f3bbc66401db8011e"
+        },
+        "Yuki": {
+          "present": true,
+          "projects": false,
+          "markdown": 35,
+          "digest": "8259055c24e0f5a7c504e1d71e34421e701e3bd6a703e8f39c10c30f6317343f"
+        }
+      }
+    },
+    "consumer": {
+      "qt": true,
+      "results": [
+        {
+          "actor": "kuro_01",
+          "status": "ready",
+          "enabled": true,
+          "paused": false,
+          "globalPaused": false,
+          "version": 5,
+          "model": "ollama:qwen3.5:9b-q4_K_M",
+          "thinking": "off",
+          "tokens": 500000,
+          "reason": "rest_until",
+          "unknown": false,
+          "current": "98a52485f71b",
+          "state": "queued",
+          "due": "2026-12-27T01:00:00.000Z",
+          "history": 28,
+          "prior": "59a2e4f57331",
+          "outcome": "saved",
+          "successor": "98a52485f71b",
+          "experiments": 3,
+          "actions": [],
+          "purpose": "research",
+          "result": "partial"
+        },
+        {
+          "actor": "yumi_01",
+          "status": "ready",
+          "enabled": true,
+          "paused": false,
+          "globalPaused": false,
+          "version": 4,
+          "model": "ollama:qwen3.5:9b-q4_K_M",
+          "thinking": "off",
+          "tokens": 500000,
+          "reason": "base",
+          "unknown": false,
+          "current": "ded0d47f9881",
+          "state": "queued",
+          "due": "2026-12-27T01:00:00.000Z",
+          "history": 38,
+          "prior": "629346647dc6",
+          "outcome": "saved",
+          "successor": "ded0d47f9881",
+          "experiments": 0,
+          "actions": [
+            [
+              "read_personal_file",
+              "succeeded"
+            ],
+            [
+              "read_personal_file",
+              "duplicate_stopped"
+            ]
+          ],
+          "purpose": "explore",
+          "result": "partial"
+        }
+      ]
+    }
+  },
+  "rollback": {
+    "verified": "a0ecb1f522654dc1",
+    "backup": "local_state/rollback/kuro-lab-real-1226",
+    "files": [
+      "author.py",
+      "lab_runner.py",
+      "lab_workspace.py",
+      "life_actions.py",
+      "personal_turn.py"
+    ],
+    "new": "lab_projects.py",
+    "procedure": "保留較新工作。比對下列 SHA，將五份備份還原至 agent_workspace，移出新增的 lab_projects.py，核對 conversation 指紋，再於閒置時用 kuro.cmd restart --expected-boot 載入。未執行回退，無資料庫遷移。"
+  },
+  "limits": "9B 會自行選擇或修錯，仍可能放棄。正式環境只讀驗證，未提前喚醒，尚無新版自然排程實驗。",
+  "sha256": {
+    "Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/author.py": "89495289022a233541f80ac59557741e07408f0b2935c325a3a121023786c3e7",
+    "Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/lab_runner.py": "0dcb13bf4be2080aef2f90b8707acdeea8c23c9ad13df4a22e2a1284bf3f0989",
+    "Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/lab_workspace.py": "3e47304e7f48ab08a4df89850e49a5886a16c5a67dfd49603eed00d94575c344",
+    "Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/life_actions.py": "ac98b4973afdc36dad8ce371a315f679b7cc2a557ee448b0454e143be082fb1f",
+    "Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/personal_turn.py": "7cba5578543c9fcb538dc74ea69959172e8377c4e4a5c9d1d703a10420292a98",
+    "Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/lab_projects.py": "8f9e74af68e4ce89fbd55690801f4a22287976ef787650c49f40e1228377bd52",
+    "tests/test_lab_real.py": "4098e16485e5877eede91c7a4d062fb6c74298e140ada55c72ba27029ebe0c80",
+    "tests/test_lab_runner.py": "113dac1eea26cfc83685ba1b44b21ae060a7c29fdfbcb188467e5913af77789a"
+  }
+}

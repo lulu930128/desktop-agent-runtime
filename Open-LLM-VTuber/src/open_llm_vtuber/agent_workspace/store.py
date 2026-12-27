@@ -249,7 +249,7 @@ class Journal:
                 else:
                     self.db.execute("DELETE FROM pauses WHERE actor=?", (actor,))
                 if actor in life.SPACE_ACTORS:
-                    life.refresh(self, life.state(self,actor),stamp(),changed=True)
+                    life.refresh(self, life.state(self, actor), stamp(), changed=True, availability=True)
                 result = dict(ok=True, actor=actor, paused=body["paused"])
             elif action == "restartAgent":
                 result = dict(ok=True, pending=True)
@@ -541,6 +541,23 @@ class Journal:
         self.db.execute("UPDATE jobs SET state='blocked' WHERE id=?",(key,))
         self.log(key,"life_blocked",reason=reason)
 
+    def wait_resource(self, step, reason):
+        """Park without consuming an attempt or changing the original wake reason.
+
+        life.refresh needs that reason for catch-up across pause/resume. The
+        queued step exposes the temporary reason until claim clears its error.
+        """
+        if step["error"] == reason:
+            return False
+        with self.write():
+            changed = self.db.execute(
+                "UPDATE steps SET error=? WHERE job=? AND seq=? AND state='queued' AND attempt IS ?",
+                (reason, step["job"], step["seq"], step["attempt"]))
+            if changed.rowcount:
+                self.log(step["job"], "life_wait", step["actor"], step["seq"], step["attempt"], reason)
+                return True
+        return False
+
     def wait_life(self, step, wait):
         with self.write():
             key = step["job"]
@@ -557,7 +574,8 @@ class Journal:
             elif wait.due is None:
                 self.block_life(key,wait.reason)
             else:
-                life.defer(self,s,wait.due,wait.reason)
+                due = self.job(key)["due"] if wait.reason in life.RESOURCE_WAITS else wait.due
+                life.defer(self, s, due, wait.reason)
 
     def claim(self, key, step):
         with self.write():

@@ -1,3 +1,4 @@
+import io
 import socket
 import os
 import tempfile
@@ -45,6 +46,8 @@ class CoreRuntimeTests(unittest.TestCase):
                                 "KURO_MAIL_WORK_FILE": str(root / "inherited-work.json"),
                                 "KURO_MAIL_POLLER_OWNER": "electron"}), \
                             patch("kuro_launcher.qt_controller.subprocess.Popen") as spawn:
+                        spawn.return_value.stdout = io.BytesIO()
+                        spawn.return_value.stderr = None
                         try:
                             controller._spawn_pet_electron_locked()
                             child_env = spawn.call_args.kwargs["env"]

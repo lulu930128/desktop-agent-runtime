@@ -4,12 +4,13 @@ import {
 } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils, type VRM } from "@pixiv/three-vrm";
+import { Performance, type MotionInput } from "./performance";
 import { orbitalRobot } from "./demo";
 import { inspectGlb } from "./glb";
 import type { AvatarSelection } from "../env";
 
 export type AvatarKind = Exclude<AvatarSelection["kind"], "live2d">;
-export type AvatarPose = {
+export type AvatarPose = MotionInput & {
   time: number; delta: number; blink: number; jaw: number; lookX: number; lookY: number;
   gesture: number; activity: string; emotion: string;
 };
@@ -21,6 +22,7 @@ export type AvatarRig = {
   update: (pose: AvatarPose) => void;
   play?: (group: string, index: number | null) => void;
   home?: () => void;
+  motion?: Performance;
   dispose: () => void;
 };
 
@@ -57,9 +59,8 @@ function humanoid(vrm: VRM): AvatarRig {
   const head = bones.getNormalizedBoneNode("head");
   const neck = bones.getNormalizedBoneNode("neck");
   const chest = bones.getNormalizedBoneNode("chest") || bones.getNormalizedBoneNode("spine");
-  const left = bones.getNormalizedBoneNode("leftUpperArm");
-  const right = bones.getNormalizedBoneNode("rightUpperArm");
   const manager = vrm.expressionManager;
+  const motion = new Performance(vrm);
   const supported = (key: string) => Boolean(manager?.getExpression(key));
   const expressions = cues.filter(supported);
   const blinks = supported("blink") ? ["blink"] : ["blinkLeft", "blinkRight"].filter(supported);
@@ -67,8 +68,10 @@ function humanoid(vrm: VRM): AvatarRig {
   if (vrm.lookAt) vrm.lookAt.autoUpdate = false;
   return {
     kind: "vrm", model: vrm.scene,
-    features: { blink: blinks.length > 0, lips, expressions: expressions.length > 0, clips: 0 },
-    update({ delta, time, lookX, lookY, jaw, blink, emotion, activity, gesture }) {
+    features: { blink: blinks.length > 0, lips, expressions: expressions.length > 0, clips: motion.count },
+    motion, home: motion.reset, play: motion.play,
+    update(input) {
+      const { delta, time, lookX, lookY, jaw, blink, emotion, activity, gesture } = input;
       // Animate the normalized humanoid so the rest-pose axes of the source
       // skeleton and the VRM 0.x forward convention stay inside the adapter.
       const breath = Math.sin(time * 2.28);
@@ -76,19 +79,20 @@ function humanoid(vrm: VRM): AvatarRig {
       if (head) head.rotation.set(-.17 * lookY + .019 * jaw, .26 * lookX, tilt + .014 * breath);
       if (neck) neck.rotation.set(-.055 * lookY, .088 * lookX, .035 * gesture);
       if (chest) chest.rotation.set(.012 * breath, .067 * lookX, .02 * Math.sin(time * 1.35));
-      if (left) left.rotation.set(-.078, 0, -1.27 + .022 * breath + .46 * gesture);
-      if (right) right.rotation.set(-.072, 0, 1.27 - .022 * breath);
       if (vrm.lookAt) {
         vrm.lookAt.yaw = 11 * lookX;
         vrm.lookAt.pitch = -8 * lookY;
       }
+      const close = motion.update(input);
       if (manager) {
         for (const cue of expressions) {
           const weight = manager.getValue(cue) || 0;
-          manager.setValue(cue, weight + ((emotion === cue ? .74 : 0) - weight) * (1 - Math.exp(-delta * 9)));
+          const accent = emotion === "neutral" && motion.details.emotion === cue ? motion.details.strength : 0;
+          const target = emotion === cue ? .74 : accent;
+          manager.setValue(cue, weight + (target - weight) * (1 - Math.exp(-delta * 9)));
         }
-        blinks.forEach(key => manager.setValue(key, blink));
-        if (lips) manager.setValue("aa", jaw);
+        blinks.forEach(key => manager.setValue(key, Math.max(blink, close)));
+        if (lips) manager.setValue("aa", activity === "speaking" ? jaw : Math.max(jaw, motion.details.mouth));
       }
       vrm.update(delta);
     },

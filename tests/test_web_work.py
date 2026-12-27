@@ -426,7 +426,9 @@ class WebWorkspaceTests(IsolatedAsyncioTestCase):
         with patch.object(chat_history_manager, "delete_history", wraps=chat_history_manager.delete_history) as owner:
             for _ in range(2):
                 self.assertTrue((await self.api("archiveWrite", erase, request=deletion))["deleted"])
-            owner.assert_called_once_with("kuro", history)
+            owner.assert_called_once()
+            self.assertEqual(owner.call_args.args, ("kuro", history))
+            self.assertTrue(owner.call_args.kwargs["expected_source"])
         self.assertNotIn(history, self.g.store.bindings("kuro"))
         self.assertFalse(self.g.store.read(pref))
         self.assertNotIn(history, (await self.api("archiveRead", args("list")))["assignments"])
@@ -470,6 +472,38 @@ class WebWorkspaceTests(IsolatedAsyncioTestCase):
             self.assertTrue(ws.events[-1]["success"])
             self.assertNotIn(uid,self.g.store.bindings(actor))
 
+    async def test_prepared_conflict_releases_only_proven_uncommitted_erasure(self):
+        from open_llm_vtuber.agent_workspace.web_archive import resume_links
+        from open_llm_vtuber.agent_workspace.records import WorkError
+        owner = chat_history_manager.delete_history
+        for fresh in (True, False):
+            uid = chat_history_manager.create_new_history("kuro")
+            self.g.store.bind("kuro", uid, "original")
+            payload = dict(op="ai.archiveWrite", id=fixture.uid(),
+                           args=args("deleteHistory", history=uid, confirmed=True, project="original"))
+
+            def edit(actor, history, **kwargs):
+                chat_history_manager.store_message(actor, history, "human", "changed")
+                return owner(actor, history, **kwargs)
+
+            if not fresh:
+                with patch.object(chat_history_manager, "delete_history", side_effect=OSError):
+                    with self.assertRaises(OSError):
+                        await self.g.call(payload)
+            with patch.object(chat_history_manager, "delete_history", side_effect=edit) as delete:
+                with self.assertRaisesRegex(WorkError, "CONFLICT"):
+                    await self.g.call(payload)
+                resume_links(self.g)
+                if fresh:
+                    with self.assertRaisesRegex(WorkError, "CONFLICT"):
+                        await self.g.call(payload)
+                delete.assert_called_once()
+            self.assertEqual(self.g.store.erasing(payload["id"]) is None, fresh)
+            self.assertEqual(self.g.store.bindings("kuro")[uid], "original")
+            self.assertEqual(chat_history_manager.get_history("kuro", uid, strict=True)[0]["content"], "changed")
+            if fresh:
+                self.assertTrue((await self.g.call(dict(payload, id=fixture.uid())))["deleted"])
+
     async def test_erasure_resume_after_unlink(self):
         for actor in ("kuro", "yuki"):
             history = chat_history_manager.create_new_history(actor)
@@ -507,9 +541,9 @@ class WebWorkspaceTests(IsolatedAsyncioTestCase):
         self.assertFalse(self.g.store.bindings("kuro"))
         owner = chat_history_manager.delete_history
 
-        def delete_with_qt_edit(actor, uid):
+        def delete_with_qt_edit(actor, uid, **kwargs):
             history_projects(self.root, actor, dict(action="create", revision=3, name="新增"))
-            return owner(actor, uid)
+            return owner(actor, uid, **kwargs)
 
         with patch.object(chat_history_manager, "delete_history", side_effect=delete_with_qt_edit):
             result = await self.api("archiveWrite", args("deleteHistory", history=history, project="", confirmed=True),

@@ -26,7 +26,7 @@ from .conversation_utils import (
 from .types import WebSocketSend
 from .tts_manager import TTSTaskManager
 from .speech_failure_log import SpeechFailure, log_speech_failures
-from ..chat_event_manager import store_history_event
+from ..chat_event_manager import await_history_write, store_history_event_async
 from ..chat_history_manager import store_message
 from ..mcpp.privacy import project, safe_text
 from ..character_memory_manager import finish_pending_turns, formation_policy_digest
@@ -343,15 +343,17 @@ def _record_speech_status(states, event):
         states[key] = (name, status)
 
 
-def _store_tool_status_event(
+async def _store_tool_status_event(
     *,
-    context: ServiceContext,
+    actor: str,
+    history: str,
+    notify,
     output_item: Dict[str, Any],
     skip_history: bool,
     turn_id: str = "",
     project_id: str = "",
 ) -> None:
-    if skip_history or not context.history_uid:
+    if skip_history or not history:
         return
 
     status = str(output_item.get("status") or "info").strip().lower()
@@ -373,9 +375,8 @@ def _store_tool_status_event(
     else:
         summary = f"{tool_name} {output_item.get('reason_code') or status}"
 
-    store_history_event(
-        conf_uid=context.character_config.conf_uid,
-        history_uid=context.history_uid,
+    await store_history_event_async(
+        conf_uid=actor, history_uid=history, notify=notify,
         event_type="tool_call",
         status=status,
         title=f"工具：{tool_name}",
@@ -504,6 +505,7 @@ async def process_single_conversation(
     pending_tools = set()
     history = context.history_uid
     actor = context.character_config.conf_uid
+    skip_history = bool((metadata or {}).get("skip_history"))
 
     async def publish_usage(state):
         nonlocal receipt_written
@@ -513,16 +515,14 @@ async def process_single_conversation(
         detail = dict(turn_id=turn_id, project_id=project_id,
                       **reasoning.receipt(state, [status for name, status in speech_tool_status.values() if name != "model"]
                                           + ["unknown"] * len(pending_tools)))
-        if history and not (metadata or {}).get("skip_history"):
+        if history and not skip_history:
             last = reasoning.requests[-1]
             summary = (f'{last["model"]} · {len(reasoning.requests)} 次請求 · '
                        f'送出 {last["sent"] if last["sent"] is not None else "未知"} · '
                        f'回報 {last["effective"] or "未知"} · {detail["elapsed_ms"]} ms')
-            stored = store_history_event(conf_uid=actor, history_uid=history, event_type="model_usage",
-                                         title="模型用量", status=state, summary=summary,
-                                         detail=detail, compact_detail=False)
-            if not stored:
-                logger.warning("Model usage history unavailable")
+            await store_history_event_async(conf_uid=actor, history_uid=history, notify=websocket_send,
+                event_type="model_usage", title="模型用量", status=state, summary=summary,
+                detail=detail, compact_detail=False)
         try:
             await websocket_send(json.dumps(dict(type="model-usage", **detail)))
         except Exception:
@@ -583,21 +583,19 @@ async def process_single_conversation(
         )
 
         batch_input.persona_turn = PersonaTurnContext(
-            system, persona, context.character_config.conf_uid, context.history_uid, project_id, turn_id,
+            system, persona, actor, history, project_id, turn_id,
             locale, chat_speech["policy"], chat_speech["route"], spoken,
             display_locale=requested_display_locale(display_input_text))
 
         # Store user message (check if we should skip storing to history)
-        skip_history = metadata and metadata.get("skip_history", False)
-        if context.history_uid and not skip_history:
+        if history and not skip_history:
             try:
-                grant = formation_policy_digest(context.character_config.conf_uid,project_id)
+                grant = formation_policy_digest(actor, project_id)
             except (ValueError,OSError):
                 logger.warning("Memory policy unavailable; automatic formation disabled for this turn")
             try:
-                user_receipt = await asyncio.to_thread(store_message,
-                    conf_uid=context.character_config.conf_uid,
-                    history_uid=context.history_uid,
+                user_receipt = await await_history_write(store_message,
+                    conf_uid=actor, history_uid=history,
                     require_existing=isinstance(speech_request_id, str),
                     role="human",
                     content=visible_input_text, turn_id=turn_id, completion="received", project_id=project_id,
@@ -639,8 +637,8 @@ async def process_single_conversation(
                         pending_tools.add(tool_id)
                     else:
                         pending_tools.discard(tool_id)
-                    _store_tool_status_event(
-                        context=context,
+                    await _store_tool_status_event(
+                        actor=actor, history=history, notify=websocket_send,
                         output_item=output_item,
                         skip_history=bool(skip_history), turn_id=turn_id, project_id=project_id,
                     )
@@ -693,11 +691,10 @@ async def process_single_conversation(
         experience_refs = references(turn_id) if callable(references) else None
         if not isinstance(experience_refs, tuple):
             experience_refs = None
-        if context.history_uid and full_response and not skip_history and not history_failed:
+        if history and full_response and not skip_history and not history_failed:
             try:
-                await asyncio.to_thread(store_message,
-                    conf_uid=context.character_config.conf_uid,
-                    history_uid=context.history_uid,
+                await await_history_write(store_message,
+                    conf_uid=actor, history_uid=history,
                     require_existing=isinstance(speech_request_id, str),
                     role="ai",
                     content=full_response, turn_id=turn_id, project_id=project_id,
@@ -807,10 +804,10 @@ async def process_single_conversation(
 
         if history_failed:
             await websocket_send(json.dumps({"type":"error","message":"本輪歷史保存失敗。回覆可在目前對話查看，此輪未加入長期記憶。"}))
-        if response_complete and full_response and context.history_uid and not skip_history and visible_input_text and not history_failed:
+        if response_complete and full_response and history and not skip_history and visible_input_text and not history_failed:
             try:
-                memory_changed, memory_notes = await asyncio.to_thread(
-                    finish_pending_turns,context.character_config.conf_uid,context.history_uid,turn_id,
+                memory_changed, memory_notes = await await_history_write(
+                    finish_pending_turns, actor, history, turn_id,
                     dict(user_text=visible_input_text, assistant_text=full_response if experience_refs is None else "",
                          project_id=project_id,
                          **(user_receipt or {})))
@@ -820,9 +817,8 @@ async def process_single_conversation(
             if "write-skipped" in memory_notes and not any(
                 n.startswith(("upsert", "disabled:")) for n in memory_notes
             ):
-                store_history_event(
-                    conf_uid=context.character_config.conf_uid,
-                    history_uid=context.history_uid,
+                await store_history_event_async(
+                    conf_uid=actor, history_uid=history, notify=websocket_send,
                     event_type="memory_skipped", status="skipped",
                     title="本輪未加入長期記憶",
                     summary="本輪保留在對話紀錄，後續回覆不會引用這一輪。",
@@ -830,14 +826,13 @@ async def process_single_conversation(
                 )
             elif memory_changed:
                 logger.info(f"Character memory updated: {memory_notes}")
-                store_history_event(
-                    conf_uid=context.character_config.conf_uid,
-                    history_uid=context.history_uid,
+                await store_history_event_async(
+                    conf_uid=actor, history_uid=history, notify=websocket_send,
                     event_type="memory_update",
                     status="ok",
                     title="角色記憶已更新",
                     summary=_memory_event_summary(memory_notes),
-                    detail={"notes": memory_notes},
+                    detail={"notes": memory_notes, "turn_id": turn_id, "project_id": project_id},
                 )
                 try:
                     # BasicMemoryAgent retrieves formation data on the next turn.
@@ -847,18 +842,17 @@ async def process_single_conversation(
                 except Exception as exc:
                     logger.warning("Saved memory prompt refresh deferred ({})",type(exc).__name__)
             if "formation-deferred" in memory_notes:
-                store_history_event(conf_uid=context.character_config.conf_uid, history_uid=context.history_uid,
+                await store_history_event_async(conf_uid=actor, history_uid=history, notify=websocket_send,
                                     event_type="memory_deferred", status="pending", title="記憶待重新處理",
-                                    summary="下次完成對話時重試。", detail={"turn_id":turn_id})
+                                    summary="下次完成對話時重試。", detail={"turn_id":turn_id, "project_id":project_id})
             elif "skipped-sensitive" in memory_notes:
-                store_history_event(
-                    conf_uid=context.character_config.conf_uid,
-                    history_uid=context.history_uid,
+                await store_history_event_async(
+                    conf_uid=actor, history_uid=history, notify=websocket_send,
                     event_type="memory_skipped",
                     status="skipped",
                     title="角色記憶未寫入",
                     summary="這次輸入看起來包含敏感資料，因此沒有寫入長期記憶。",
-                    detail={"notes": memory_notes},
+                    detail={"notes": memory_notes, "turn_id": turn_id, "project_id": project_id},
                 )
 
         # Once Qt sees idle it can immediately send again or select history.
@@ -872,6 +866,7 @@ async def process_single_conversation(
         raise
     except Exception as e:
         logger.error('Error in conversation chain; payload details omitted.')
+        await publish_usage("failed")
         await websocket_send(
             json.dumps({"type": "error", "message": "Conversation error; details omitted."})
         )

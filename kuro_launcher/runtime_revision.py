@@ -11,12 +11,12 @@ import json
 import os
 from pathlib import Path
 import re
+import time
 
 from .memory_profiles import FILES, PROFILES, configure_memory_profiles
 
 STARTUP = ("launcher", "qtBundle", "core", "conversation", "profiles", "tools",
            "retrieval", "bridge", "pet", "presentation", "mail")
-_LARGE = {}
 _TEXT = {".md", ".txt", ".yaml", ".yml", ".json", ".jsonl", ".py"}
 
 
@@ -38,35 +38,106 @@ def _files(folder, suffixes):
                 yield Path(parent) / name
 
 
-def _file_hash(path):
-    if path.name == "kuro_launcher.settings.yaml":
+if os.name == "nt":
+    import ctypes
+    import msvcrt
+
+    _kernel = ctypes.WinDLL("kernel32")
+
+
+def _stamp_for_cache(handle):
+    """Only reuse a digest with the native NTFS change time, never mtime alone."""
+    if os.name != "nt":
+        return None
+    native = ctypes.c_void_p(msvcrt.get_osfhandle(handle.fileno()))
+    fs = ctypes.create_unicode_buffer(32)
+    if not _kernel.GetVolumeInformationByHandleW(native, None, 0, None, None, None, fs, len(fs)) or fs.value != "NTFS":
+        return None
+    basic = (ctypes.c_longlong * 5)()  # FILE_BASIC_INFO, including 100ns ChangeTime
+    if not _kernel.GetFileInformationByHandleEx(native, 0, basic, ctypes.sizeof(basic)):
+        return None
+    now = ctypes.c_longlong()
+    _kernel.GetSystemTimeAsFileTime(ctypes.byref(now))
+    if not 0 < basic[3] < now.value:
+        return None  # same clock tick, or unsupported change attribution
+    info = os.fstat(handle.fileno())
+    return info.st_dev, info.st_ino, info.st_size, basic[0], basic[2], basic[3]
+
+
+class _Scan:
+    """One inventory. Share content work, never group framing or startup evidence."""
+    def __init__(self, cache):
+        self.previous = cache
+        self.next = {}
+        self.values = {}
+        self.sources = {}
+        self.parsed = {}
+        self.stats = {}
+
+    def source(self, path):
+        if path not in self.sources:
+            data = path.read_bytes()
+            self.stats["bytes"] += len(data)
+            self.sources[path] = data
+        return self.sources[path]
+
+    def yaml(self, path):
         import yaml
-        raw = path.read_bytes().decode("utf-8-sig")
-        try:
-            obj = yaml.safe_load(raw)
-            if isinstance(obj, dict):
-                obj.pop("pet_enabled", None)
-                obj.pop("chat_speech", None)
-                obj.pop("voice_controls", None)
-                return _hash(json.dumps(obj, sort_keys=True, default=str).encode())
-        except (yaml.YAMLError, ValueError, TypeError, RecursionError):
-            pass
-        return _hash(raw.encode())
-    info = path.stat()
-    if info.st_size < 1024 * 1024:
-        return _hash(path.read_bytes())
-    # The local model files are hundreds of MB and checked by the model
-    # loader again before execution. Do not stream them on every UI poll.
-    key = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
-    stamp, value = _LARGE.get(path, (None, None))
-    if stamp != key:
-        digest = hashlib.sha256()
-        with path.open("rb") as handle:
-            while chunk := handle.read(1024 * 1024):
-                digest.update(chunk)
-        value = digest.hexdigest()
-        _LARGE[path] = key, value
-    return value
+        if path not in self.parsed:
+            data = self.source(path)
+            start = time.perf_counter()
+            self.parsed[path] = yaml.safe_load(data.decode("utf-8-sig"))
+            self.stats["yamlMs"] += (time.perf_counter() - start) * 1000
+        return self.parsed[path]
+
+    def file_hash(self, path):
+        self.stats["files"] += 1
+        if path in self.values:
+            self.stats["shared"] += 1
+            return self.values[path]
+        if path.name in ("kuro_launcher.settings.yaml", "qt_web_release.py") or path in self.sources:
+            data = self.source(path)
+            if path.name == "kuro_launcher.settings.yaml":
+                data = _settings_bytes(path, self)
+            start = time.perf_counter()
+            value = _hash(data)
+            self.stats["hashMs"] += (time.perf_counter() - start) * 1000
+        else:
+            with path.open("rb") as handle:
+                stamp = _stamp_for_cache(handle) if self.previous is not None else None
+                prior = self.previous.get(path) if stamp else None
+                if prior and prior[0] == stamp:
+                    self.stats["hits"] += 1
+                    value = prior[1]
+                else:
+                    digest = hashlib.sha256()
+                    while chunk := handle.read(1024 * 1024):
+                        self.stats["bytes"] += len(chunk)
+                        start = time.perf_counter()
+                        digest.update(chunk)
+                        self.stats["hashMs"] += (time.perf_counter() - start) * 1000
+                    value = digest.hexdigest()
+                    if stamp and _stamp_for_cache(handle) != stamp:
+                        raise OSError("revision_input_changed")
+                if stamp:
+                    self.next[path] = stamp, value
+        self.values[path] = value
+        return value
+
+
+def _settings_bytes(path, scan):
+    import yaml
+    try:
+        obj = scan.yaml(path)
+        if isinstance(obj, dict):
+            obj = obj.copy()
+            obj.pop("pet_enabled", None)
+            obj.pop("chat_speech", None)
+            obj.pop("voice_controls", None)
+            return json.dumps(obj, sort_keys=True, default=str).encode()
+    except (yaml.YAMLError, ValueError, TypeError, RecursionError):
+        pass
+    return scan.source(path).decode("utf-8-sig").encode()
 
 
 # The workspace writer publishes only these files under its generated ID.
@@ -77,28 +148,46 @@ _WORKSPACE = re.compile(
 )
 
 
-def _profile_yaml(path):
+def _profile_yaml(path, scan):
     import yaml
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        data = scan.source(path)
+        key = ("profile", path)
+        digest = _hash(data)
+        previous = scan.previous.get(key) if scan.previous is not None else None
+        if previous and previous[0] == digest:
+            scan.next[key] = previous
+            scan.stats["yamlHits"] += 1
+            return previous[1]
+        raw = scan.yaml(path)
     except FileNotFoundError:
         return {}
     except (yaml.YAMLError, RecursionError) as exc:
         raise ValueError("profile_inventory_unavailable") from exc
-    return raw if isinstance(raw, dict) else {}
+    # Keep only startup selectors in memory. Never retain credentials or prompts.
+    section, fields = (("startup_profile", ("project",)) if path.name == "kuro_launcher.settings.yaml"
+                       else ("character_config", ("default_project_id", "active_project_id",
+                                                  "project_prompt_path", "tool_prompt_path",
+                                                  "response_style_prompt_path")))
+    config = raw.get(section) if isinstance(raw, dict) else None
+    if not isinstance(config, dict):
+        return {section: config}
+    selected = {section: {k: config[k] for k in fields if k in config}}
+    scan.next[key] = digest, selected
+    return selected
 
 
-def _startup_project_files(root):
+def _startup_project_files(root, scan):
     """The Launcher can also use a workspace project as a startup profile."""
     from .project_manager import list_project_definitions, profile_key
 
     llm = root / "Open-LLM-VTuber"
-    config = _profile_yaml(root / "kuro_launcher.settings.yaml")
+    config = _profile_yaml(root / "kuro_launcher.settings.yaml", scan)
     startup = config.get("startup_profile") or {}
     if not isinstance(startup, dict):
         raise ValueError("startup_profile_invalid")
     token = profile_key(str(startup.get("project") or ""))
-    definitions = list_project_definitions(root / "projects")
+    definitions = list_project_definitions(root / "projects", read_yaml=scan.yaml)
     selected = next((d for d in definitions if token and token in {
         profile_key(d.path.parent.name), profile_key(d.project_id), profile_key(d.display_name)}), None)
     roles = list((llm / "characters").glob("*.yaml"))
@@ -107,7 +196,7 @@ def _startup_project_files(root):
     needs_fallback = False
     paths = set()
     for file in [*roles, llm / "configs/conf.yaml", llm / "conf.yaml"]:
-        role = _profile_yaml(file).get("character_config") or {}
+        role = _profile_yaml(file, scan).get("character_config") or {}
         if not isinstance(role, dict):
             raise ValueError("character_profile_invalid")
         if file in roles and profile_key(str(role.get("default_project_id") or "")) not in available:
@@ -134,7 +223,7 @@ def _startup_project_files(root):
     return paths
 
 
-def _project_inputs(root):
+def _project_inputs(root, scan):
     projects = root / "projects"
     boot_files = None
     for path in _files(projects, _TEXT):
@@ -142,13 +231,13 @@ def _project_inputs(root):
             continue
         if _WORKSPACE.fullmatch(path.relative_to(projects).as_posix()):
             if boot_files is None:
-                boot_files = _startup_project_files(root)
+                boot_files = _startup_project_files(root, scan)
             if path.resolve() not in boot_files:
                 continue
         yield path
 
 
-def _inputs(root, owner):
+def _inputs(root, owner, scan):
     llm = root / "Open-LLM-VTuber"
     if owner == "launcher":
         yield from _files(root / "kuro_launcher", {".py"})
@@ -158,10 +247,8 @@ def _inputs(root, owner):
     elif owner == "qtBundle":
         pin = root / "kuro_launcher/qt_web_release.py"
         if pin.is_file():
-            match = re.search(rb"""fingerprint\s*=\s*["']([0-9a-f]{64})["']""", pin.read_bytes())
-            if not match:
-                raise ValueError("bundle_pin_unavailable")
-            bundle = root / "assets/qt-owner" / match[1].decode()
+            from .qt_web_release import disk_fingerprint
+            bundle = root / "assets/qt-owner" / disk_fingerprint(scan.source(pin))
             yield from _files(bundle, {".html", ".js", ".css", ".json"})
     elif owner == "core":
         yield root / "kuro_core_service.py"
@@ -174,7 +261,7 @@ def _inputs(root, owner):
         yield from _files(llm / "src/open_llm_vtuber", {".py"})
         yield from _files(llm / "upgrade_codes", {".py"})
     elif owner == "profiles":
-        yield from _project_inputs(root)
+        yield from _project_inputs(root, scan)
         for path in (llm / "prompts", llm / "characters"):
             for item in _files(path, _TEXT):
                 if item.name != "tts_pronunciation.json":
@@ -206,21 +293,21 @@ def _inputs(root, owner):
         raise ValueError("unknown_revision_group")
 
 
-def _group(root, owner, mcp_mode=None):
+def _group(root, owner, scan, mcp_mode=None):
     from . import split_services
-    split = owner in ("mail", "tools") and (mcp_mode or split_services.mode(root)) == "split"
+    split = owner in ("mail", "tools") and mcp_mode == "split"
     if split and owner == "mail":
-        return split_services.mail_stamp()
+        return split_services.mail_stamp(scan.file_hash)
     if owner == "bridge":
         path = root / "bridges/deeplx_bridge.py"
-        return _file_hash(path)[:16] if path.is_file() else _hash(b"")[:16]
+        return scan.file_hash(path)[:16] if path.is_file() else _hash(b"")[:16]
     if owner == "retrieval":
         env = {k: os.environ[k] for k in PROFILES if k in os.environ}
         configure_memory_profiles(env, root / "Open-LLM-VTuber")
         entries = {key + "/" + str(Path(env[key]).resolve()) + "/" + name: Path(env[key]) / name
                    for key in PROFILES if env.get(key) for name in FILES}
     else:
-        entries = {p.relative_to(root).as_posix(): p for p in _inputs(root, owner)}
+        entries = {p.relative_to(root).as_posix(): p for p in _inputs(root, owner, scan)}
     if owner == "tools" and split:
         if split_services.missing_entries():
             raise ValueError("split_service_entry_missing")
@@ -233,26 +320,49 @@ def _group(root, owner, mcp_mode=None):
         # and credentials are outside the fingerprint.
         for project in (*split_services.PROJECTS.values(), "personal_workspace"):
             directory = split_services.SERVICE_ROOT / project
-            for path in (*directory.glob("*.py"), directory / "requirements.txt", directory / ".venv/Scripts/python.exe"):
+            if not directory.exists():
+                continue  # personal_workspace is optional
+            sources = (p for p in directory.iterdir() if p.suffix.lower() == ".py")
+            for path in (*sources, directory / "requirements.txt", directory / ".venv/Scripts/python.exe"):
                 if not path.name.startswith(("test_", "verify_")) and path.name != "smoke.py":
                     entries["split/" + project + "/" + path.relative_to(directory).as_posix()] = path
+    def values():
+        for name, path in sorted(entries.items()):
+            try:
+                yield name, scan.file_hash(path)
+            except FileNotFoundError:
+                continue
+
+    return group_digest(values())
+
+
+def group_digest(entries):
+    """Frame sorted relative names and SHA-256 values for a single owner."""
     digest = hashlib.sha256()
-    for name, path in sorted(entries.items()):
-        try:
-            value = _file_hash(path)
-        except FileNotFoundError:
-            continue
+    for name, value in entries:
         digest.update(name.encode() + b"\0" + value.encode() + b"\n")
     return digest.hexdigest()[:16]
 
 
-def inventory(root: Path, groups=STARTUP, *, mcp_mode=None) -> dict:
+def inventory(root: Path, groups=STARTUP, *, mcp_mode=None, cache=None, metrics=None) -> dict:
+    """Default is a full read. Only the periodic worker passes its private cache."""
     result = {}
+    scan = _Scan(cache)
     for owner in groups:
+        start = time.perf_counter()
+        scan.stats = dict(files=0, shared=0, hits=0, yamlHits=0, bytes=0, hashMs=0., yamlMs=0.)
         try:
-            result[owner] = _group(root, owner, mcp_mode)
+            if owner in ("mail", "tools") and mcp_mode is None:
+                from .split_services import mode
+                mcp_mode = mode(root)
+            result[owner] = _group(root, owner, scan, mcp_mode)
         except (OSError, ValueError):
             result[owner] = None
+        if metrics is not None:
+            metrics[owner] = dict(scan.stats, elapsedMs=(time.perf_counter() - start) * 1000)
+    if cache is not None:
+        cache.clear()
+        cache.update(scan.next)
     return result
 
 

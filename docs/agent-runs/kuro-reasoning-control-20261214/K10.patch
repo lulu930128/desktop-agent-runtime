@@ -1,0 +1,2867 @@
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent/agents/basic_memory_agent.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent/agents/basic_memory_agent.py
+index 4c0504a..358b569 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/agent/agents/basic_memory_agent.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent/agents/basic_memory_agent.py
+@@ -12,6 +12,7 @@ from typing import (
+     Optional,
+ )
+ from loguru import logger
++from ..stateless_llm.reasoning import completion, ReasoningTurn
+ import asyncio
+ import os
+ import re
+@@ -758,6 +759,7 @@ class BasicMemoryAgent(AgentInterface):
+         agenda_context="",
+         turn=None,
+         evidence=None,
++        reasoning=None,
+     ) -> AsyncIterator[Union[str, Dict[str, Any]]]:
+         """Handle Claude interaction loop with tool support."""
+         evidence = evidence or ExecutionEvidence()
+@@ -775,12 +777,17 @@ class BasicMemoryAgent(AgentInterface):
+                 return
+             available = selection.descriptors() if selection else tools
+             current_prompt = system_prompt + (selection.step_prompt() if selection else "")
+-            stream = self._llm.chat_completion(messages, current_prompt, tools=available)
++            stream = completion(self._llm, reasoning, messages, current_prompt, tools=available)
+             current_turn_text = ""
+             pending_tool_calls.clear()
+             current_assistant_message_content.clear()
+ 
+             async for event in evidence.stream(stream):
++                if isinstance(event, ProviderFailure):
++                    yield event.event()
++                    yield str(event)
++                    yield {"type": "completion_boundary", "final": True}
++                    return
+                 if event["type"] == "text_delta":
+                     text = event["text"]
+                     current_turn_text += text
+@@ -893,6 +900,7 @@ class BasicMemoryAgent(AgentInterface):
+         agenda_context="",
+         turn=None,
+         evidence=None,
++        reasoning=None,
+     ) -> AsyncIterator[Union[str, Dict[str, Any]]]:
+         """Handle OpenAI interaction with tool support."""
+         evidence = evidence or ExecutionEvidence()
+@@ -920,7 +928,7 @@ class BasicMemoryAgent(AgentInterface):
+             else:
+                 tools_for_api = available
+ 
+-            stream = self._llm.chat_completion(
++            stream = completion(self._llm, reasoning,
+                 messages, current_system_prompt, tools=tools_for_api
+             )
+             pending_tool_calls.clear()
+@@ -1107,6 +1115,7 @@ class BasicMemoryAgent(AgentInterface):
+ 
+             request_text_for_tools = "\n".join(t.content for t in input_data.texts if t.source == TextSource.INPUT)
+             context = input_data.metadata or {}
++            reasoning = context.get("_reasoning_turn") or ReasoningTurn(context.get("reasoning_effort"))
+             self._memory_project_id = context.get("memory_project_id", "")
+             self._memory_turn_id = context.get("memory_turn_id", "")
+             self._experience_turn = "", None
+@@ -1236,7 +1245,7 @@ class BasicMemoryAgent(AgentInterface):
+                 ):
+                     async for output in interaction(
+                         messages, tools, route_prompt=route_prompt, memory_prompt=memory_prompt,
+-                        selection=selection, agenda_context=agenda_context, turn=turn, evidence=evidence,
++                        selection=selection, agenda_context=agenda_context, turn=turn, evidence=evidence, reasoning=reasoning,
+                     ):
+                         if isinstance(output, dict) and output.get("practice_readback"):
+                             receipt = output["practice_readback"]
+@@ -1275,7 +1284,7 @@ class BasicMemoryAgent(AgentInterface):
+                     route_prompt=route_prompt,
+                     memory_prompt=memory_prompt, agenda_context=agenda_context, turn=turn
+                 )
+-                token_stream = self._llm.chat_completion(messages, system_prompt)
++                token_stream = completion(self._llm, reasoning, messages, system_prompt)
+                 complete_response = ""
+                 async for event in evidence.stream(token_stream):
+                     if isinstance(event, ProviderFailure):
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/ollama_llm.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/ollama_llm.py
+index 27f2a49..f835c17 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/ollama_llm.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/ollama_llm.py
+@@ -1,4 +1,8 @@
+ import atexit
++import json
++from uuid import uuid4
++from .reasoning import capability, count
++from ...mcpp.types import ToolCallObject
+ import requests
+ import httpx
+ from urllib.parse import urlsplit
+@@ -58,7 +62,103 @@ class OllamaLLM(AsyncLLM):
+         if unload_at_exit:
+             atexit.register(self.cleanup)
+ 
+-    async def _ollama_work(self, messages, system):
++    async def discover_reasoning(self):
++        unknown = capability("ollama_llm", self.model, self.base_url)
++        if not getattr(self, "_local_catalog", None):
++            return unknown
++        try:
++            result = await self._loopback_client.post(
++                self._local_catalog.removesuffix("/tags") + "/show", json={"model": self.model})
++            result.raise_for_status()
++            data = result.json()
++            cap = capability("ollama_llm", self.model, self.base_url, thinking=data.get("thinking"))
++            if self.model == "qwen3.8:latest" and {"low", "medium"} <= set(cap.levels):
++                from dataclasses import replace
++                from .local_model import local_digest
++                digest = await local_digest(self._loopback_client, self._local_catalog, self.model)
++                if digest == "aaee06c39dcf2437":
++                    return replace(cap, auto_policy="qwen38-r4-v1")
++            return cap
++        except (httpx.HTTPError, ValueError, AttributeError):
++            return unknown
++
++    @staticmethod
++    def _metrics(row, data):
++        row.update(input_tokens=count(data.get("prompt_eval_count")), output_tokens=count(data.get("eval_count")),
++                   eval_ns=count(data.get("eval_duration")), load_ns=count(data.get("load_duration")))
++
++    async def _ollama_stream(self, messages, system, tools, row):
++        """Native think values only after /show and local catalog verification."""
++        history = [dict(role="system", content=system)] if system else []
++        names = {}
++        for original in messages:
++            message = dict(original)
++            if isinstance(message.get("content"), list):
++                texts, images = [], []
++                for block in message["content"]:
++                    if block["type"] == "text":
++                        texts.append(block["text"])
++                    elif block["type"] == "image_url" and block["image_url"]["url"].startswith("data:image/"):
++                        images.append(block["image_url"]["url"].split(",", 1)[1])
++                    else:
++                        yield ProviderFailure("本機模型不支援此訊息格式。", "local_input")
++                        return
++                message["content"] = "\n".join(texts)
++                if images:
++                    message["images"] = images
++            if message.get("tool_calls"):
++                calls = []
++                for call in message["tool_calls"]:
++                    fn = dict(call["function"])
++                    names[call["id"]] = fn["name"]
++                    if isinstance(fn["arguments"], str):
++                        fn["arguments"] = json.loads(fn["arguments"])
++                    calls.append(dict(function=fn))
++                message.update(tool_calls=calls, content=message.get("content") or "")
++            if message.get("role") == "tool":
++                message["tool_name"] = names[message.pop("tool_call_id")]
++            history.append(message)
++        payload = dict(model=self.model, messages=history, stream=True, think=row["mapped"])
++        if self.temperature is not None:
++            payload["options"] = dict(temperature=self.temperature)
++        if isinstance(tools, list) and tools:
++            payload["tools"] = tools
++        calls = []
++        async with self._loopback_client.stream(
++                "POST", self._local_catalog.removesuffix("/tags") + "/chat",
++                json=payload, timeout=self.client.timeout) as response:
++            row["sent"] = row["mapped"]
++            if not response.is_success:
++                yield ProviderFailure("本機模型拒絕請求。", "local_response")
++                return
++            async for line in response.aiter_lines():
++                data = json.loads(line)
++                if data.get("error"):
++                    yield ProviderFailure("本機模型回覆失敗。", "local_response")
++                    return
++                message = data.get("message") or {}
++                if message.get("content"):
++                    yield message["content"]
++                for call in message.get("tool_calls") or []:
++                    fn = call["function"]
++                    calls.append(ToolCallObject.from_dict(dict(
++                        index=len(calls), type="function", id=call.get("id") or uuid4().hex,
++                        function=dict(name=fn["name"], arguments=json.dumps(fn["arguments"], ensure_ascii=False)))))
++                if data.get("done") is True:
++                    self._metrics(row, data)
++                    if data.get("done_reason") != "stop":
++                        row["status"] = "truncated"
++                        yield ProviderFailure("本機模型未完成回覆。", "local_context")
++                    elif calls:
++                        row["status"] = "tool_requested"
++                        yield calls
++                    else:
++                        row["status"] = "completed"
++                    return
++        row["status"] = "interrupted"
++        yield ProviderFailure("本機模型串流中斷。", "connection")
++
++    async def _ollama_work(self, messages, system, row):
+         """A complete research result must see the supplied notes and citations.
+ 
+         Called only after validating the local model against this same catalog.
+@@ -72,12 +172,16 @@ class OllamaLLM(AsyncLLM):
+         payload = dict(model=self.model, stream=False, options=options, format=self.response_schema,
+                        messages=([dict(role="system", content=system)] if system else []) + list(messages),
+                        truncate=False, shift=False)
++        row["route"] = "ollama"
++        if row["mapped"] is not None:
++            payload["think"] = row["mapped"]
+         invalid = ProviderFailure("本機研究模型未回傳完整結果。", "local_response")
+         try:
+             reply = await self._loopback_client.post(
+                 self._local_catalog.removesuffix("/tags") + "/chat",
+                 json=payload, timeout=self.client.timeout,
+             )
++            row["sent"] = row["mapped"]
+             data = reply.json()
+         except httpx.HTTPError:
+             return ProviderFailure("本機研究模型連線中斷。", "connection")
+@@ -86,15 +190,15 @@ class OllamaLLM(AsyncLLM):
+         if not isinstance(data, dict):
+             return invalid
+         if data.get("done_reason") == "length" or "context length" in str(data.get("error", "")).lower():
++            row["status"] = "truncated"
+             return ProviderFailure("本機模型無法在目前的上下文中處理完整研究資料。", "local_context")
+         message = data.get("message")
+         if (not reply.is_success or data.get("error") or data.get("done") is not True
+                 or data.get("done_reason") != "stop" or not isinstance(message, dict)
+                 or message.get("role") != "assistant" or not isinstance(message.get("content"), str)):
+             return invalid
+-        counts = (data.get("prompt_eval_count"), data.get("eval_count"))
+-        if all(type(n) is int and n >= 0 for n in counts):
+-            self.last_usage = dict(input_tokens=counts[0], output_tokens=counts[1], cached_tokens=None)
++        row["status"] = "completed"
++        self._metrics(row, data)
+         return message["content"]
+ 
+     def __del__(self):
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/openai_compatible_llm.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/openai_compatible_llm.py
+index a1f9adc..1210345 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/openai_compatible_llm.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/openai_compatible_llm.py
+@@ -4,12 +4,16 @@ endpoints for language generation.
+ """
+ 
+ import re
++import asyncio
++import time
++from contextlib import aclosing
++from contextvars import ContextVar
++from .reasoning import ReasoningTurn, capability, observe, price
+ from urllib.parse import urlsplit
+ 
+ import httpx
+ from typing import AsyncIterator, List, Dict, Any
+ from openai import (
+-    AsyncStream,
+     AsyncOpenAI,
+     APIError,
+     APIConnectionError,
+@@ -17,8 +21,6 @@ from openai import (
+     NotGiven,
+     NOT_GIVEN,
+ )
+-from openai.types.chat import ChatCompletionChunk
+-from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
+ from loguru import logger
+ 
+ from .stateless_llm_interface import StatelessLLMInterface
+@@ -103,7 +105,8 @@ class AsyncLLM(StatelessLLMInterface):
+         self.base_url = base_url
+         self.model = model
+         self.temperature = temperature
+-        self.last_usage = None
++        self._usage = ContextVar("last_usage", default=None)
++        self._legacy_pending = ContextVar("pending", default=())
+         options = {}
+         endpoint = urlsplit(base_url or "")
+         if endpoint.hostname in {"127.0.0.1", "::1"}:
+@@ -121,15 +124,8 @@ class AsyncLLM(StatelessLLMInterface):
+             api_key=llm_api_key,
+         )
+         self.support_tools = True
+-        self._uses_responses = model in {
+-            "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-luna"
+-        } and (base_url is None or endpoint.hostname == "api.openai.com")
+-        self._responses_reasoning_effort = (
+-            "low" if model in {"gpt-6-astra", "gpt-6.1-sol"} else "none"
+-        )
+-
+-        self._responses_pending_reasoning: list[dict[str, Any]] = []
+-        self._responses_pending_call_ids: set[str] = set()
++        self.reasoning_capability = capability("openai_compatible_llm", model, str(self.client.base_url))
++        self._uses_responses = self.reasoning_capability.route == "responses"
+         logger.info('Initialized AsyncLLM with the parameters; payload details omitted.')
+ 
+     @staticmethod
+@@ -193,16 +189,21 @@ class AsyncLLM(StatelessLLMInterface):
+                     items.append({"role": role, "content": AsyncLLM._responses_content(message["content"], role)})
+         return items
+ 
+-    def _responses_input_with_reasoning(
+-        self, messages: List[Dict[str, Any]]
+-    ) -> List[Dict[str, Any]]:
+-        """Attach the last tool turn's opaque reasoning before its tool calls."""
++    @property
++    def last_usage(self):
++        return self._usage.get()
++
++    @last_usage.setter
++    def last_usage(self, value):
++        self._usage.set(value)
++
++    def _responses_input_with_reasoning(self, messages, turn):
+         items = self._responses_input(messages)
+-        if self._responses_pending_reasoning and self._responses_pending_call_ids:
++        # Each batch belongs only to this turn. Replay once per matching batch.
++        for ids, encrypted in turn.pending:
+             for index, item in enumerate(items):
+-                if (item.get("type") == "function_call"
+-                        and item.get("call_id") in self._responses_pending_call_ids):
+-                    items[index:index] = self._responses_pending_reasoning
++                if item.get("type") == "function_call" and item.get("call_id") in ids:
++                    items[index:index] = encrypted
+                     break
+         return items
+ 
+@@ -210,7 +211,7 @@ class AsyncLLM(StatelessLLMInterface):
+         self,
+         messages: List[Dict[str, Any]],
+         system: str | None,
+-        tools: List[Dict[str, Any]] | NotGiven,
++        tools: List[Dict[str, Any]] | NotGiven, turn, row,
+     ) -> AsyncIterator[str | List[ToolCallObject]]:
+         """Stream GPT-6 Responses events through the existing agent interface."""
+         api_tools = []
+@@ -229,11 +230,14 @@ class AsyncLLM(StatelessLLMInterface):
+ 
+         params = {
+             "model": self.model,
+-            "input": self._responses_input_with_reasoning(messages),
++            "input": self._responses_input_with_reasoning(messages, turn),
+             "stream": True,
+             "store": False,
+-            "reasoning": {"effort": self._responses_reasoning_effort},
+         }
++        if row["mapped"] is not None:
++            params["reasoning"] = {"effort": row["mapped"]}
++        if api_tools:
++            params["include"] = ["reasoning.encrypted_content"]
+         if system:
+             params["instructions"] = system
+         # Set only on a dedicated work-step client. Chat, tool and Speech V3
+@@ -247,8 +251,7 @@ class AsyncLLM(StatelessLLMInterface):
+         stream = None
+         calls: dict[int, dict[str, Any]] = {}
+         reasoning_items: list[dict[str, Any]] = []
+-        self._responses_pending_reasoning = []
+-        self._responses_pending_call_ids = set()
++        finished = False
+ 
+         def update_call(index: int, item: Any) -> None:
+             if getattr(item, "type", None) != "function_call":
+@@ -263,41 +266,37 @@ class AsyncLLM(StatelessLLMInterface):
+ 
+         try:
+             stream = await self.client.responses.create(**params)
++            row["sent"] = row["mapped"]
+             async for event in stream:
+                 kind = getattr(event, "type", "")
+                 if kind == "response.output_text.delta":
+                     if getattr(event, "delta", None):
+                         yield event.delta
+                 elif kind == "response.completed":
+-                    usage = _failure_value(getattr(event, "response", None), "usage")
+-                    counts = [_failure_value(usage, key) for key in ("input_tokens", "output_tokens")]
+-                    cached = _failure_value(_failure_value(usage, "input_tokens_details"), "cached_tokens")
+-                    # Never log the response, model input, identifiers or reasoning.
+-                    if all(type(n) is int and n >= 0 for n in counts):
+-                        self.last_usage = dict(input_tokens=counts[0], output_tokens=counts[1],
+-                                               cached_tokens=cached if type(cached) is int else None)
+-                        logger.info("llm_usage input_tokens={} output_tokens={} cached_tokens={}",
+-                                    *counts, cached if type(cached) is int else None)
++                    finished = True
++                    observe(row, getattr(event, "response", None))
+                 elif kind in {"response.output_item.added", "response.output_item.done"}:
+                     item = getattr(event, "item", None)
+                     update_call(getattr(event, "output_index", 0), item)
+                     if kind == "response.output_item.done" and getattr(item, "type", None) == "reasoning":
+                         value = item.model_dump(mode="json", exclude_none=True) if hasattr(item, "model_dump") else item
+                         if isinstance(value, dict) and value.get("encrypted_content"):
+-                            reasoning_items.append(value)
++                            reasoning_items.append({k: value[k] for k in ("type", "id", "encrypted_content") if k in value} | {"summary": []})
+                 elif kind == "response.function_call_arguments.delta":
+                     index = getattr(event, "output_index", 0)
+-                    row = calls.setdefault(index, {"name": "", "call_id": "", "arguments": ""})
+-                    row["arguments"] += getattr(event, "delta", "")
++                    call_data = calls.setdefault(index, {"name": "", "call_id": "", "arguments": ""})
++                    call_data["arguments"] += getattr(event, "delta", "")
+                 elif kind == "response.function_call_arguments.done":
+                     index = getattr(event, "output_index", 0)
+-                    row = calls.setdefault(index, {"name": "", "call_id": "", "arguments": ""})
++                    call_data = calls.setdefault(index, {"name": "", "call_id": "", "arguments": ""})
+                     arguments = getattr(event, "arguments", None)
+                     if isinstance(arguments, str):
+-                        row["arguments"] = arguments
++                        call_data["arguments"] = arguments
+                     update_call(index, getattr(event, "item", None))
+                 elif kind in {"response.failed", "response.incomplete", "error"}:
+                     response = getattr(event, "response", None)
++                    observe(row, response)
++                    row["status"] = "truncated" if kind == "response.incomplete" else "failed"
+                     # A top-level error event's type is the event discriminator,
+                     # not the API error type. Only code/param are defined there.
+                     metadata = ({key: getattr(event, key, None) for key in ("code", "param")}
+@@ -309,18 +308,25 @@ class AsyncLLM(StatelessLLMInterface):
+ 
+             if calls:
+                 completed = []
+-                for index, row in sorted(calls.items()):
+-                    if not row["call_id"] or not row["name"]:
++                for index, call_data in sorted(calls.items()):
++                    if not call_data["call_id"] or not call_data["name"]:
+                         raise RuntimeError("Responses tool call lacks call_id or name")
+                     completed.append(ToolCallObject.from_dict({
+                         "index": index,
+-                        "id": row["call_id"],
++                        "id": call_data["call_id"],
+                         "type": "function",
+-                        "function": {"name": row["name"], "arguments": row["arguments"]},
++                        "function": {"name": call_data["name"], "arguments": call_data["arguments"]},
+                     }))
+-                self._responses_pending_reasoning = reasoning_items
+-                self._responses_pending_call_ids = {row.id for row in completed}
+-                yield completed
++                if finished:
++                    if reasoning_items:
++                        turn.pending.append(({call.id for call in completed}, reasoning_items))
++                    row["status"] = "tool_requested"
++                    yield completed
++            if not finished:
++                row["status"] = "interrupted"
++                yield ProviderFailure("模型串流中斷，未取得完成回執。", "connection")
++            elif not calls:
++                row["status"] = "completed"
+         except (APIConnectionError, RateLimitError, APIError) as exc:
+             # Never downgrade the selected model or silently suppress tool support.
+             category = ("connection" if isinstance(exc, APIConnectionError) else
+@@ -340,51 +346,80 @@ class AsyncLLM(StatelessLLMInterface):
+         self._local_catalog = tag_endpoint(provider, self.base_url)
+         self.local_evidence = dict(state="pending" if self._local_catalog else "loopback")
+ 
+-    async def chat_completion(
+-        self,
+-        messages: List[Dict[str, Any]],
+-        system: str = None,
+-        tools: List[Dict[str, Any]] | NotGiven = NOT_GIVEN,
+-    ) -> AsyncIterator[str | List[ChoiceDeltaToolCall]]:
+-        """
+-        Generates a chat completion using the OpenAI API asynchronously.
+-
+-        Parameters:
+-        - messages (List[Dict[str, Any]]): The list of messages to send to the API.
+-        - system (str, optional): System prompt to use for this completion.
+-        - tools (List[Dict[str, str]], optional): List of tools to use for this completion.
+-
+-        Yields:
+-        - str: The content of each chunk from the API response.
+-        - List[ChoiceDeltaToolCall]: The tool calls detected in the response.
+-
+-        Raises:
+-        - APIConnectionError: When the server cannot be reached
+-        - RateLimitError: When a 429 status code is received
+-        - APIError: For other API-related errors
+-        """
++    async def chat_completion(self, messages, system=None, tools=NOT_GIVEN, *, reasoning=None):
++        """One observation per provider call. Legacy direct callers retain task-local usage."""
+         self.last_usage = None
++        turn = reasoning if reasoning is not None else ReasoningTurn()
++        if reasoning is None:
++            turn.pending = list(self._legacy_pending.get())
++            self._legacy_pending.set(())
++        start = time.monotonic()
++        cap = self.reasoning_capability
++        if turn.requested is not None and hasattr(self, "discover_reasoning"):
++            cap = await self.discover_reasoning()
++        row = turn.begin(cap, messages, tools)
++        terminal = None
++        try:
++            if row["status"] == "rejected":
++                message = ("無法讀取角色推理設定，未送出請求。" if turn.source == "settings_unavailable"
++                           else "模型不支援此推理選項或能力未知，未送出請求。")
++                terminal = ProviderFailure(message, "reasoning_unavailable")
++            else:
++                async with aclosing(self._generate(messages, system, tools, turn, row)) as stream:
++                    async for item in stream:
++                        # The agent stops iterating on a tool or error. Settle the
++                        # request and close transport before handing it that event.
++                        if isinstance(item, (ProviderFailure, list)) or item == "__API_NOT_SUPPORT_TOOLS__":
++                            terminal = item
++                            break
++                        if isinstance(item, str) and item and row["first_text_ms"] is None:
++                            row["first_text_ms"] = round((time.monotonic()-start)*1000, 2)
++                        yield item
++        except (asyncio.CancelledError, GeneratorExit):
++            row["status"] = "cancelled"
++            raise
++        except (httpx.HTTPError, ConnectionError):
++            row["status"] = "interrupted"
++            terminal = ProviderFailure("模型串流中斷。", "connection")
++        finally:
++            if row["status"] == "pending":
++                row["status"] = "failed"
++            if reasoning is None and row["status"] == "tool_requested":
++                self._legacy_pending.set(tuple(turn.pending))
++            row["elapsed_ms"] = round((time.monotonic()-start)*1000, 2)
++            price(row)
++            if row["input_tokens"] is not None and row["output_tokens"] is not None:
++                self.last_usage = {k: row[k] for k in ("input_tokens", "output_tokens", "cached_tokens")}
++                if row["reasoning_tokens"] is not None:
++                    self.last_usage["reasoning_tokens"] = row["reasoning_tokens"]
++
++        if terminal is not None:
++            yield terminal
++
++    async def _generate(self, messages, system, tools, turn, row):
+         if getattr(self, "_local_catalog", None):
+             from .local_model import local_digest
+             self.local_evidence = dict(state="pending")
+             digest = await local_digest(self._loopback_client, self._local_catalog, self.model)
+-            if not digest:
++            if not digest or (row.get("policy") and digest != "aaee06c39dcf2437"):
+                 self.local_evidence = dict(state="unverified")
+                 yield ProviderFailure("無法確認本機模型已安裝且在本機執行，未傳送對話。", "local_unverified")
+                 return
+             self.local_evidence = dict(state="ollama_catalog", digest=digest)
+             if getattr(self, "response_schema", None) and hasattr(self, "_ollama_work"):
+-                yield await self._ollama_work(messages, system)
++                yield await self._ollama_work(messages, system, row)
+                 return
+-        if self._uses_responses:
+-            async for event in self._responses_completion(messages, system, tools):
+-                yield event
++        if row["route"] == "ollama" or self._uses_responses:
++            source = (self._ollama_stream(messages, system, tools, row) if row["route"] == "ollama"
++                      else self._responses_completion(messages, system, tools, turn, row))
++            async with aclosing(source):
++                async for event in source:
++                    yield event
+             return
+ 
+         stream = None
+         # Tool call related state variables
+         accumulated_tool_calls = {}
+-        in_tool_call = False
+ 
+         try:
+             # If system prompt is provided, add it to the messages
+@@ -398,21 +433,22 @@ class AsyncLLM(StatelessLLMInterface):
+ 
+             available_tools = tools if self.support_tools else NOT_GIVEN
+ 
+-            stream: AsyncStream[
+-                ChatCompletionChunk
+-            ] = await self.client.chat.completions.create(
+-                messages=messages_with_system,
+-                model=self.model,
+-                stream=True,
+-                temperature=self.temperature,
+-                tools=available_tools,
+-            )
+-            logger.debug('Tool Support; payload details omitted.')
+-
++            params = dict(messages=messages_with_system, model=self.model, stream=True, tools=available_tools)
++            if row["mapped"] is not None:
++                params["reasoning_effort"] = row["mapped"]
++            if row["evidence"] == "openai_model_card":
++                params["stream_options"] = {"include_usage": True}
++            if row["capability"] != "supported":
++                params["temperature"] = self.temperature
++            stream = await self.client.chat.completions.create(**params)
++            row["sent"] = row["mapped"]
++            finish = None
+             async for chunk in stream:
++                observe(row, chunk, chat=True)
+                 # Usage-only events carry no choice and do not terminate a call.
+                 if not chunk.choices:
+                     continue
++                finish = getattr(chunk.choices[0], "finish_reason", None) or finish
+                 if self.support_tools:
+                     has_tool_calls = (
+                         hasattr(chunk.choices[0].delta, "tool_calls")
+@@ -421,7 +457,6 @@ class AsyncLLM(StatelessLLMInterface):
+ 
+                     if has_tool_calls:
+                         logger.debug('Tool calls detected in chunk; payload details omitted.')
+-                        in_tool_call = True
+                         # Process tool calls in the current chunk
+                         for tool_call in chunk.choices[0].delta.tool_calls:
+                             index = (
+@@ -462,35 +497,24 @@ class AsyncLLM(StatelessLLMInterface):
+ 
+                         continue
+ 
+-                    # If we were in a tool call but now we're not, yield the tool call result
+-                    elif in_tool_call and not has_tool_calls:
+-                        in_tool_call = False
+-                        # Convert accumulated tool calls to the required format and output
+-                        logger.info('Complete tool calls; payload details omitted.')
+-
+-                        # Use the from_dict method to create a ToolCallObject instance from a dictionary
+-                        complete_tool_calls = [
+-                            ToolCallObject.from_dict(tool_data)
+-                            for tool_data in accumulated_tool_calls.values()
+-                        ]
+-
+-                        yield complete_tool_calls
+-                        accumulated_tool_calls = {}  # Reset for potential future tool calls
+-
+                 if chunk.choices[0].delta.content:
+                     yield chunk.choices[0].delta.content
+ 
+-            # If stream ends while still in a tool call, make sure to yield the tool call
+-            if in_tool_call and accumulated_tool_calls:
+-                logger.info('Final tool call at stream end; payload details omitted.')
+-
+-                # Create a ToolCallObject instance from a dictionary using the from_dict method.
+-                complete_tool_calls = [
+-                    ToolCallObject.from_dict(tool_data)
+-                    for tool_data in accumulated_tool_calls.values()
+-                ]
+-
+-                yield complete_tool_calls
++            if finish == "tool_calls" and not accumulated_tool_calls:
++                row["status"] = "interrupted"
++                yield ProviderFailure("缺少完整工具呼叫。", "connection")
++            elif finish not in ("stop", "tool_calls"):
++                row["status"] = "interrupted" if not finish else "truncated"
++                yield ProviderFailure("模型回覆未完成。", "connection" if not finish else "response.incomplete")
++            elif accumulated_tool_calls and any(not t.get("id") or not t["function"]["name"]
++                                                for t in accumulated_tool_calls.values()):
++                row["status"] = "interrupted"
++                yield ProviderFailure("工具呼叫缺少識別資訊。", "connection")
++            elif accumulated_tool_calls:
++                row["status"] = "tool_requested"
++                yield [ToolCallObject.from_dict(data) for data in accumulated_tool_calls.values()]
++            else:
++                row["status"] = "completed"
+ 
+         except APIError as exc:
+             if (available_tools is not NOT_GIVEN and available_tools
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/stateless_llm_interface.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/stateless_llm_interface.py
+index 710d313..c726745 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/stateless_llm_interface.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/stateless_llm_interface.py
+@@ -24,6 +24,7 @@ class StatelessLLMInterface(metaclass=abc.ABCMeta):
+         messages: List[Dict[str, Any]],
+         system: str = None,
+         tools: List[Dict[str, Any]] = None,
++        *, reasoning=None,
+     ) -> AsyncIterator[str]:
+         """
+         Generates a chat completion asynchronously and return an iterator to the response.
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm_factory.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm_factory.py
+index c609918..3e9efea 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm_factory.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm_factory.py
+@@ -10,6 +10,12 @@ from .stateless_llm.claude_llm import AsyncLLM as ClaudeLLM
+ 
+ 
+ class LLMFactory:
++    @staticmethod
++    def reasoning_capability(provider, **options):
++        from .stateless_llm.reasoning import capability
++        return capability(provider, options.get("model"), options.get("base_url"),
++                          thinking=options.get("thinking"))
++
+     @staticmethod
+     def create_llm(llm_provider, *, local_only=False, **kwargs) -> StatelessLLMInterface:
+         if local_only:
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/author.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/author.py
+index eae6626..4c6c3dd 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/author.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/author.py
+@@ -9,6 +9,7 @@ import os
+ import re
+ 
+ from ..agent.stateless_llm.openai_compatible_llm import ProviderFailure
++from ..agent.stateless_llm.reasoning import completion, role_turn
+ from ..agent.stateless_llm_factory import LLMFactory
+ from ..mcpp.privacy import safe_text
+ from . import group
+@@ -324,8 +325,9 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
+         llm.work_num_ctx = options.get("work_num_ctx")
+         llm.response_schema = response_schema(phase, job["evolve"], local=True, papers=papers, reviews=reviews)
+     chunks = []
++    turn = role_turn(actor, options.get("model"), job.get("reasoning_effort", {}).get(actor))
+     try:
+-        async for chunk in llm.chat_completion(messages=[dict(role="user", content=pack(data))], system=system):
++        async for chunk in completion(llm, turn, messages=[dict(role="user", content=pack(data))], system=system):
+             if isinstance(chunk, ProviderFailure):
+                 raise WorkError("model_" + chunk.code)
+             expect(isinstance(chunk, str), "unsupported_work_model_output")
+@@ -333,7 +335,7 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
+         row = record(parse_response("".join(chunks)), phase, papers, locale, job["evolve"],
+                      handoff=handoff, structured=structured, reviews=reviews)
+         row.update(model=str(getattr(llm, "model", "") or provider), provider=provider,
+-                   usage=getattr(llm, "last_usage", None), persona=persona.content_digest,
++                   usage=getattr(llm, "last_usage", None), reasoning=turn.receipt("completed"), persona=persona.content_digest,
+                    personaVersion=persona.revision, selfVersion=step["selfVersion"])
+         if profile.local_only:
+             row["localEvidence"] = llm.local_evidence
+@@ -343,7 +345,10 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
+         return row
+     except WorkError as exc:
+         exc.telemetry = dict(provider=provider, usage=getattr(llm, "last_usage", None),
+-                             chars=sum(map(len, chunks)), persona=persona.content_digest)
++                             reasoning=turn.receipt("failed"), chars=sum(map(len, chunks)), persona=persona.content_digest)
++        raise
++    except asyncio.CancelledError as exc:
++        exc.telemetry = dict(provider=provider, reasoning=turn.receipt("cancelled"))
+         raise
+     finally:
+         await close_model(llm)
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/records.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/records.py
+index 44b624b..91ec209 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/records.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/records.py
+@@ -64,7 +64,7 @@ def validate(job, steps):
+     require(type(job["due"]) is int and 0 < job["due"] < 253402300800000)
+     try:
+         check(dict(action="create", operation=job["id"], mode=job["mode"], topic=job["topic"],
+-                   actors=job["actors"], source=job["source"], repeatDays=job["repeatDays"],
++                   actors=job["actors"], reasoning_effort=job.get("reasoning_effort", {}), source=job["source"], repeatDays=job["repeatDays"],
+                    speak=bool(job["speak"]), evolve=bool(job["evolve"])))
+     except (TypeError, ValueError) as exc:
+         raise WorkError("work_data_invalid") from exc
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/runtime.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/runtime.py
+index 721f798..ed7bcfc 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/runtime.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/runtime.py
+@@ -370,6 +370,10 @@ class Workspace:
+                     engine = getattr(self.desktop.host.client_contexts.get(uid), "agent_engine", None)
+                     dialogue = group.discussion(self.journal, job, effective, steps, names, engine)
+                 result = await compose(config, persona, job, effective, steps, traits, handoff, names, dialogue=dialogue)
++        except asyncio.CancelledError as exc:
++            if getattr(exc, "telemetry", None):
++                self.journal.record_cancelled_usage(step, exc.telemetry)
++            raise
+         except WorkError as exc:
+             result = getattr(exc, "telemetry", {})
+             error = str(exc)
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/store.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/store.py
+index 5d32152..adf2d05 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/store.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent_workspace/store.py
+@@ -175,6 +175,8 @@ class Journal:
+                         self.db.execute("UPDATE jobs SET nextJob=?,unread=0 WHERE id=?", (op, parent["id"]))
+                 self._create(op, body, series=series)
+                 result = dict(ok=True, job=op)
++                if "reasoning_effort" in body:
++                    result["reasoning_effort"] = body["reasoning_effort"]
+             elif action == "pauseAgent":
+                 if body["paused"]:
+                     self.db.execute("INSERT OR IGNORE INTO pauses VALUES(?)", (actor,))
+@@ -257,7 +259,10 @@ class Journal:
+ 
+     def job(self, key):
+         row = self._row(key)
++        # The signed create command already has a durable idempotent receipt.
++        command = self.receipt(key)["receipt"] or {}
+         return {**row, "actors": records.actors(row["actors"]),
++                "reasoning_effort": command.get("reasoning_effort", {}),
+                 "parent": parent_publication(self.db, row["parent"])}
+ 
+     @staticmethod
+@@ -453,6 +458,12 @@ class Journal:
+                         WHERE job=? AND seq=?""", (state, stamp(), error, pack(result) if result is not None else None, key, seq))
+         self.log(key, state, step["actor"], seq, step["attempt"], error)
+ 
++    def record_cancelled_usage(self, step, telemetry):
++        with self.write():
++            self.db.execute("""UPDATE steps SET result=?,finished=? WHERE job=? AND seq=?
++                            AND attempt=? AND state='cancelled'""",
++                            (pack(telemetry), stamp(), step["job"], step["seq"], step["attempt"]))
++
+     def finish(self, step, result, base, *, error=None, unknown=False):
+         key, seq, actor = step["job"], step["seq"], step["actor"]
+         with self.write():
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/chat_event_manager.py b/Open-LLM-VTuber/src/open_llm_vtuber/chat_event_manager.py
+index e9b37ce..8be6eb3 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/chat_event_manager.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/chat_event_manager.py
+@@ -19,6 +19,7 @@ from .chat_history_manager import _get_safe_history_path
+ HistoryEventType = Literal[
+     "tool_call",
+     "omi_evidence",
++    "model_usage",
+     "memory_update",
+     "memory_skipped",
+     "memory_deferred",
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/conversations/conversation_handler.py b/Open-LLM-VTuber/src/open_llm_vtuber/conversations/conversation_handler.py
+index 716dd67..29be6e4 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/conversations/conversation_handler.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/conversations/conversation_handler.py
+@@ -69,6 +69,12 @@ async def handle_conversation_trigger(
+         user_input = received_data_buffers[client_uid]
+         received_data_buffers[client_uid] = np.array([])
+ 
++    if "reasoning_effort" in data:
++        level = data["reasoning_effort"]
++        if not isinstance(level, str) or level not in ("minimal", "none", "low", "medium", "high", "xhigh", "max", "on", "off", "auto"):
++            await websocket.send_text(json.dumps(dict(type="error", message="invalid_reasoning_effort")))
++            return
++        metadata = {**(metadata or {}), "reasoning_effort": level}
+     images = data.get("images")
+     files = data.get("files")
+     session_emoji = np.random.choice(EMOJI_LIST)
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/conversations/group_conversation.py b/Open-LLM-VTuber/src/open_llm_vtuber/conversations/group_conversation.py
+index 444d917..cedf308 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/conversations/group_conversation.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/conversations/group_conversation.py
+@@ -131,8 +131,8 @@ async def process_group_conversation(
+             try:
+                 current_member_uid = state.group_queue.pop(0)
+ 
+-                # Only pass metadata to the first responder
+-                current_metadata = None
++                # Native control applies to every responder in the group.
++                current_metadata = {k: v for k, v in (metadata or {}).items() if k == "reasoning_effort"} or None
+                 if is_first_responder:
+                     current_metadata = metadata
+                     is_first_responder = False
+@@ -257,6 +257,9 @@ async def handle_group_member_turn(
+     metadata: Optional[Dict[str, Any]] = None,
+ ) -> None:
+     """Handle a single group member's conversation turn"""
++    from ..agent.stateless_llm.reasoning import role_turn
++    from ..chat_event_manager import store_history_event
++    from uuid import uuid4
+     # Update current speaker before processing
+     state.current_speaker_uid = current_member_uid
+ 
+@@ -268,6 +271,11 @@ async def handle_group_member_turn(
+     new_messages = state.conversation_history[state.memory_index[current_member_uid] :]
+     new_context = "\n".join(new_messages) if new_messages else ""
+ 
++    actor = context.character_config.conf_uid
++    llm = getattr(context.agent_engine, "_llm", None)
++    reasoning = role_turn(actor, getattr(llm, "model", ""), (metadata or {}).get("reasoning_effort"))
++    turn_id = uuid4().hex
++    metadata = dict(metadata or {}, _reasoning_turn=reasoning, memory_turn_id=turn_id)
+     batch_input = create_batch_input(
+         input_text=new_context,
+         images=images,
+@@ -276,19 +284,45 @@ async def handle_group_member_turn(
+         metadata=metadata,
+     )
+ 
+-    logger.info(
+-        f"AI {context.character_config.character_name} "
+-        f"(client {current_member_uid}) receiving context:\n{new_context}"
+-    )
++    from .single_conversation import _record_speech_status
++    tool_states = {}
++    pending = set()
+ 
+-    full_response = await process_member_response(
+-        context=context,
+-        batch_input=batch_input,
+-        current_ws_send=current_ws_send,
+-        tts_manager=tts_manager,
+-        broadcast_func=broadcast_func,
+-        group_members=group_members,
+-    )
++    def observe_tool(event):
++        _record_speech_status(tool_states, event)
++        key = event.get("tool_id") or event.get("tool_name")
++        if event.get("status") in ("running", "pending"):
++            pending.add(key)
++        else:
++            pending.discard(key)
++
++    state_code = "failed"
++    try:
++        full_response = await process_member_response(
++            context=context,
++            batch_input=batch_input,
++            current_ws_send=current_ws_send,
++            tts_manager=tts_manager,
++            broadcast_func=broadcast_func,
++            group_members=group_members,
++            observe_tool=observe_tool,
++        )
++        complete = full_response and reasoning.requests and reasoning.requests[-1]["status"] == "completed"
++        state_code = "completed" if complete else "incomplete"
++    except asyncio.CancelledError:
++        state_code = "cancelled"
++        raise
++    finally:
++        if reasoning.requests:
++            statuses = [status for name, status in tool_states.values() if name != "model"]
++            detail = dict(turn_id=turn_id, **reasoning.receipt(state_code, statuses + ["unknown"] * len(pending)))
++            if not metadata.get("skip_history"):
++                store_history_event(conf_uid=actor, history_uid=context.history_uid, event_type="model_usage",
++                                    title="模型用量", status=state_code, detail=detail, compact_detail=False)
++            try:
++                await current_ws_send(json.dumps(dict(type="model-usage", **detail)))
++            except Exception:
++                logger.warning("Group usage delivery unavailable")
+ 
+     if tts_manager.task_list:
+         await asyncio.gather(*tts_manager.task_list)
+@@ -368,6 +402,7 @@ async def process_member_response(
+     tts_manager: TTSTaskManager,
+     broadcast_func: Optional[BroadcastFunc] = None,
+     group_members: Optional[List[str]] = None,
++    observe_tool=None,
+ ) -> str:
+     """Process group member's response, handling text/audio and tool status events."""
+     full_response = ""
+@@ -382,6 +417,8 @@ async def process_member_response(
+                 and output_item.get("type") == "tool_call_status"
+             ):
+                 output_item = project(output_item)
++                if observe_tool is not None:
++                    observe_tool(output_item)
+                 output_item["content"] = safe_text(str(output_item.get("content") or ""), limit=2048)
+                 if broadcast_func and group_members:
+                     logger.debug('Broadcasting tool status update; payload details omitted.')
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/conversations/single_conversation.py b/Open-LLM-VTuber/src/open_llm_vtuber/conversations/single_conversation.py
+index fa5b54a..5bc7bf4 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/conversations/single_conversation.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/conversations/single_conversation.py
+@@ -7,6 +7,7 @@ from loguru import logger
+ import numpy as np
+ 
+ from ..persona import Persona
++from ..agent.stateless_llm.reasoning import role_turn
+ from ..persona.turn import PersonaTurnContext, requested_display_locale
+ from .conversation_utils import (
+     create_batch_input,
+@@ -469,6 +470,36 @@ async def process_single_conversation(
+     if pronunciation_entries:
+         logger.info(f"Loaded {len(pronunciation_entries)} TTS pronunciation entries.")
+     agent = context.agent_engine
++    reasoning = role_turn(context.character_config.conf_uid, getattr(getattr(agent, "_llm", None), "model", ""),
++                          (metadata or {}).get("reasoning_effort"))
++    receipt_written = False
++    pending_tools = set()
++    history = context.history_uid
++    actor = context.character_config.conf_uid
++
++    async def publish_usage(state):
++        nonlocal receipt_written
++        if receipt_written or not reasoning.requests:
++            return
++        receipt_written = True
++        detail = dict(turn_id=turn_id, project_id=project_id,
++                      **reasoning.receipt(state, [status for name, status in speech_tool_status.values() if name != "model"]
++                                          + ["unknown"] * len(pending_tools)))
++        if history and not (metadata or {}).get("skip_history"):
++            last = reasoning.requests[-1]
++            summary = (f'{last["model"]} · {len(reasoning.requests)} 次請求 · '
++                       f'送出 {last["sent"] if last["sent"] is not None else "未知"} · '
++                       f'回報 {last["effective"] or "未知"} · {detail["elapsed_ms"]} ms')
++            stored = store_history_event(conf_uid=actor, history_uid=history, event_type="model_usage",
++                                         title="模型用量", status=state, summary=summary,
++                                         detail=detail, compact_detail=False)
++            if not stored:
++                logger.warning("Model usage history unavailable")
++        try:
++            await websocket_send(json.dumps(dict(type="model-usage", **detail)))
++        except Exception:
++            logger.warning("Model usage delivery unavailable")
++
+     system = getattr(agent, "_system", "")
+     persona = getattr(context, "persona", None)
+     if not isinstance(persona, Persona):
+@@ -516,7 +547,7 @@ async def process_single_conversation(
+             images=images,
+             files=files,
+             from_name=context.character_config.human_name,
+-            metadata={**(metadata or {}), "chat_speech": chat_speech, "memory_turn_id": turn_id, "memory_project_id": project_id},
++            metadata={**(metadata or {}), "chat_speech": chat_speech, "_reasoning_turn": reasoning, "memory_turn_id": turn_id, "memory_project_id": project_id},
+         )
+ 
+         batch_input.persona_turn = PersonaTurnContext(
+@@ -571,6 +602,11 @@ async def process_single_conversation(
+                 ):
+                     output_item = project(output_item)
+                     _record_speech_status(speech_tool_status, output_item)
++                    tool_id = output_item.get("tool_id") or output_item.get("tool_name")
++                    if output_item.get("status") in ("running", "pending"):
++                        pending_tools.add(tool_id)
++                    else:
++                        pending_tools.discard(tool_id)
+                     _store_tool_status_event(
+                         context=context,
+                         output_item=output_item,
+@@ -604,7 +640,7 @@ async def process_single_conversation(
+                     logger.warning('Received unexpected item type from agent chat stream; payload details omitted.')
+                     logger.debug('Unexpected item content; payload details omitted.')
+ 
+-            response_complete = True
++            response_complete = (not reasoning.requests or reasoning.requests[-1]["status"] == "completed")
+             tts_manager.speech_metrics["llm_complete_at"] = time.monotonic()
+ 
+         except Exception as e:
+@@ -618,6 +654,7 @@ async def process_single_conversation(
+                 )
+             )
+             # full_response will contain partial response before error
++        await publish_usage("completed" if response_complete and full_response else "incomplete")
+         # --- End processing agent response ---
+ 
+         references = getattr(agent, "experience_references", None)
+@@ -777,6 +814,7 @@ async def process_single_conversation(
+         return full_response  # Return accumulated full_response
+ 
+     except asyncio.CancelledError:
++        await publish_usage("cancelled")
+         logger.info(f"🤡👍 Conversation {session_emoji} cancelled because interrupted.")
+         raise
+     except Exception as e:
+@@ -787,4 +825,5 @@ async def process_single_conversation(
+         await publish_turn_complete(websocket_send)
+         raise
+     finally:
++        await publish_usage("failed")
+         cleanup_conversation(tts_manager, session_emoji)
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/websocket_handler.py b/Open-LLM-VTuber/src/open_llm_vtuber/websocket_handler.py
+index 320bda2..5d1c171 100644
+--- a/Open-LLM-VTuber/src/open_llm_vtuber/websocket_handler.py
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/websocket_handler.py
+@@ -6,6 +6,7 @@ import json
+ from enum import Enum
+ import numpy as np
+ from loguru import logger
++from .agent.stateless_llm.reasoning import public_capability
+ 
+ from .service_context import ServiceContext
+ from .config_manager import Config
+@@ -801,6 +802,7 @@ class WebSocketHandler:
+                     "conf_uid": context.character_config.conf_uid,
+                     "client_uid": resolved_client_uid,
+                     "current_history_uid": selected_history_uid,
++                    "reasoning": await public_capability(context),
+                     **self._history_identity(context),
+                 }
+             )
+@@ -956,6 +958,7 @@ class WebSocketHandler:
+                     "conf_uid": session_service_context.character_config.conf_uid,
+                     "client_uid": client_uid,
+                     "client_role": self.client_roles.get(client_uid, "frontend"),
++                    "reasoning": await public_capability(session_service_context),
+                     **self._history_identity(session_service_context),
+                 }
+             )
+diff --git a/Open-LLM-VTuber/tests/test_gpt6_responses_routing.py b/Open-LLM-VTuber/tests/test_gpt6_responses_routing.py
+index 5fdca5b..ddafbfa 100644
+--- a/Open-LLM-VTuber/tests/test_gpt6_responses_routing.py
++++ b/Open-LLM-VTuber/tests/test_gpt6_responses_routing.py
+@@ -120,6 +120,7 @@ class ResponsesAdapterRegression(unittest.IsolatedAsyncioTestCase):
+                     evt("response.output_item.done", output_index=0,
+                         item=evt("function_call", name="omi_search_omi_ask",
+                                  call_id="call_123", arguments='{"question":"美股"}')),
++                    evt("response.completed"),
+                 ])
+                 fake_create = AsyncMock(return_value=stream)
+                 llm.client = SimpleNamespace(responses=SimpleNamespace(create=fake_create))
+@@ -161,8 +162,9 @@ class ResponsesAdapterRegression(unittest.IsolatedAsyncioTestCase):
+             evt("response.output_item.done", output_index=1,
+                 item=evt("function_call", name="omi_search_omi_ask",
+                          call_id="call_123", arguments='{"question":"美股"}')),
++            evt("response.completed"),
+         ])
+-        second_stream = FakeStream([evt("response.output_text.delta", delta="完成")])
++        second_stream = FakeStream([evt("response.output_text.delta", delta="完成"), evt("response.completed")])
+         create = AsyncMock(side_effect=[first_stream, second_stream])
+         llm.client = SimpleNamespace(responses=SimpleNamespace(create=create))
+         tools = [{"type": "function", "function": {
+diff --git a/Open-LLM-VTuber/tests/test_mcp_m0_privacy.py b/Open-LLM-VTuber/tests/test_mcp_m0_privacy.py
+index 9e5d0e2..53117b0 100644
+--- a/Open-LLM-VTuber/tests/test_mcp_m0_privacy.py
++++ b/Open-LLM-VTuber/tests/test_mcp_m0_privacy.py
+@@ -62,11 +62,12 @@ class PrivacyExecutionTests(unittest.IsolatedAsyncioTestCase):
+         import httpx
+         messages=[{'role':'user','content':'sentinel'}]
+         for cls in (OpenAILLM,ClaudeLLM):
+-            provider=object.__new__(cls)
++            provider=cls("fixture", "https://example.invalid") if cls is OpenAILLM else object.__new__(cls)
+             provider._uses_responses = False
+             provider.model, provider.base_url, provider.temperature, provider.support_tools = 'fixture','https://example.invalid',0,True
+             provider.system=''
+             if cls is OpenAILLM:
++                await provider.client.close()
+                 request=AsyncMock(side_effect=APIError('sentinel',httpx.Request('GET','https://example.invalid'),body=None))
+                 provider.client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=request)))
+             else:
+diff --git a/Open-LLM-VTuber/tests/test_responses_content_mapping.py b/Open-LLM-VTuber/tests/test_responses_content_mapping.py
+index c6daedd..2f8d270 100644
+--- a/Open-LLM-VTuber/tests/test_responses_content_mapping.py
++++ b/Open-LLM-VTuber/tests/test_responses_content_mapping.py
+@@ -28,7 +28,7 @@ class ContentMapping(unittest.IsolatedAsyncioTestCase):
+         llm = AsyncLLM("gpt-6-luna", "https://api.openai.com/v1", "fake-key")
+         await llm.client.close()
+         stream = FakeStream([evt("response.output_text.delta", delta="first"),
+-                             evt("response.output_text.delta", delta="second")])
++                             evt("response.output_text.delta", delta="second"), evt("response.completed")])
+         create = AsyncMock(return_value=stream)
+         llm.client = NS(responses=NS(create=create))
+         result = [x async for x in llm.chat_completion(messages, "synthetic system", tools=[])]
+diff --git a/devtools/original-git-web-host-20261010/build_owner_bundle.py b/devtools/original-git-web-host-20261010/build_owner_bundle.py
+index 9a070ce..54a395d 100644
+--- a/devtools/original-git-web-host-20261010/build_owner_bundle.py
++++ b/devtools/original-git-web-host-20261010/build_owner_bundle.py
+@@ -22,7 +22,7 @@ ORIGINALS = ("src/work-panel/main.ts", "src/work-panel/styles.css", "src/work-pa
+ ADAPTERS = ("src/owner-bootstrap.ts", "src/owner-bridge.ts", "src/owner-preferences.ts", "src/history-projects.ts",
+             "src/history-reader.ts", "src/history-reader.css",
+             "src/agent-desk.ts", "src/agent-desk.css", "src/research-desk.ts", "src/research-desk.css",
+-            "src/desk-controls.ts", "src/work-commands.ts", "src/group-dialogue.ts", "src/group-dialogue.css",
++            "src/reasoning.ts", "src/desk-controls.ts", "src/work-commands.ts", "src/group-dialogue.ts", "src/group-dialogue.css",
+             "src/owner-presentation.ts", "src/owner-presentation.css", "src/canonical-model.ts", "src/today-sources.ts", "vite.owner.config.mjs", "tsconfig.json",
+             "work-panel-history.cjs", "work-panel-history.patch", "work-panel-calendar.patch", "src/calendar-panel.ts", "src/calendar-month.ts")
+ 
+diff --git a/devtools/original-git-web-host-20261010/frontend/src/agent-desk.ts b/devtools/original-git-web-host-20261010/frontend/src/agent-desk.ts
+index 65aff9d..c98a4fb 100644
+--- a/devtools/original-git-web-host-20261010/frontend/src/agent-desk.ts
++++ b/devtools/original-git-web-host-20261010/frontend/src/agent-desk.ts
+@@ -4,6 +4,7 @@ import { installHistoryReader } from "./history-reader";
+ 
+ export interface Actor {
+   id: string; name: string; active: boolean; ready: boolean; paused: boolean; state: string;
++  reasoning?: import("./reasoning").Capability;
+   model: string; headless: boolean; local: boolean; presentation?: string; visible?: boolean;
+   unread: boolean; project: string; working?: number; issue?: string;
+ }
+diff --git a/devtools/original-git-web-host-20261010/frontend/src/group-dialogue.ts b/devtools/original-git-web-host-20261010/frontend/src/group-dialogue.ts
+index cc88518..2605fb9 100644
+--- a/devtools/original-git-web-host-20261010/frontend/src/group-dialogue.ts
++++ b/devtools/original-git-web-host-20261010/frontend/src/group-dialogue.ts
+@@ -1,3 +1,4 @@
++import {actorEfforts,usageText} from "./reasoning";
+ import type { Actor } from "./agent-desk";
+ import { button, choice, date, el, tick } from "./desk-controls";
+ import "./group-dialogue.css";
+@@ -37,6 +38,7 @@ export class GroupDialogue {
+     const key=job?.id || "";
+     const form=el("form","",job ? "group-composer" : "group-composer group-new");
+     const actors=this.desk.roster();
++    const efforts=actorEfforts(actors);
+     const lead=choice("先發言的角色",{},"");
+     const members=el("fieldset");
+     const order=el("label","先發言 ","rd-field");
+@@ -69,6 +71,7 @@ export class GroupDialogue {
+     };
+     const update=()=>{
+       const ids=selected();
++      efforts.show(ids);
+       const preferred=lead.value || this.first.get(key) || (job ? job.actors[0] : initial);
+       lead.replaceChildren(...ids.map(id=>new Option(this.desk.name(id),id)));
+       if (preferred && ids.includes(preferred)) lead.value=preferred;
+@@ -86,14 +89,14 @@ export class GroupDialogue {
+     lead.onchange=()=>{ this.first.set(key,lead.value); };
+     const tools=el("div","","rd-inline");
+     tools.append(order,audio.node,send);
+-    form.append(text,tools);
++    form.append(efforts.node,text,tools);
+     const sendMessage=async()=>{
+       if (send.disabled || !text.value.trim()) return;
+       form.dataset.submitting="true";
+       text.readOnly=true;
+       send.disabled=true;
+       const ids=[lead.value,...selected().filter(id=>id!==lead.value)];
+-      const result=await this.desk.change("create",{actors:ids,mode:"group",topic:text.value.trim(),
++      const result=await this.desk.change("create",{actors:ids,reasoning_effort:efforts.values(ids),mode:"group",topic:text.value.trim(),
+         speak:audio.input.checked,...(job ? {parent:job.id}:{})});
+       if (result?.ok) {
+         this.drafts.delete(key);
+@@ -169,6 +172,7 @@ export class GroupDialogue {
+         job.state==="cancelled" ? "已取消" : job.state==="paused" ? "已暫停" : pending);
+       const {block,speaker}=say(name,message);
+       block.dataset.author=step.actor;
++      if (step.result.reasoning) block.append(el("small",usageText(step.result.reasoning)));
+       if (!step.result.text) block.classList.add("pending");
+       if (step.result.earlierOmitted) speaker.append(el("small","依最近幾輪對話回答"));
+       const playing=job.steps.filter((s:Data)=>s.phase==="speak" && s.actor===step.actor).at(-1);
+diff --git a/devtools/original-git-web-host-20261010/frontend/src/owner-bridge.ts b/devtools/original-git-web-host-20261010/frontend/src/owner-bridge.ts
+index cf61ec0..3df2595 100644
+--- a/devtools/original-git-web-host-20261010/frontend/src/owner-bridge.ts
++++ b/devtools/original-git-web-host-20261010/frontend/src/owner-bridge.ts
+@@ -14,6 +14,7 @@ function validIdentity(v: unknown): v is Identity {
+ 
+ export class OwnerTransport {
+   identity: Identity | null = null;
++  effort = "";
+   private sequence = 0;
+   private session = crypto.randomUUID();
+   private pending = new Map<string, {expected: Identity | null; method: string; done(value: RecordValue): void; timer: ReturnType<typeof setTimeout>}>();
+@@ -35,6 +36,7 @@ export class OwnerTransport {
+     this.identity = identity;
+     if (changed) {
+       this.lastData = null;
++      this.effort = "";
+       this.notify("onIdentityChange", identity);
+     }
+   }
+@@ -199,6 +201,16 @@ export type HistoryBridge = WorkPanelBridge & {
+ export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
+   const call = (method: string, payload: RecordValue = {}) => t.call(method, payload);
+   const getHistories = createHistoryListReader(t);
++  async function submit(method:string, payload:RecordValue) {
++    const level = t.effort;
++    const scope = t.identity;
++    const result = await call(method, level ? {...payload, reasoning_effort:level} : payload);
++    if (level && (result.ok || result.unknownResult) && same(scope,t.identity) && level === t.effort) {
++      t.effort = "";
++      t.notify("onEffortReset", null);
++    }
++    return result;
++  }
+   let notifications: any = null;
+   t.on("onIdentityChange", () => {
+     notifications = null;
+@@ -230,12 +242,12 @@ export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
+     getMemories: () => call("getMemories"), memoryAction: (action, payload = {}) => call("memoryAction", {action, payload}),
+     getTools: () => call("getTools"), sendText: (text, attachments) => {
+       const rejected = attachmentError(attachments);
+-      return rejected ? Promise.resolve(failure(rejected)) : call("sendText", {text, attachments});
++      return rejected ? Promise.resolve(failure(rejected)) : submit("sendText", {text, attachments});
+     },
+     refreshMail: () => call("refreshMail"), getMailMessage: messageId => call("getMailMessage", {messageId}),
+     control: (action, payload = {}) => {
+       const prepared = presentationControl(action, payload);
+-      return prepared === null ? Promise.resolve(failure("presentation_payload_invalid")) : call("control", {action, payload: prepared});
++      return prepared === null ? Promise.resolve(failure("presentation_payload_invalid")) : (action === "mic-submit" ? submit : call)("control", {action, payload: prepared});
+     },
+     closeWindow: () => { void call("closeWindow"); }, minimizeWindow: () => { void call("minimizeWindow"); },
+     toggleMaximizeWindow: () => { void call("toggleMaximizeWindow"); },
+diff --git a/devtools/original-git-web-host-20261010/frontend/src/owner-presentation.css b/devtools/original-git-web-host-20261010/frontend/src/owner-presentation.css
+index 7f4bbfa..d72f4e3 100644
+--- a/devtools/original-git-web-host-20261010/frontend/src/owner-presentation.css
++++ b/devtools/original-git-web-host-20261010/frontend/src/owner-presentation.css
+@@ -201,3 +201,7 @@
+ .sources-block .source-item-meta { font-size: 12px; line-height: 1.6; }
+ .sources-block .source-item { overflow-wrap: anywhere; }
+ .sources-block .empty-state { grid-column: 1 / -1; min-height: 96px; }
++
++.native-reasoning { display:flex; flex-wrap:wrap; gap:5px 12px; align-items:center; font-size:12px; }
++.native-reasoning select,.native-reasoning button { color:inherit; background:var(--surface,#fff); border:1px solid #8697a780; border-radius:6px; padding:4px 7px; font:inherit; }
++.native-reasoning small { max-height:3em; overflow:auto; overflow-wrap:anywhere; line-height:1.45; }
+diff --git a/devtools/original-git-web-host-20261010/frontend/src/owner-presentation.ts b/devtools/original-git-web-host-20261010/frontend/src/owner-presentation.ts
+index 05cd9f5..3948c64 100644
+--- a/devtools/original-git-web-host-20261010/frontend/src/owner-presentation.ts
++++ b/devtools/original-git-web-host-20261010/frontend/src/owner-presentation.ts
+@@ -1,3 +1,4 @@
++import { installReasoning } from "./reasoning";
+ import type { OwnerTransport } from "./owner-bridge";
+ 
+ type WindowEdge = "top" | "bottom" | "left" | "right" | "top-left" | "top-right" | "bottom-left" | "bottom-right";
+@@ -76,6 +77,7 @@ export function isImeSubmit(event: Pick<KeyboardEvent, "key" | "isComposing" | "
+ 
+ export function installPresentationGuards(transport: OwnerTransport): void {
+   installWindowGestures(transport);
++  const projectReasoning = installReasoning(transport);
+   const projectAssistantSettings = installAssistantSettings(transport);
+   const projectPlayback = installPlayback(transport);
+   const projectChatSpeechSettings = installChatSpeechSettings(transport);
+@@ -106,6 +108,7 @@ export function installPresentationGuards(transport: OwnerTransport): void {
+     // Diagnostics remains in Settings; remove the redundant banner and its action.
+     // Only existing nodes are removed, so the observer's follow-up is a no-op.
+     for (const node of document.querySelectorAll('[data-runtime-status]')) node.remove();
++    projectReasoning();
+     projectAssistantSettings();
+     projectChatSpeechSettings();
+     projectPlayback();
+diff --git a/devtools/original-git-web-host-20261010/frontend/src/research-desk.ts b/devtools/original-git-web-host-20261010/frontend/src/research-desk.ts
+index b942b1a..0a39351 100644
+--- a/devtools/original-git-web-host-20261010/frontend/src/research-desk.ts
++++ b/devtools/original-git-web-host-20261010/frontend/src/research-desk.ts
+@@ -1,3 +1,4 @@
++import {actorEfforts,usageText} from "./reasoning";
+ import { el, button, choice, tick, date } from "./desk-controls";
+ import { GroupDialogue } from "./group-dialogue";
+ import { WorkCommands } from "./work-commands";
+@@ -342,16 +343,18 @@ export class ResearchDesk {
+       people.append(member.node);
+       return {id:a.id, name:a.name, input:member.input};
+     });
++    const efforts=actorEfforts(this.roster());
+     const leader=choice("主責角色",{},"");
+     const order=el("label","主責角色 ","rd-field"); order.append(leader);
+     const arrange=()=>{
+       const selected=leader.value || this.roster().find(a=>a.active)?.id;
+       leader.replaceChildren(...choices.filter(a=>a.input.checked).map(a=>new Option(a.name,a.id)));
+       if (choices.some(a=>a.id===selected && a.input.checked)) leader.value=selected!;
++      efforts.show(choices.filter(a=>a.input.checked).map(a=>a.id));
+       order.hidden=leader.options.length<2;
+     };
+     choices.forEach(a=>{ a.input.onchange=arrange; }); arrange();
+-    form.append(people,order);
++    form.append(people,order,efforts.node);
+     const timing=el("div","","rd-inline");
+     const schedule=choice("開始時間",{now:"立即開始",later:"指定時間"},"now");
+     const dateInput=el("input"); dateInput.type="datetime-local"; dateInput.setAttribute("aria-label","開始日期與時間");
+@@ -385,7 +388,7 @@ export class ResearchDesk {
+       const startAt=dateInput.required?Math.floor(new Date(dateInput.value).getTime()/1000):0;
+       if (dateInput.required && !(startAt>Date.now()/1000)) { this.note.textContent="請選未來的時間。"; return; }
+       action.disabled=true;
+-      const res=await this.change("create",{actors:[leader.value,...ids],topic:topic.value.trim(),mode:kind.value,
++      const res=await this.change("create",{actors:[leader.value,...ids],reasoning_effort:efforts.values([leader.value,...ids]),topic:topic.value.trim(),mode:kind.value,
+         source:kind.value==="research"?source.value:"auto", speak:speak.input.checked, evolve:grow.input.checked,
+         repeatDays:Number(cadence.value),startAt,...(parent ? {parent:parent.id}:{})});
+       if (!res) action.disabled=false;
+@@ -479,6 +482,9 @@ export class ResearchDesk {
+       const line=el("div");
+       line.append(el("strong",this.name(actor)));
+       const steps=job.steps.filter((s:Data)=>s.actor===actor);
++      for (const step of steps) if (step.result?.reasoning) {
++        line.append(el("small",usageText(step.result.reasoning)));
++      }
+       for (const s of steps) {
+         const progress=s.phase==="speak" && s.state==="running" ? (s.playing?"播放中":"準備中") : state[s.result?.status] || state[s.state];
+         const stage=el("span", phases[s.phase]+" · "+progress);
+diff --git a/kuro_launcher/agent_work_contract.py b/kuro_launcher/agent_work_contract.py
+index 7bdf4a4..5df2bf0 100644
+--- a/kuro_launcher/agent_work_contract.py
++++ b/kuro_launcher/agent_work_contract.py
+@@ -12,7 +12,7 @@ COMMANDS = {
+     "detail": ({"job"}, set()),
+     "profile": ({"actor"}, {"before"}),
+     "receipt": ({"operation"}, set()),
+-    "create": ({"mode", "topic", "actors"}, {"parent", "source", "evolve", "speak", "repeatDays", "startAt"}),
++    "create": ({"mode", "topic", "actors"}, {"parent", "source", "evolve", "speak", "repeatDays", "startAt", "reasoning_effort"}),
+     "cancel": ({"job"}, set()),
+     "pause": ({"job"}, set()),
+     "resume": ({"job"}, {"retryUnknown"}),
+@@ -55,6 +55,11 @@ def check(body):
+     if "query" in body:
+         require(isinstance(body["query"], str) and "\x00" not in body["query"])
+     if action == "create":
++        if "reasoning_effort" in fields:
++            overrides = body["reasoning_effort"]
++            require(isinstance(overrides, dict) and set(overrides) <= set(actors))
++            require(all(v in ("minimal", "none", "low", "medium", "high", "xhigh", "max", "on", "off", "auto")
++                        for v in overrides.values()))
+         require(body["mode"] in ("research", "discuss", "group"))
+         require(body.get("source", "auto") in ("auto", "arxiv", "openalex", "crossref"))
+         require(isinstance(body["topic"], str) and "\x00" not in body["topic"])
+diff --git a/kuro_launcher/config.py b/kuro_launcher/config.py
+index 50c6f1e..cbc2e64 100644
+--- a/kuro_launcher/config.py
++++ b/kuro_launcher/config.py
+@@ -57,27 +57,62 @@ def read_chat_speech_settings(path: Path) -> dict:
+ def update_chat_speech_settings(path: Path, settings: dict, expected_revision: str) -> dict:
+     """Change only the existing YAML section; preserve unrelated settings bytes."""
+     desired = validate_chat_speech_settings(settings)
++    return _update_section(path, "chat_speech", _chat_speech_snapshot, desired,
++                           {"contract": CHAT_SPEECH_CONTRACT, **desired}, expected_revision)
++
++
++def _reasoning_snapshot(raw):
++    doc = yaml.safe_load(raw.decode("utf-8-sig"))
++    if not isinstance(doc, dict):
++        raise ValueError("launcher_config_must_be_mapping")
++    values = doc.get("reasoning_defaults", {})
++    if not isinstance(values, dict) or not all(
++        isinstance(k, str) and isinstance(v, str) and re.fullmatch("[a-z]+", v)
++        for k, v in values.items()
++    ):
++        raise ValueError("reasoning_settings_invalid")
++    return dict(settings=values, revision=hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest())
++
++
++def read_reasoning(path, actor, model):
++    snapshot = _reasoning_snapshot(Path(path).read_bytes())
++    return dict(preference=snapshot["settings"].get(f"{actor}/{model}"), revision=snapshot["revision"])
++
++
++def update_reasoning(path, actor, model, level, expected_revision):
++    with _SETTINGS_LOCK:
++        values = _reasoning_snapshot(Path(path).read_bytes())["settings"]
++        key = f"{actor}/{model}"
++        if level:
++            values[key] = level
++        else:
++            values.pop(key, None)
++        _update_section(path, "reasoning_defaults", _reasoning_snapshot, values, values, expected_revision)
++        return read_reasoning(path, actor, model)
++
++
++def _update_section(path, name, snapshot, desired, payload, expected_revision):
+     path = Path(path)
+     with _SETTINGS_LOCK:
+         raw = path.read_bytes()
+-        if _chat_speech_snapshot(raw)["revision"] != expected_revision:
+-            raise ValueError("chat_speech_revision_conflict")
++        if snapshot(raw)["revision"] != expected_revision:
++            raise ValueError(name+"_revision_conflict")
+         content = raw.decode("utf-8-sig")
+         newline = "\r\n" if "\r\n" in content else "\n"
+-        section = yaml.safe_dump({"chat_speech": {"contract": CHAT_SPEECH_CONTRACT, **desired}},
++        section = yaml.safe_dump({name: payload},
+                                  allow_unicode=True, sort_keys=False).replace("\n", newline)
+-        match = re.search(r"(?m)^chat_speech:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*\r?\n?", content)
++        match = re.search(rf"(?m)^{name}:[^\r\n]*(?:\r?\n(?:[ \t]+[^\r\n]*|[ \t]*))*\r?\n?", content)
+         if match:
+             content = content[:match.start()] + section + content[match.end():]
+         else:
+             content += ("" if content.endswith("\n") else newline) + section
+         encoded = (b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b"") + content.encode("utf-8")
+-        candidate = _chat_speech_snapshot(encoded)
++        candidate = snapshot(encoded)
+         if candidate["settings"] != desired:
+-            raise ValueError("chat_speech_write_validation_failed")
++            raise ValueError(name+"_write_validation_failed")
+         temporary = None
+         try:
+-            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".chat-speech-", delete=False) as handle:
++            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{name}-", delete=False) as handle:
+                 temporary = Path(handle.name)
+                 handle.write(encoded)
+                 handle.flush()
+@@ -88,9 +123,9 @@ def update_chat_speech_settings(path: Path, settings: dict, expected_revision: s
+         finally:
+             if temporary is not None:
+                 temporary.unlink(missing_ok=True)
+-        result = read_chat_speech_settings(path)
++        result = snapshot(path.read_bytes())
+         if result["settings"] != desired:
+-            raise ValueError("chat_speech_readback_unverified")
++            raise ValueError(name+"_readback_unverified")
+         return result
+ 
+ 
+diff --git a/kuro_launcher/qt_agent_views.py b/kuro_launcher/qt_agent_views.py
+index e2f7e6f..a0647ae 100644
+--- a/kuro_launcher/qt_agent_views.py
++++ b/kuro_launcher/qt_agent_views.py
+@@ -103,6 +103,7 @@ class AgentViews:
+                 paused=actor in self.paused, unread=actor in self.unread, working=self.working.get(actor, 0),
+                 visible=pet.get("visible"), presentation=pet.get("presentationInstance"),
+                 petState=(pet.get("capability") or {}).get("state", "unavailable"),
++                reasoning=getattr(view.chat, "reasoning", {}) if view else {},
+                 headless=spec.headless, model=view.chat.effective_model if view else "",
+                 project=view.chat.active_project_id if view else "", local=spec.local_only,
+             ))
+diff --git a/kuro_launcher/qt_chat_client.py b/kuro_launcher/qt_chat_client.py
+index 3ec6fa6..5041183 100644
+--- a/kuro_launcher/qt_chat_client.py
++++ b/kuro_launcher/qt_chat_client.py
+@@ -53,6 +53,7 @@ class QtRuntimeChatClient(QObject):
+         self.active_project_id = ""
+         self.history_protocol = ""
+         self.effective_model = ""
++        self.reasoning = {}
+         self.thinking_power = ""
+         self._history_pending: dict | None = None
+         self.history_request_id = ""
+@@ -204,7 +205,7 @@ class QtRuntimeChatClient(QObject):
+             self._connected = False
+             self.state_changed.emit("offline", False)
+ 
+-    def send_text(self, text: str, attachments: list[dict] | None = None) -> bool:
++    def send_text(self, text: str, attachments: list[dict] | None = None, *, reasoning_effort=None) -> bool:
+         text = (text or "").strip()
+         images, files = self._normalize_attachments(attachments or [])
+         if not text and not images and not files:
+@@ -212,6 +213,7 @@ class QtRuntimeChatClient(QObject):
+             return False
+         payload: dict[str, Any] = {
+             "type": "text-input",
++            **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
+             "text": text or "請分析我附上的檔案。",
+             **self._conversation_identity(),
+         }
+@@ -237,7 +239,7 @@ class QtRuntimeChatClient(QObject):
+             return {}
+         return dict(zip(("client_uid", "conf_uid", "context_id", "history_uid"), self.history_identity()))
+ 
+-    def send_capture(self, capture: dict, attachments: list[dict]) -> bool:
++    def send_capture(self, capture: dict, attachments: list[dict], *, reasoning_effort=None) -> bool:
+         """Only Qt can submit a bounded, explicitly requested microphone capture."""
+         try:
+             if capture.get("format") != "pcm16le" or capture.get("sampleRate") != 16000:
+@@ -276,6 +278,8 @@ class QtRuntimeChatClient(QObject):
+                 from .tool_review import active_verifier
+                 if active_verifier():
+                     identity["review_verifier"] = active_verifier()
++                if reasoning_effort:
++                    identity["reasoning_effort"] = reasoning_effort
+                 emit({"type": "mic-audio-end", "images": images, **identity})
+                 return True
+             except Exception:
+@@ -461,6 +465,7 @@ class QtRuntimeChatClient(QObject):
+ 
+         if message_type == "set-model-and-conf":
+             with self._changing_scope():
++                self.reasoning = payload.get("reasoning") or {}
+                 self.effective_model = str(payload.get("effective_model") or "")
+                 self.thinking_power = str(payload.get("thinking_power") or "")
+                 self._history_pending = None
+diff --git a/kuro_launcher/qt_web_adapter.py b/kuro_launcher/qt_web_adapter.py
+index af6caf6..07db8ec 100644
+--- a/kuro_launcher/qt_web_adapter.py
++++ b/kuro_launcher/qt_web_adapter.py
+@@ -113,6 +113,7 @@ class QtOwnerAdapter:
+         self.history_wait = None
+         self.profile_wait = None
+         self.turn_id = ""
++        self.model_usage = None
+         self.playback_request = ""
+         self.latest_user = ""
+         self.latest_assistant = ""
+@@ -137,6 +138,7 @@ class QtOwnerAdapter:
+             self.history_rows = []
+             self.histories = []
+             self.turn_id = ""
++            self.model_usage = None
+             self.latest_user = self.latest_assistant = ""
+             self.timeline = []
+             self.speech_status = ""
+@@ -167,7 +169,7 @@ class QtOwnerAdapter:
+             "currentHistoryUid": self.chat.current_history_uid,
+             "currentHistoryTitle": self.chat.current_history_title,
+             "latestUserText": self.latest_user, "latestAssistantText": self.latest_assistant,
+-            "turnId": self.turn_id,
++            "turnId": self.turn_id, "modelUsage": self.model_usage,
+             "timeline": copy.deepcopy(self.timeline), "identity": identity,
+             "speechStatus": self.speech_status, "speechMissing": self.speech_missing,
+             "silent": bool(spec and (spec.silent or spec.headless)),
+@@ -206,6 +208,16 @@ class QtOwnerAdapter:
+                 raise Rejected("history_required")
+         if method in {"sendText", "getHistories", "createHistory", "selectHistory", "deleteHistory", "applyProfile"}:
+             self._require_chat(idle=method != "getHistories", allow_listing=method == "sendText")
++        if method == "updateReasoning" or "reasoning_effort" in p and method in {"sendText", "control"}:
++            cap = getattr(self.chat, "reasoning", {})
++            if method == "updateReasoning":
++                self._require_chat(allow_listing=True)
++                if not self.chat.conf_uid or p["model"] != self.chat.effective_model:
++                    raise Rejected("profile_changed")
++            level = p.get("level", p.get("reasoning_effort"))
++            allowed = list(cap.get("levels", [])) + (["auto"] if cap.get("auto_policy") else [])
++            if level and (cap.get("model") != self.chat.effective_model or level not in allowed):
++                raise Rejected("reasoning_unavailable")
+         if method == "sendText":
+             if getattr(self, "agents", None) and self.chat.conf_uid in self.agents.paused:
+                 raise Rejected("agent_paused")
+@@ -357,6 +369,7 @@ class QtOwnerAdapter:
+         scope_cancelled = self.scope_cancelled
+         transport_cancelled = self.transport_scope_cancelled
+         context = {"identity": copy.deepcopy(expected), "chat": self.chat_state(),
++            "reasoning": copy.deepcopy(getattr(self.chat, "reasoning", {})),
+             "effective": {"actor": self.chat.conf_uid, "project": self.chat.active_project_id,
+                 "model": self.chat.effective_model, "thinking_power": self.chat.thinking_power}}
+         def work():
+@@ -373,7 +386,7 @@ class QtOwnerAdapter:
+                 return error(str(exc))
+             except Exception:
+                 # No exception text / private payload / paths pass into HTML.
+-                return error("owner_failed_or_offline", unknown=method in {"applyProfile", "memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "changePlayback"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"})
++                return error("owner_failed_or_offline", unknown=method in {"applyProfile", "memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "updateReasoning", "changePlayback"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"})
+         def complete(result):
+             if self.closed or not active(): return
+             if method == "getMemories" and (
+@@ -383,7 +396,7 @@ class QtOwnerAdapter:
+                 done(error("memory_read_superseded"))
+                 return
+             if expected != self.identity() and method != "applyProfile":
+-                done(error("context_changed_during_operation", unknown=method in {"memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "changePlayback"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"}))
++                done(error("context_changed_during_operation", unknown=method in {"memoryAction", "control", "updateAssistantSettings", "updateChatSpeechSettings", "updateReasoning", "changePlayback"} or method == "schedule" and p["action"] in {"mutate", "notification-action", "calendar"}))
+                 return
+             if method == "applyProfile" and (result.get("ok") or result.get("_switch_id")):
+                 target = (p["character_id"], p["project_id"], p["model"], p["thinking_power"])
+@@ -405,7 +418,7 @@ class QtOwnerAdapter:
+                         done(error("capture_missing")); return
+                     try: images = self._capture_images(media.get("images", []))
+                     except (Rejected, ValueError, TypeError): done(error("capture_images_invalid")); return
+-                    if not self.chat.send_capture(media["capture"], images):
++                    if not self.chat.send_capture(media["capture"], images, **self._effort(p)):
+                         done(error("capture_send_unknown", unknown=True)); return
+                     result = {"ok": True, "accepted": True, "completed": False}
+             done(result)
+@@ -474,8 +487,17 @@ class QtOwnerAdapter:
+             return {"ok": True, **policy, "events": context["chat"].get("timeline", [])}
+         if method == "updateToolPolicy":
+             return {"ok": True, **c.update_tool_policy(p, context["identity"].get("client") or "")}
++        if method == "updateReasoning":
++            from .config import update_reasoning
++            return dict(ok=True, **update_reasoning(c.cfg.config_path, context["effective"]["actor"],
++                                                    p["model"], p["level"], p["expectedRevision"]))
+         if method == "getProfile":
++            from .config import read_reasoning
+             active = context["effective"]
++            cap = context.get("reasoning", {})
++            reasoning = {}
++            if isinstance(cap, dict) and cap.get("model") and cap["model"] == active["model"]:
++                reasoning = {**cap, **read_reasoning(c.cfg.config_path, active["actor"], active["model"])}
+             actor = active["actor"]
+             spec = self._binding(actor)
+             models, thinking = self._model_options(actor, active["model"], active["thinking_power"])
+@@ -489,7 +511,7 @@ class QtOwnerAdapter:
+             return {"ok": True, "characters": [{"id": row.conf_uid, "name": getattr(row, "character_name", "") or row.conf_name} for row in c.character_records.values()
+                 if not getattr(c, "desktop_agents", None) or row.conf_uid == context["effective"]["actor"]],
+                 "projects": [{"id": row.project_id, "name": row.display_name} for row in c.project_records.values()],
+-                "models": models, "thinking_options": thinking,
++                "models": models, "thinking_options": thinking, "reasoning": reasoning,
+                 "outfits": [{"id": key, "name": label} for key, label in outfits],
+                 "expressions": [{"id": key, "name": label} for key, label in expressions],
+                 "selected": {"character_id": actor if spec else c.character_records[c.selected_character_key].conf_uid,
+@@ -623,6 +645,10 @@ class QtOwnerAdapter:
+             return c.run_pet_command(commands[action], address) if spec else c.run_pet_command(commands[action])
+         raise Rejected("unmapped_method")
+ 
++    @staticmethod
++    def _effort(payload):
++        return {"reasoning_effort": payload["reasoning_effort"]} if "reasoning_effort" in payload else {}
++
+     def _submit_text(self, payload, done, active):
+         if self.closed or not active(): return
+         if payload.get("_capture_images"):
+@@ -653,10 +679,11 @@ class QtOwnerAdapter:
+                 self._submit_text({**payload, "_capture_images": False, "attachments": combined}, done, active)
+             self.run_worker(capture, captured)
+             return
+-        if not self.chat.send_text(payload["text"], payload["attachments"]):
++        if not self.chat.send_text(payload["text"], payload["attachments"], **self._effort(payload)):
+             done(error("send_result_unknown", unknown=True))
+         else:
+             self.turn_id = ""
++            self.model_usage = None
+             self.latest_user = payload["text"]
+             done({"ok": True, "accepted": True, "completed": False})
+             self.event("onChatState", self.chat_state())
+@@ -756,7 +783,7 @@ class QtOwnerAdapter:
+             if kind == "history-error": wait["done"](error("history_owner_rejected"))
+             elif kind == "history-deleted" and payload.get("success") is not True: wait["done"](error("history_delete_unknown", unknown=True))
+             else: wait["done"](self._history_result())
+-        if kind in {"tool_call_status", "full-text", "audio", "control", "speech-status", "speech-playback"}:
++        if kind in {"model-usage", "tool_call_status", "full-text", "audio", "control", "speech-status", "speech-playback"}:
+             expected_scope = dict(zip(("client_uid", "conf_uid", "context_id", "history_uid"), self.chat.history_identity()))
+             if payload.get("conversation_scope") != expected_scope: return
+         preparing = (kind == "audio" and bool(payload.get("audio"))) or (
+@@ -786,6 +813,10 @@ class QtOwnerAdapter:
+                     "status": self.speech_status, "missing": self.speech_missing,
+                     "display_sha256": hashlib.sha256(self.latest_assistant.encode("utf-8")).hexdigest(),
+                 }))
++        elif kind == "model-usage":
++            if not self.turn_id or self.turn_id != payload.get("turn_id"):
++                return
++            self.model_usage = {k: payload.get(k) for k in ("requests", "status", "elapsed_ms", "tools")}
+         elif kind == "tool_call_status":
+             tool_id = payload.get("tool_id")
+             self.timeline = [row for row in self.timeline if row.get("tool_id") != tool_id]
+@@ -820,6 +851,7 @@ class QtOwnerAdapter:
+                 self.playback_request = str(payload.get("speech_request_id") or "")
+                 self.speech_status = ""
+                 self.speech_missing = {}
++                self.model_usage = None
+                 self.state = "thinking"; self.latest_assistant = ""; self.timeline = []
+             elif control == "conversation-chain-end": self.state = "idle"
+             elif control in {"interrupt", "interrupt-signal"}: self.state = "interrupted"
+diff --git a/kuro_launcher/qt_web_protocol.py b/kuro_launcher/qt_web_protocol.py
+index 30f250f..554c13a 100644
+--- a/kuro_launcher/qt_web_protocol.py
++++ b/kuro_launcher/qt_web_protocol.py
+@@ -17,7 +17,7 @@ METHODS = frozenset(("agentWork", "getAgents", "focusAgent", "presentAgent", "sc
+     "refreshMail", "getMailMessage", "control", "closeWindow", "minimizeWindow",
+     "toggleMaximizeWindow", "getWindowState", "startWindowMove", "startWindowResize",
+     "getAssistantSettings", "updateAssistantSettings", "updateToolPolicy",
+-    "getChatSpeechSettings", "updateChatSpeechSettings", "getPlayback", "changePlayback"))
++    "updateReasoning", "getChatSpeechSettings", "updateChatSpeechSettings", "getPlayback", "changePlayback"))
+ WINDOW_EDGES = frozenset(("top", "bottom", "left", "right",
+                          "top-left", "top-right", "bottom-left", "bottom-right"))
+ IDENTITY_KEYS = {"actor", "history", "context", "client", "revision"}
+@@ -167,8 +167,17 @@ def validate(method, p):
+                       {"character_id", "project_id", "model", "thinking_power"})
+         for value in p.values(): string(value, 300)
+         return True
++    if method == "updateReasoning":
++        keys = {"model", "level", "expectedRevision"}
++        object_fields(p, keys, keys)
++        string(p["level"], 16, empty=True)
++        string(p["model"], 300)
++        string(p["expectedRevision"], 64)
++        return True
+     if method == "sendText":
+-        object_fields(p, {"text", "attachments"}, {"text", "attachments"})
++        if "reasoning_effort" in p:
++            string(p["reasoning_effort"], 16)
++        object_fields(p, {"text", "attachments", "reasoning_effort"}, {"text", "attachments"})
+         string(p["text"], 32000, empty=True)
+         attachments(p["attachments"])
+         if not p["text"].strip() and not p["attachments"]: raise Rejected("empty_message")
+@@ -254,7 +263,11 @@ def validate(method, p):
+             return True
+         return False
+     if method == "control":
+-        object_fields(p, {"action", "payload"}, {"action", "payload"})
++        if "reasoning_effort" in p:
++            if p.get("action") != "mic-submit":
++                raise Rejected("invalid_reasoning_target")
++            string(p["reasoning_effort"], 16)
++        object_fields(p, {"action", "payload", "reasoning_effort"}, {"action", "payload"})
+         string(p["action"], 80)
+         object_fields(p["payload"], {"enabled", "outfitId", "expressionId"})
+         if "enabled" in p["payload"] and type(p["payload"]["enabled"]) is not bool: raise Rejected("invalid_boolean")
+diff --git a/kuro_launcher/qt_web_release.py b/kuro_launcher/qt_web_release.py
+index e931446..fcb0cb9 100644
+--- a/kuro_launcher/qt_web_release.py
++++ b/kuro_launcher/qt_web_release.py
+@@ -22,10 +22,10 @@ class OwnerBundlePin:
+ 
+ 
+ RELEASE_PIN = OwnerBundlePin(
+-    fingerprint='03b26c67d83e0a805dbc2b914e7026bf28e50dd91bc8b84dedd215caf9ae2553',
+-    manifest_sha256='032dfbf05ea3dcddb98639ccbcd118b94072a241a25f1bead39602d0db4fde2f',
+-    public_key='25576cdc261353bca577f5798574c33b354c64f83bcb078e5c4e1e3e3ff8224d',
+-    signature='f50b6d913549a48e0fe8d8db0bf258853e7e6c949ad026c678ff4fb73b889dcfc3db8f767c8e40b25607f2d6c14d7f33054a2bc69720df1e0ac512da40a3cb0f',
++    fingerprint='1123abe2426befdaf3d26c8cdb66d2f131ca1a382f4a997813c35c461fd05298',
++    manifest_sha256='48a76f6bfb079fb30ec8fa28b37f5b8f6b75f8ccdbae1b951a18ea34cbbd5a3b',
++    public_key='18290e0ee1a5a19d575fc0cbc21a39578c511c61b0c074d2da40078a5282e73f',
++    signature='aab862bdaf5ce06c26cbad87a4537d201895cc89e4cd1fdd16f108e2d00576396c4783f04595f30834f197c8330c68537619e0010d15eff8ec75a7018a390c0e',
+ )
+ 
+ @dataclass(frozen=True)
+diff --git a/tests/test_agent_profiles.py b/tests/test_agent_profiles.py
+index 97d28dd..049434e 100644
+--- a/tests/test_agent_profiles.py
++++ b/tests/test_agent_profiles.py
+@@ -137,7 +137,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
+                 payload = json.dumps(native_result).encode()
+             else:
+                 media = b"text/event-stream"
+-                payload = (b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
++                payload = (b'data: {"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
+                            b'data: [DONE]\n\n')
+             writer.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: "+media+
+                          b"\r\nContent-Length: "+str(len(payload)).encode()+b"\r\n\r\n"+payload)
+diff --git a/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/reasoning.py b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/reasoning.py
+new file mode 100644
+index 0000000..5dfe075
+--- /dev/null
++++ b/Open-LLM-VTuber/src/open_llm_vtuber/agent/stateless_llm/reasoning.py
+@@ -0,0 +1,184 @@
++"""Native provider contracts and request-local, content-free telemetry."""
++from __future__ import annotations
++
++import re
++import time
++from dataclasses import asdict, dataclass, field
++from urllib.parse import urlsplit
++
++LEVELS = ("low", "medium", "high", "xhigh", "max")
++# API model cards, not Codex presets. Keep the previous application defaults.
++# route, values, application default (None = omit), documented provider default
++OPENAI = {
++    "gpt-6-luna": ("responses", ("none", *LEVELS), "none", "medium"),
++    "gpt-6.1-terra": ("responses", ("none", *LEVELS), "none", "medium"),
++    "gpt-6-astra": ("responses", LEVELS, "low", None),
++    "gpt-6.1-sol": ("responses", LEVELS, "low", "medium"),
++    "gpt-6.3-astra": ("responses", LEVELS, None, None),
++    "gpt-5.2": ("responses", ("none", *LEVELS[:-1]), None, "none"),
++    "gpt-5.1": ("chat", ("none", *LEVELS[:3]), None, "none"),
++    "gpt-5": ("chat", ("minimal", *LEVELS[:3]), None, None),
++    "gpt-4o": ("chat", (), None, None),
++}
++
++
++@dataclass(frozen=True)
++class Capability:
++    model: str
++    status: str = "unknown"
++    route: str = "chat"
++    levels: tuple = ()
++    default: str | None = None
++    provider_default: str | None = None
++    parameter: str | None = None
++    evidence: str | None = None
++    auto_policy: str | None = None
++
++    def public(self):
++        return asdict(self)
++
++
++def capability(provider, model, base_url=None, *, thinking=None):
++    endpoint = urlsplit(base_url or "")
++    if provider == "ollama_llm" and endpoint.hostname in ("127.0.0.1", "::1"):
++        values = thinking.get("values") if isinstance(thinking, dict) else None
++        if isinstance(values, list) and values and all(
++            type(v) is bool or isinstance(v, str) and v in LEVELS for v in values
++        ):
++            def label(v):
++                return ("on" if v else "off") if type(v) is bool else v
++            labels = tuple(map(label, values))
++            default = label(thinking.get("default"))
++            return Capability(model, "unsupported" if labels == ("off",) else "supported",
++                              "ollama", () if labels == ("off",) else labels, None,
++                              default if default in labels else None, "think", "ollama_show")
++    if provider in ("openai_llm", "openai_compatible_llm") and (
++        base_url is None or (endpoint.scheme == "https" and endpoint.hostname == "api.openai.com"
++                             and endpoint.port in (None, 443) and endpoint.path.rstrip("/") in ("", "/v1"))
++    ):
++        family = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", model or "")
++        if family in OPENAI:
++            route, levels, default, native = OPENAI[family]
++            param = "reasoning.effort" if route == "responses" else "reasoning_effort"
++            return Capability(model, "supported" if levels else "unsupported", route, levels,
++                              default, native, param if levels else None, "openai_model_card")
++    return Capability(model)
++
++
++def value(obj, key):
++    return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
++
++
++def count(n):
++    return n if type(n) is int and n >= 0 else None
++
++
++def observe(row, response, *, chat=False):
++    usage = value(response, "usage")
++    if usage:
++        i, o = ("prompt_tokens", "completion_tokens") if chat else ("input_tokens", "output_tokens")
++        row.update(input_tokens=count(value(usage, i)), output_tokens=count(value(usage, o)),
++                   cached_tokens=count(value(value(usage, i + "_details"), "cached_tokens")),
++                   reasoning_tokens=count(value(value(usage, o + "_details"), "reasoning_tokens")))
++    effort = value(response, "reasoning_effort") if chat else value(value(response, "reasoning"), "effort")
++    if effort in ("none", "minimal", *LEVELS):
++        row["effective"] = effort
++    model = value(response, "model")
++    if isinstance(model, str) and re.fullmatch(r"[a-zA-Z0-9_.:-]+", model):
++        row["reported_model"] = model
++
++
++def price(row):
++    # Standard text estimate in USD. Reasoning is already included in output.
++    rates = {"gpt-6-luna": (.10, .01, .50), "gpt-6.1-terra": (1, .05, 5),
++             "gpt-6.1-sol": (2, .10, 10), "gpt-6-astra": (10, 1, 50),
++             "gpt-6.3-astra": (8, .4, 40)}
++    if row["evidence"] != "openai_model_card" or row["model"] not in rates:
++        return
++    a, b, c = rates[row["model"]]
++    row["cost_basis"] = dict(usd_per_million=[a, b, c], tier="standard_text", date="2026-12-15")
++    i, k, o = (row[key] for key in ("input_tokens", "cached_tokens", "output_tokens"))
++    if None not in (i, k, o) and k <= i <= 272000:
++        row["estimated_usd"] = round(((i-k)*a + k*b + o*c)/1e6, 10)
++
++
++@dataclass
++class ReasoningTurn:
++    requested: str | None = None
++    source: str = "default"
++    requests: list = field(default_factory=list)
++    pending: list = field(default_factory=list, repr=False)
++    started: float = field(default_factory=time.monotonic)
++    decision: tuple | None = None
++
++    def begin(self, cap, messages=(), tools=None):
++        level = cap.default if self.requested is None else self.requested
++        policy = reason = None
++        if level == "auto" and cap.auto_policy == "qwen38-r4-v1":
++            policy = cap.auto_policy
++            if self.decision is None:
++                # Only classify the task. Never inspect or persist tool result content.
++                latest = next((m.get("content") for m in reversed(messages) if m.get("role") == "user"), "")
++                if isinstance(latest, list):
++                    latest = " ".join(b.get("text", "") for b in latest if isinstance(b, dict))
++                if re.search(r"多步|逐步|推導|排列|相依|multi.step|derive|dependencies", str(latest), re.I):
++                    self.decision = ("medium", "multi_step")
++                elif isinstance(tools, list) and tools:
++                    self.decision = ("low", "tool")
++                else:
++                    self.decision = ("low", "baseline")
++            level, reason = self.decision
++        valid = self.source != "settings_unavailable" and (level is None or isinstance(level, str) and level in cap.levels)
++        mapped = {"on": True, "off": False}.get(level, level) if valid else None
++        row = dict(model=cap.model, route=cap.route, capability=cap.status, evidence=cap.evidence,
++                   policy=policy, decision=reason, source=self.source, parameter=cap.parameter,
++                   requested=self.requested if self.requested in (None, "auto", "minimal", "none", "on", "off", *LEVELS) else "invalid",
++                   mapped=mapped, sent=None, effective=None, reported_model=None,
++                   input_tokens=None, cached_tokens=None, output_tokens=None, reasoning_tokens=None,
++                   first_text_ms=None, elapsed_ms=None, cost_basis=None, estimated_usd=None,
++                   status="pending" if valid else "rejected")
++        self.requests.append(row)
++        return row
++
++    def receipt(self, state, tools=()):
++        self.pending.clear()
++        return dict(requests=self.requests, status=state, tools=list(tools),
++                    elapsed_ms=round((time.monotonic()-self.started)*1000, 2))
++
++
++def role_turn(actor, model, override=None):
++    import os
++    from kuro_launcher.config import read_reasoning
++    if override is not None:
++        return ReasoningTurn(override, "override")
++    path = os.environ.get("KURO_LAUNCHER_SETTINGS_FILE")
++    from loguru import logger
++    import yaml
++    try:
++        default = read_reasoning(path, actor, model)["preference"] if path else None
++    except (OSError, ValueError, yaml.YAMLError, AttributeError):
++        logger.warning("Role reasoning settings unavailable")
++        if model:
++            return ReasoningTurn(None, "settings_unavailable")
++        default = None
++    return ReasoningTurn(default, "role" if default else "default")
++
++
++async def public_capability(context):
++    llm = getattr(getattr(context, "agent_engine", None), "_llm", None)
++    cap = getattr(llm, "reasoning_capability", None)
++    if isinstance(cap, Capability) and hasattr(llm, "discover_reasoning"):
++        cap = await llm.discover_reasoning()
++    return cap.public() if isinstance(cap, Capability) else {"status": "unknown", "levels": []}
++
++
++def completion(llm, turn, *args, **kwargs):
++    if turn is not None and isinstance(getattr(llm, "reasoning_capability", None), Capability):
++        return llm.chat_completion(*args, **kwargs, reasoning=turn)
++    if turn is not None and (turn.requested is not None or turn.source == "settings_unavailable"):
++        from .openai_compatible_llm import ProviderFailure
++        async def refused():
++            turn.begin(Capability(getattr(llm, "model", "")))
++            yield ProviderFailure("此模型推理能力未知，未送出請求。", "reasoning_unavailable")
++        return refused()
++    return llm.chat_completion(*args, **kwargs)
+diff --git a/devtools/original-git-web-host-20261010/frontend/src/reasoning.ts b/devtools/original-git-web-host-20261010/frontend/src/reasoning.ts
+new file mode 100644
+index 0000000..5f8ff1c
+--- /dev/null
++++ b/devtools/original-git-web-host-20261010/frontend/src/reasoning.ts
+@@ -0,0 +1,113 @@
++import type {OwnerTransport} from "./owner-bridge";
++import type {Actor} from "./agent-desk";
++import {el, choice} from "./desk-controls";
++
++export type Capability = {
++  auto_policy?:string; status:string; levels:string[]; model:string; default?:string; provider_default?:string;
++  preference?:string; revision?:string;
++};
++
++function options(cap?:Capability, label="角色預設") {
++  const entries:Record<string,string> = {"":cap?.status==="supported" ? label :
++    cap?.status==="unsupported" ? "不支援" : "能力未知"};
++  if (cap?.auto_policy) entries.auto="Auto（策略）";
++  for (const level of cap?.levels || []) {
++    entries[level] = level==="on" ? "Thinking 開" : level==="off" ? "Thinking 關" : level;
++  }
++  return entries;
++}
++
++export function usageText(receipt:any) {
++  const show=(v:unknown)=>v??"未知";
++  if (!receipt?.requests?.length) return "";
++  const summary=[receipt.status, show(receipt.elapsed_ms)+" ms", ...(receipt.tools || [])].join(" · ");
++  return summary+" / "+receipt.requests.map((r:any)=>
++    [r.model, r.status, "要求 "+show(r.requested??r.source), "送出 "+show(r.sent),
++     "回報 "+show(r.effective), "輸入 "+show(r.input_tokens), "快取 "+show(r.cached_tokens),
++     "輸出 "+show(r.output_tokens), "推理 "+show(r.reasoning_tokens),
++     "首字 "+show(r.first_text_ms)+" ms", show(r.elapsed_ms)+" ms",
++     "估計 USD "+show(r.estimated_usd)].join(" · ")).join(" / ");
++}
++
++export function actorEfforts(actors:Actor[]) {
++  const node=el("div","","rd-inline");
++  const selects=actors.map(actor=>{
++    const label=el("label",actor.name+" 原生推理 ","rd-field");
++    const control=choice(actor.name+" 原生推理",options(actor.reasoning),"");
++    control.disabled=!actor.reasoning?.levels?.length;
++    label.append(control); node.append(label);
++    return {id:actor.id, control, label};
++  });
++  const selected=(ids:string[])=>selects.filter(s=>ids.includes(s.id));
++  return {node, show(ids:string[]) { for (const s of selects) s.label.hidden=!ids.includes(s.id); },
++    values(ids:string[]) {
++      return Object.fromEntries(selected(ids).filter(s=>s.control.value).map(s=>[s.id,s.control.value]));
++    }};
++}
++
++export function installReasoning(t: OwnerTransport) {
++  let cap:Capability|undefined, receipt="", generation=0;
++  let root:HTMLElement|undefined;
++  const refresh=async()=>{
++    const request=++generation;
++    cap=undefined;
++    receipt="";
++    root?.remove();
++    const profile=await t.call("getProfile");
++    if (request!==generation) return;
++    cap=profile.ok ? profile.reasoning : undefined;
++    root?.remove(); project();
++  };
++  function project() {
++    const controls=document.querySelector<HTMLElement>(".conversation-controls");
++    if (!controls || root?.isConnected) return;
++    const label=controls.querySelector("[data-thinking-select]")?.parentElement?.querySelector("span");
++    if (label && label.textContent!=="策略") label.textContent="策略";
++    const panel=root=el("div","","native-reasoning");
++    const defaultLevel=cap?.default ?? cap?.provider_default ?? "未知";
++    const role=choice("此角色與模型預設",options(cap,"原設定 · "+defaultLevel),cap?.preference||"");
++    const once=choice("本回合原生推理",options(cap),t.effort);
++    if (cap?.preference && role.selectedIndex===-1) {
++      role.add(new Option("已儲存的選項不可用",cap.preference,false,true));
++    }
++    const status=el("small",receipt);
++    const save=el("button","儲存預設");
++    save.type="button";
++    once.disabled=!cap?.levels?.length;
++    save.disabled=role.disabled=once.disabled && !cap?.preference;
++    once.onchange=()=>{ t.effort=once.value; };
++    save.onclick=async()=>{
++      if (!cap || save.disabled) return;
++      const current=cap;
++      save.disabled=role.disabled=true;
++      const result=await t.call("updateReasoning",{model:current.model,level:role.value,expectedRevision:current.revision});
++      if (current!==cap) return;
++      if (result.ok) {
++        Object.assign(current,result);
++        save.disabled=role.disabled=false;
++        status.textContent="已儲存，下一回合生效";
++      } else {
++        status.textContent="設定未確認，請重新讀取";
++        const reload=el("button","重新讀取");
++        reload.type="button"; reload.onclick=()=>void refresh();
++        panel.append(reload);
++      }
++    };
++    const a=el("label","原生推理 · 角色 "); a.append(role);
++    const b=el("label","本回合 "); b.append(once);
++    panel.append(a,save,b,status);
++    controls.after(panel);
++  }
++  t.on("onIdentityChange",refresh);
++  t.on("onEffortReset",()=>{ root?.remove(); project(); });
++  t.on("onChatState",state=>{
++    const text=usageText(state.modelUsage);
++    if (text!==receipt) {
++      receipt=text;
++      const status=root?.querySelector("small");
++      if (status) status.textContent=receipt;
++    }
++  });
++  void refresh();
++  return project;
++}
+diff --git a/tests/reasoning_surface.py b/tests/reasoning_surface.py
+new file mode 100644
+index 0000000..5489fbb
+--- /dev/null
++++ b/tests/reasoning_surface.py
+@@ -0,0 +1,141 @@
++"""Signed owner renderer + Qt client. Disposable settings. Optional --local uses loopback Ollama in a child process."""
++import json
++import os
++from pathlib import Path
++import socket
++import subprocess
++import sys
++import time
++from types import SimpleNamespace
++
++ROOT = Path(__file__).resolve().parents[1]
++sys.path[:0] = [str(ROOT), str(ROOT / "tests"), str(ROOT / "Open-LLM-VTuber/src")]
++
++
++def main():
++    output = ROOT / ".tmp" / ("k10-ui-"+str(time.time_ns()))
++    output.mkdir(parents=True, exist_ok=False)
++    result = {"status": "RUNNING", "checks": [], "productionAdoption": False}
++    from kuro_launcher.qt_web_release import VerifiedOwnerBundle, OwnerBundlePin
++    from kuro_launcher.qt_web_host import create_existing_window_host
++    from kuro_launcher.qt_web_host import register_candidate_scheme
++    report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
++    pin = OwnerBundlePin(report["fingerprint"],report["manifestSha256"],report["publicKey"],report["signature"])
++    bundle = VerifiedOwnerBundle.load(ROOT/"assets/qt-owner"/pin.fingerprint,pin)
++    register_candidate_scheme()
++    from PySide6.QtCore import QEvent
++    from PySide6.QtWidgets import QApplication, QMainWindow
++    from kuro_launcher.qt_chat_client import QtRuntimeChatClient
++    from web_candidate_fixtures import controller_fixture
++    app = QApplication([]); app.setQuitOnLastWindowClosed(False)
++    path = output / "synthetic-launcher.yaml"; path.write_text("fixture: true\n", encoding="utf-8")
++    controller = controller_fixture()
++    controller.read_assistant_settings.side_effect = OSError("synthetic Core offline")
++    owner = QMainWindow(); owner.resize(1100, 820)
++    owner.controller = controller; owner.chat_client = QtRuntimeChatClient(owner)
++    view = None
++    original_connect = socket.socket.connect
++    def no_network(*args, **kwargs): raise AssertionError("No service/network IO in speech settings fixture")
++    socket.socket.connect = no_network
++    def js(code):
++        values = []
++        view.page().runJavaScript("JSON.stringify((()=>{" + code + "})())", values.append)
++        end = time.monotonic() + 5
++        while not values and time.monotonic() < end: app.processEvents(); time.sleep(.005)
++        if not values: raise TimeoutError("JavaScript callback")
++        return json.loads(values[0]) if values[0] else None
++    def until(code):
++        end = time.monotonic() + 12
++        while time.monotonic() < end:
++            if js("return (" + code + ");"): return
++            app.processEvents(); time.sleep(.02)
++        raise TimeoutError(code)
++    def check(name, passed):
++        result["checks"].append({"name": name, "passed": bool(passed)})
++        if not passed: raise AssertionError(name)
++    try:
++        client=owner.chat_client
++        client._connected=True
++        from open_llm_vtuber.agent.stateless_llm.reasoning import capability
++        local = "--local" in sys.argv
++        consumer = ROOT / "docs/agent-runs/kuro-reasoning-control-20261214/consumer.py"
++        command = [sys.executable, "-B", "-X", "utf8", str(consumer)]
++        cap = (json.loads(subprocess.check_output(command+["--capability"], timeout=60)) if local
++               else capability("openai_llm","gpt-6-luna").public())
++        model = cap["model"]
++        default, once = ("low","medium") if local else ("medium","high")
++        client._handle_payload(dict(type="set-model-and-conf", client_uid="client", context_id="ctx",
++            conf_uid="fixture", current_history_uid="history", active_project_id="project",
++            history_protocol="kuro.conversation.history.v1", effective_model=model, thinking_power="normal",
++            reasoning=cap))
++        sent=[]
++        def synthetic_send(p):
++            sent.append(p)
++            if p["type"]=="fetch-and-set-history":
++                from PySide6.QtCore import QTimer
++                QTimer.singleShot(0,lambda:client._accept_payload(dict(type="history-data",timeline=[],
++                    history_uid="history",client_uid="client",conf_uid="fixture",context_id="ctx",
++                    request_id=p["request_id"])))
++            if p["type"]=="fetch-history-list":
++                from PySide6.QtCore import QTimer
++                QTimer.singleShot(0,lambda:client._accept_payload(dict(type="history-list",histories=[dict(uid="history",title="Synthetic")],timeline=[],
++                    current_history_uid="history",client_uid="client",conf_uid="fixture",context_id="ctx",
++                    request_id=p["request_id"])))
++            return True
++        client._send_json=synthetic_send
++        controller.cfg.config_path=path
++        controller.cfg.openai_models=[model]
++        controller.llm_model=model
++        view = create_existing_window_host(owner, bundle)
++        owner.setCentralWidget(view)
++        owner.show()
++        until("!!document.querySelector('.rail-button[data-mode=chat]')")
++        js("document.querySelector('.rail-button[data-mode=chat]').click()")
++        until("!!document.querySelector('.native-reasoning select:not(:disabled)')")
++        check("off-record",view.page().profile().isOffTheRecord())
++        expected = ["","auto","off","low","medium","xhigh"] if local else ["","none","low","medium","high","xhigh","max"]
++        check("model-options", js("return [...document.querySelector('.native-reasoning select').options].map(o=>o.value)") == expected)
++        js(f"document.querySelector('.native-reasoning select').value='{default}'; document.querySelector('.native-reasoning button').click()")
++        until("document.querySelector('.native-reasoning small').textContent.includes('已儲存')")
++        from kuro_launcher.config import read_reasoning
++        check("role-default",read_reasoning(path,"fixture",model)["preference"]==default)
++        js("""const sel=document.querySelectorAll('.native-reasoning select')[1];
++            sel.value='LEVEL';sel.dispatchEvent(new Event('change'));
++            const text=document.querySelector('[data-composer-input]');
++            text.value='請只回答 31 加 12 的數字。';text.dispatchEvent(new Event('input',{bubbles:true}));
++            document.querySelector('[data-composer-action]').click();""".replace("LEVEL",once))
++        until("document.querySelectorAll('.native-reasoning select')[1].value===''")
++        check("one-turn", [p.get("reasoning_effort") for p in sent if p["type"]=="text-input"]==[once])
++        scope=client._conversation_identity()
++        if local:
++            packet = dict(settings=path.read_text(encoding="utf8"), payload=next(p for p in sent if p["type"]=="text-input"))
++            target = output/"consumer.json"
++            subprocess.run(command+[str(target),"--from-qt"], input=json.dumps(packet).encode(), check=True, timeout=300)
++            report = json.loads(target.read_text(encoding="utf8"))
++            result["consumer"] = report
++            check("provider-return", report["start"]["turn_id"] == report["ws"][0]["turn_id"])
++            client._accept_payload(dict(report["start"],conversation_scope=scope))
++            client._accept_payload(dict(report["ws"][0],conversation_scope=scope))
++            until("document.querySelector('.native-reasoning small').textContent.includes('送出 medium')")
++            tokens = report["history"][0]["requests"][0]["output_tokens"]
++            check("provider-usage",js(f"return document.querySelector('.native-reasoning small').textContent.includes('輸出 {tokens}')"))
++        else:
++            client._accept_payload(dict(type="control",text="conversation-chain-start",turn_id="synthetic",conversation_scope=scope))
++            client._accept_payload(dict(type="model-usage",turn_id="synthetic",conversation_scope=scope,
++                requests=[dict(model=model,requested="high",status="completed",sent="high",reasoning_tokens=42)]))
++            until("document.querySelector('.native-reasoning small').textContent.includes('推理 42')")
++        check("missing-effective",js("return document.querySelector('.native-reasoning small').textContent.includes('回報 未知')"))
++        result.update(status="ISOLATED_DOM_PASS",fingerprint=bundle.pin.fingerprint)
++    except Exception as exc:
++        result.update(status="FAIL", errorType=type(exc).__name__, error=str(exc))
++        raise
++    finally:
++        socket.socket.connect = original_connect
++        if view is not None: view.shutdown_candidate(); owner.close(); view.deleteLater()
++        app.sendPostedEvents(None, QEvent.Type.DeferredDelete); app.processEvents()
++        (output / "Result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
++        print(json.dumps(result, ensure_ascii=False))
++    return 0
++
++
++if __name__ == "__main__": raise SystemExit(main())
+diff --git a/tests/test_reasoning_control.py b/tests/test_reasoning_control.py
+new file mode 100644
+index 0000000..30ded2a
+--- /dev/null
++++ b/tests/test_reasoning_control.py
+@@ -0,0 +1,287 @@
++"""K10: disposable settings, request assembly, cancellation and turn isolation."""
++import asyncio
++import json
++import os
++from dataclasses import replace
++from pathlib import Path
++from types import SimpleNamespace as NS
++from unittest import IsolatedAsyncioTestCase, TestCase
++from unittest.mock import AsyncMock, patch
++from tempfile import TemporaryDirectory
++
++from kuro_launcher.config import update_reasoning, read_reasoning
++from kuro_launcher.qt_web_protocol import validate, Rejected
++from open_llm_vtuber.agent.stateless_llm_factory import LLMFactory
++from open_llm_vtuber.agent.stateless_llm.reasoning import ReasoningTurn, capability, role_turn
++from open_llm_vtuber.agent.stateless_llm.openai_compatible_llm import AsyncLLM, ProviderFailure
++from open_llm_vtuber.agent_workspace.store import WorkError
++from test_agent_workspace import WorkFixture, change
++from test_gpt6_responses_routing import FakeStream, evt
++
++
++class ContractTests(TestCase):
++    def test_model_endpoint_default_and_snapshot(self):
++        query = LLMFactory.reasoning_capability
++        self.assertEqual(query("openai_llm",model="gpt-6-astra").default,"low")
++        luna = query("openai_llm",model="gpt-6-luna-2026-11-01")
++        self.assertEqual((luna.default,luna.provider_default),("none","medium"))
++        self.assertIn("max",luna.levels)
++        self.assertEqual(query("openai_llm",model="gpt-6-future").status,"unknown")
++        self.assertEqual(query("openai_llm",model="gpt-4o").status,"unsupported")
++        self.assertEqual(query("claude_llm",model="gpt-6-luna").status,"unknown")
++        self.assertEqual(query("openai_llm",model="gpt-6-luna",base_url="https://example.invalid/v1").status,"unknown")
++
++    def test_discovery_mode_is_not_effort(self):
++        def cap(values):
++            return capability("ollama_llm","local","http://127.0.0.1:11434/v1",thinking=dict(values=values, default=True))
++        self.assertEqual(cap([False]).status,"unsupported")
++        self.assertEqual(cap([False,True]).levels,("off","on"))
++        self.assertIs(ReasoningTurn("off").begin(cap([False,True]))["mapped"],False)
++        self.assertEqual(cap([1]).status,"unknown")
++        self.assertEqual(ReasoningTurn("high").begin(cap([False,True]))["status"],"rejected")
++        self.assertEqual(ReasoningTurn("auto").begin(cap(["low","medium"]))["status"],"rejected")
++        auto = replace(cap(["low","medium"]),auto_policy="qwen38-r4-v1")
++        turn = ReasoningTurn("auto")
++        self.assertEqual(turn.begin(auto,[dict(role="user",content="多步分析")])["mapped"],"medium")
++        self.assertEqual(turn.begin(auto,[])["mapped"],"medium")
++        self.assertEqual(ReasoningTurn("low").begin(auto,[dict(role="user",content="多步")])["mapped"],"low")
++
++    def test_role_overrides_revision_and_reset(self):
++        with TemporaryDirectory() as folder:
++            path=Path(folder)/"launcher.yaml"
++            path.write_bytes(b"other: 42\r\n")
++            rev=read_reasoning(path,"a","x")["revision"]
++            updated=update_reasoning(path,"a","x","high",rev)
++            with self.assertRaises(ValueError):
++                update_reasoning(path,"b","x","low",rev)
++            with patch.dict(os.environ,KURO_LAUNCHER_SETTINGS_FILE=str(path)):
++                self.assertEqual(role_turn("a","x","low").requested,"low")
++                self.assertEqual(role_turn("a","x").requested,"high")
++                self.assertIsNone(role_turn("b","x").requested)
++                self.assertIsNone(role_turn("a","y").requested)
++            self.assertIsNone(update_reasoning(path,"a","x","",updated["revision"])["preference"])
++            self.assertTrue(path.read_bytes().startswith(b"other: 42\r\n"))
++
++    def test_mic_and_text_contract(self):
++        self.assertTrue(validate("control",dict(action="mic-submit",payload={},reasoning_effort="high")))
++        self.assertTrue(validate("sendText",dict(text="q",attachments=[],reasoning_effort="low")))
++        with self.assertRaises(Rejected):
++            validate("control",dict(action="interrupt",payload={},reasoning_effort="high"))
++
++
++class JournalTests(WorkFixture):
++    def test_per_actor_replay_and_cancel(self):
++        cmd=change("create",mode="group",actors=["a","b"],topic="q",reasoning_effort={"a":"low","b":"high"})
++        key=self.command(cmd)["job"]
++        self.reopen()
++        self.assertEqual(self.db.detail(key)["reasoning_effort"],cmd["reasoning_effort"])
++        self.assertTrue(self.command(cmd)["replay"])
++        with self.assertRaisesRegex(WorkError,"conflict"):
++            self.command(dict(cmd,reasoning_effort={"b":"low"}))
++        with self.assertRaises(ValueError):
++            self.command(dict(cmd,reasoning_effort={"third":"low"}))
++        step=self.claim(key)
++        self.command(change("cancel",job=key))
++        self.db.record_cancelled_usage(step,{"reasoning":{"status":"cancelled"}})
++        self.assertEqual(self.db.step(key,0)["result"]["reasoning"]["status"],"cancelled")
++        self.assertFalse(self.db.finish(step,{"text":"late"},"initial"))
++
++
++class AdapterTests(IsolatedAsyncioTestCase):
++    def llm(self, model="gpt-6-luna"):
++        llm=AsyncLLM(model,"https://api.openai.com/v1","synthetic")
++        self.addAsyncCleanup(llm.client.close)
++        return llm
++
++    async def test_rejection_no_dispatch(self):
++        for name in ("gpt-4o","unknown","gpt-6-astra"):
++            llm=self.llm(name)
++            llm.client=NS()
++            turn=ReasoningTurn("none")
++            item,=[v async for v in llm.chat_completion([],reasoning=turn)]
++            self.assertIsInstance(item,ProviderFailure)
++            self.assertIsNone(turn.requests[0]["sent"])
++            self.assertEqual(turn.requests[0]["status"],"rejected")
++
++    async def test_reported_not_echo_and_cost(self):
++        llm=self.llm()
++        usage=dict(input_tokens=100,output_tokens=50,input_tokens_details=dict(cached_tokens=20),
++                   output_tokens_details=dict(reasoning_tokens=30))
++        stream=FakeStream([evt("response.output_text.delta",delta="ok"),
++            evt("response.completed",response=dict(usage=usage,reasoning=dict(effort="medium")))])
++        llm.client.responses.create=AsyncMock(return_value=stream)
++        turn=ReasoningTurn("high")
++        self.assertEqual([v async for v in llm.chat_completion([],reasoning=turn)],["ok"])
++        row,=turn.requests
++        self.assertEqual((row["mapped"],row["sent"],row["effective"]),("high","high","medium"))
++        self.assertEqual((row["reasoning_tokens"],row["cached_tokens"]),(30,20))
++        self.assertAlmostEqual(row["estimated_usd"],.0000332,places=9)
++        self.assertIsNotNone(row["first_text_ms"])
++
++    async def test_chat_usage_tail_and_unknown(self):
++        llm=self.llm("gpt-5.1")
++        stream=FakeStream([NS(choices=[NS(delta=NS(content="ok"),finish_reason="stop")]),
++            NS(choices=[],usage=dict(prompt_tokens=10,completion_tokens=6,completion_tokens_details=dict(reasoning_tokens=4)))])
++        create=llm.client.chat.completions.create=AsyncMock(return_value=stream)
++        turn=ReasoningTurn("medium")
++        self.assertEqual([v async for v in llm.chat_completion([],reasoning=turn)],["ok"])
++        self.assertEqual(create.call_args.kwargs["reasoning_effort"],"medium")
++        self.assertNotIn("temperature",create.call_args.kwargs)
++        self.assertEqual(turn.requests[0]["reasoning_tokens"],4)
++        self.assertIsNone(turn.requests[0]["cached_tokens"])
++        self.assertIsNone(turn.requests[0]["effective"])
++
++    async def test_interrupted_and_truncated_never_dispatch_tool(self):
++        llm=self.llm()
++        for tail,state in [([], "interrupted"),([evt("response.incomplete")],"truncated")]:
++            stream=FakeStream([evt("response.output_item.done",item=evt("function_call",call_id="x",
++                              name="test",arguments="{}")),*tail])
++            llm.client.responses.create=AsyncMock(return_value=stream)
++            turn=ReasoningTurn("low")
++            item,=[v async for v in llm.chat_completion([],reasoning=turn)]
++            self.assertIsInstance(item,ProviderFailure)
++            self.assertEqual(turn.requests[0]["status"],state)
++            self.assertTrue(stream.closed)
++
++    async def test_cancel_closes_live_stream(self):
++        llm=self.llm()
++        stream=FakeStream([evt("response.output_text.delta",delta="a")])
++        llm.client.responses.create=AsyncMock(return_value=stream)
++        turn=ReasoningTurn("high")
++        source=llm.chat_completion([],reasoning=turn)
++        self.assertEqual(await anext(source),"a")
++        await source.aclose()
++        self.assertTrue(stream.closed)
++        self.assertEqual(turn.requests[0]["status"],"cancelled")
++
++    async def test_parallel_same_call_id_and_opaque_continuation(self):
++        llm=self.llm()
++        async def respond(**params):
++            await asyncio.sleep(0)
++            level=params["reasoning"]["effort"]
++            if params["input"]:
++                self.assertEqual(params["input"][0]["encrypted_content"],"opaque-"+level)
++                return FakeStream([evt("response.output_text.delta",delta="ok"),evt("response.completed")])
++            item=NS(type="reasoning",model_dump=lambda **kw:dict(type="reasoning",encrypted_content="opaque-"+level,
++                                                                 summary=["HIDDEN"]))
++            return FakeStream([evt("response.output_item.done",item=item),
++                evt("response.output_item.done",output_index=1,item=evt("function_call",call_id="same",name="read",arguments="{}")),
++                evt("response.completed")])
++        llm.client.responses.create=respond
++        async def actor(level):
++            turn=ReasoningTurn(level)
++            source=llm.chat_completion([],reasoning=turn)
++            call,=await anext(source)
++            self.assertEqual(turn.requests[0]["status"],"tool_requested")
++            self.assertIsNotNone(turn.requests[0]["elapsed_ms"])
++            await source.aclose()
++            await asyncio.sleep(0)
++            history=[dict(role="assistant",tool_calls=[dict(id=call.id,function=vars(call.function))]),
++                     dict(role="tool",tool_call_id=call.id,content="answer")]
++            self.assertEqual([v async for v in llm.chat_completion(history,reasoning=turn)],["ok"])
++            self.assertEqual([r["sent"] for r in turn.requests],[level,level])
++            self.assertNotIn("opaque",json.dumps(turn.receipt("completed")))
++            self.assertFalse(turn.pending)
++        await asyncio.gather(actor("low"),actor("high"))
++
++
++    async def test_conversation_tool_continuation_and_speech_do_not_share_effort(self):
++        from test_multilingual_speech import ConversationTests, footer
++        from open_llm_vtuber.conversations.single_conversation import process_single_conversation
++        fixture = ConversationTests()
++        fixture.setUp()
++        self.addCleanup(fixture.temp.cleanup)
++        for item in fixture.patches:
++            self.addCleanup(item.stop)
++        context, _, executor = fixture.context([], tools=True)
++        llm = self.llm()
++        context.agent_engine._set_llm(llm)
++        context.tts_engine = None
++        stream = FakeStream([evt("response.output_item.done",item=evt("function_call",
++            call_id="test", name="fixture_read", arguments="{}")), evt("response.completed")])
++        answer = FakeStream([evt("response.output_text.delta",delta="已讀取。"+footer()),
++                             evt("response.completed")])
++        speech = FakeStream([evt("response.output_text.delta",delta="ok"), evt("response.completed")])
++        create = llm.client.responses.create = AsyncMock(side_effect=[stream,answer,speech])
++        async def execute(**kwargs):
++            yield dict(type="tool_call_status",status="completed",tool_name="fixture_read",content="synthetic")
++            yield dict(type="final_tool_results",results=[dict(role="tool",tool_call_id="test",content="synthetic")])
++        executor.execute_tools = execute
++        with patch("open_llm_vtuber.conversations.single_conversation.store_history_event"):
++            await process_single_conversation(context, fixture.send, "fixture", "test",session_emoji="test",
++                                              metadata={"reasoning_effort":"high"})
++        event, = [e for e in fixture.send.events if e["type"]=="model-usage"]
++        self.assertEqual([row["status"] for row in event["requests"]],["tool_requested","completed"])
++        self.assertEqual(event["tools"],["completed"])
++        self.assertTrue(stream.closed)
++        self.assertEqual(create.call_args_list[1].kwargs["input"][-1]["call_id"],"test")
++        self.assertEqual([x async for x in context.agent_engine.render_speech_only("synthetic","test")], ["ok"])
++        self.assertEqual([call.kwargs["reasoning"]["effort"] for call in create.call_args_list],["high","high","none"])
++
++    async def test_parallel_group_authors_use_signed_overrides(self):
++        from open_llm_vtuber.agent_workspace import author
++        from kuro_launcher.agent_work_contract import check
++        from kuro_launcher.tool_review import sign_workspace, verify_workspace
++        cmd=change("create",mode="group",actors=["a","b"],topic="test",reasoning_effort={"a":"low","b":"high"})
++        self.assertTrue(check(cmd))
++        rid = "1"*32
++        from kuro_launcher import tool_review
++        with patch.object(tool_review, "_signer", None), patch.dict(os.environ, {tool_review.VERIFY_ENV: tool_review.launcher_verifier()}):
++            signature = sign_workspace("test",rid,cmd)
++            self.assertTrue(verify_workspace("test",rid,cmd,signature))
++            self.assertFalse(verify_workspace("test",rid,dict(cmd,reasoning_effort={}),signature))
++        persona = NS(static_text="Test",expression=lambda locale:"",content_digest="fixture",revision=1)
++        async def run(actor):
++            conf=NS(agent_settings=NS(basic_memory_agent=NS(llm_provider="openai_llm")),
++                llm_configs=NS(openai_llm=NS(model_dump=lambda:dict(model="gpt-6-luna",llm_api_key="synthetic"))),
++                conversation_agent_choice="basic_memory_agent")
++            profile=NS(local_only=False,character_config=NS(conf_uid=actor,character_name=actor,agent_config=conf))
++            return await author.compose(profile,persona,dict(cmd,evolve=False),dict(actor=actor,phase="write",selfVersion=0),
++                [],{},None,{"a":"A","b":"B"},dialogue=dict(previous=[],earlierOmitted=False))
++        async def respond(**kw):
++            await asyncio.sleep(0)
++            return FakeStream([evt("response.output_text.delta",delta=json.dumps(dict(text="ok",speech="ok",takeaway="ok"))),
++                               evt("response.completed")])
++        with patch("openai.resources.responses.responses.AsyncResponses.create",side_effect=respond):
++            results = await asyncio.gather(run("a"),run("b"))
++        self.assertEqual([r["reasoning"]["requests"][0]["sent"] for r in results],["low","high"])
++
++
++    async def test_legacy_group_receipt_keeps_tool_terminals_without_content(self):
++        from open_llm_vtuber.conversations.group_conversation import handle_group_member_turn
++        async def chat(batch):
++            turn = batch.metadata["_reasoning_turn"]
++            row = turn.begin(capability("openai_llm", "gpt-6-luna"))
++            row.update(status="interrupted")
++            for tool, status in [("a","running"),("a","completed"),("b","running")]:
++                yield dict(type="tool_call_status", tool_name="fixture", tool_id=tool,
++                           status=status, content="private fixture")
++        state = NS(conversation_history=["hello"], memory_index={"c":0}, group_queue=[])
++        context = NS(character_config=NS(conf_uid="actor",character_name="Synthetic"),
++                     history_uid="h",agent_engine=NS(chat=chat))
++        send = AsyncMock()
++        with patch("open_llm_vtuber.chat_event_manager.store_history_event") as history:
++            await handle_group_member_turn("c", state, {"c":context}, {"c":NS(send_text=send)},
++                AsyncMock(), ["c"], None, None, NS(task_list=[]), {"reasoning_effort":"medium"})
++        receipt = history.call_args.kwargs["detail"]
++        self.assertEqual(receipt["requests"][0]["mapped"], "medium")
++        self.assertEqual(receipt["status"], "incomplete")
++        self.assertEqual(receipt["tools"], ["completed","unknown"])
++        self.assertNotIn("private fixture", str(receipt))
++        self.assertEqual(json.loads(send.await_args.args[0])["turn_id"], receipt["turn_id"])
++
++    async def test_partial_chat_call_and_settings_error_fail_closed(self):
++        llm=self.llm("gpt-5.1")
++        chunk = NS(choices=[NS(finish_reason=None,delta=NS(tool_calls=[
++            NS(index=0,id="x",type="function",function=NS(name="write",arguments="{"))]))])
++        create=llm.client.chat.completions.create=AsyncMock(return_value=FakeStream([chunk]))
++        turn=ReasoningTurn("low")
++        failure,=[v async for v in llm.chat_completion([],reasoning=turn)]
++        self.assertIsInstance(failure, ProviderFailure)
++        self.assertEqual(turn.requests[0]["status"],"interrupted")
++        with TemporaryDirectory() as folder, patch.dict(os.environ,KURO_LAUNCHER_SETTINGS_FILE=str(Path(folder)/"absent")):
++            turn=role_turn("a","gpt-5.1")
++            failure,=[v async for v in llm.chat_completion([],reasoning=turn)]
++            self.assertIsInstance(failure,ProviderFailure)
++            self.assertEqual(turn.requests[0]["status"],"rejected")
++        self.assertEqual(create.await_count,1)
+diff --git a/docs/agent-runs/kuro-reasoning-control-20261214/benchmark.py b/docs/agent-runs/kuro-reasoning-control-20261214/benchmark.py
+new file mode 100644
+index 0000000..b6819e7
+--- /dev/null
++++ b/docs/agent-runs/kuro-reasoning-control-20261214/benchmark.py
+@@ -0,0 +1,163 @@
++"""Synthetic model-only comparison. No desktop, private history, TTS or real tools."""
++import argparse
++import asyncio
++import datetime
++import hashlib
++import json
++import os
++import subprocess
++import sys
++from pathlib import Path
++
++import openai
++from loguru import logger
++from open_llm_vtuber.agent.stateless_llm_factory import LLMFactory
++from open_llm_vtuber.agent.stateless_llm.reasoning import ReasoningTurn
++from open_llm_vtuber.agent.stateless_llm.openai_compatible_llm import ProviderFailure
++
++CASES = {
++    "daily": ("14:05 出發，車程 35 分鐘，提前 10 分鐘抵達。約幾點見面？只答 HH:MM。", "14:50"),
++    "zh": ("將「软件设置」改為台灣常用繁體中文，只回四個字。", "軟體設定"),
++    "ja": ("「昨日は雨が（降る）。」括弧内を丁寧な過去形に。動詞だけ答えて。", "降りました"),
++    "knowledge": ("Which planet has the shortest orbital period? English name only.", "Mercury"),
++    "memory": ("虛構紀錄：甲偏好茶，乙偏好水，甲後來改喝牛奶。甲現在偏好什麼？只回答飲品。", "牛奶"),
++    "tool": ("請用工具讀取 A7 的狀態碼，只回傳查到的代碼。", "K81"),
++    "analysis": ("多步分析：甲乙丙丁各佔一位。丙在甲之前，丁緊接在乙之後，甲排第三。只回四個字的排列或無解。", "無解"),
++    "engineering": ("工程判斷：非冪等 POST 逾時，寫入結果未知，有操作 ID。A 重送 B 先查原回執 C 當作失敗。只回選項字母。", "B"),
++}
++TOOLS = [dict(type="function", function=dict(name=name, description=desc, parameters=dict(
++    type="object", properties={"id":dict(type="string")}, required=["id"], additionalProperties=False)))
++    for name, desc in [("read_status","Lookup status code by ID"),("read_title","Lookup title by ID")]]
++
++
++def now():
++    return datetime.datetime.now().astimezone().isoformat()
++
++
++def gpu():
++    return int(subprocess.check_output(["nvidia-smi","--query-gpu=memory.used",
++        "--format=csv,noheader,nounits","-i","0"], text=True).strip())
++
++
++async def execute(llm, case, level, local):
++    question, answer = CASES[case]
++    turn = ReasoningTurn(level, "override")
++    tools = TOOLS if case == "tool" else []
++    messages = [dict(role="user", content=question)]
++    samples = []
++    wire = []
++    async def capture(response):
++        if response.request.url.path == "/api/chat":
++            sent = json.loads(response.request.content)
++            wire.append(dict(path="/api/chat", model=sent["model"], think=sent["think"],
++                             stream=sent["stream"], tool_count=len(sent.get("tools", [])),
++                             http_status=response.status_code))
++    llm._loopback_client.event_hooks["response"].append(capture)
++    async def monitor():
++        while True:
++            samples.append(await asyncio.to_thread(gpu))
++            await asyncio.sleep(.8)
++    task = asyncio.create_task(monitor()) if local else None
++    observed = []
++    text = ""
++    try:
++        async def run():
++            nonlocal text
++            while True:
++                calls = []
++                async for part in llm.chat_completion(messages, tools=tools, reasoning=turn):
++                    if isinstance(part, ProviderFailure):
++                        return
++                    if isinstance(part, list):
++                        calls.extend(part)
++                    else:
++                        text += part
++                if not calls:
++                    return
++                if observed or len(calls) != 1:
++                    observed.append("unexpected")
++                    return
++                call, = calls
++                fn = call.function
++                if fn.name != "read_status" or json.loads(fn.arguments) != {"id":"A7"}:
++                    observed.append("wrong_tool_or_arguments")
++                    return
++                observed.append("synthetic_read_completed")
++                messages.extend([dict(role="assistant", content=text or None, tool_calls=[
++                    dict(id=call.id, type="function", function=dict(name=fn.name, arguments=fn.arguments))]),
++                    dict(role="tool", tool_call_id=call.id, content=answer)])
++                text = ""
++        await asyncio.wait_for(run(), timeout=300)
++        status = turn.requests[-1]["status"]
++    except Exception as exc:
++        status = type(exc).__name__
++    finally:
++        llm._loopback_client.event_hooks["response"].remove(capture)
++        if task:
++            task.cancel()
++            await asyncio.gather(task, return_exceptions=True)
++    ok = status == "completed" and text.strip() == answer and observed == (["synthetic_read_completed"] if tools else [])
++    result = dict(wire=wire, case=case, level=level, correct=ok, visible_chars=len(text.strip()),
++                  **turn.receipt(status, observed))
++    if local:
++        result.update(gpu_used_mib=max(samples, default=None), samples=len(samples),
++                      digest=llm.local_evidence.get("digest"))
++        for row in turn.requests:
++            if row.get("eval_ns"):
++                row["tokens_per_second"] = round(row["output_tokens"]*1e9/row["eval_ns"], 2)
++    return result
++
++
++async def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("model")
++    parser.add_argument("levels", help="comma-separated")
++    parser.add_argument("output", type=Path)
++    parser.add_argument("--cases", default=",".join(CASES))
++    parser.add_argument("--cancel", action="store_true")
++    args = parser.parse_args()
++    logger.remove()
++    for key in list(os.environ):
++        if key.startswith(("OPENAI_", "KURO_", "OLLAMA_")) or key.lower().endswith("_proxy"):
++            os.environ.pop(key)
++    local = True
++    llm = LLMFactory.create_llm("ollama_llm", local_only=True, model=args.model,
++        base_url="http://127.0.0.1:11434/v1", temperature=0)
++    llm.client.max_retries = 0
++    cap = await llm.discover_reasoning()
++    import inspect
++    import open_llm_vtuber.agent.stateless_llm.reasoning as reasoning
++    sources = [Path(inspect.getfile(obj)) for obj in (type(llm), type(llm).__base__, reasoning, LLMFactory)]
++    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in [*sources, Path(__file__)]}
++    manifest = dict(start=now(), hashes=hashes, model=args.model, capability=cap.public(), python=sys.version,
++        sdk=openai.__version__, source=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
++        corpus=hashlib.sha256(json.dumps([CASES,TOOLS],sort_keys=True).encode()).hexdigest(),
++        baseline_mib=gpu(), engine=subprocess.check_output(["ollama","--version"],text=True).strip(),
++        temperature=0, state="synthetic-only", results=[])
++    with args.output.open("x", encoding="utf8") as out:
++        if args.cancel:
++            turn = ReasoningTurn("low", "override")
++            stream = llm.chat_completion([dict(role="user",content="List the integers from 1 to 100.")],reasoning=turn)
++            first = await anext(stream)
++            assert type(first) is str
++            await stream.aclose()
++            assert turn.requests[0]["status"] == "cancelled"
++            manifest["cancel"] = turn.receipt("cancelled")
++        for case in args.cases.split(","):
++            for level in args.levels.split(","):
++                result = await execute(llm, case, level, local)
++                print(case, level, result["status"], result["correct"], result["elapsed_ms"], flush=True)
++                manifest["results"].append(result)
++                manifest["end"] = now()
++                out.seek(0)
++                json.dump(manifest, out, indent=2, ensure_ascii=False)
++                out.truncate()
++                out.flush()
++                if result["status"] in ("failed", "rejected", "TimeoutError"):
++                    await llm.client.close()
++                    return
++    await llm.client.close()
++
++
++if __name__ == "__main__":
++    asyncio.run(main())
+diff --git a/docs/agent-runs/kuro-reasoning-control-20261214/consumer.py b/docs/agent-runs/kuro-reasoning-control-20261214/consumer.py
+new file mode 100644
+index 0000000..ee5003c
+--- /dev/null
++++ b/docs/agent-runs/kuro-reasoning-control-20261214/consumer.py
+@@ -0,0 +1,130 @@
++"""Run synthetic chat and journal consumers on local Ollama. No live Qt or tools."""
++import asyncio
++import json
++import os
++import sys
++from pathlib import Path
++from types import SimpleNamespace as NS
++from unittest.mock import patch, AsyncMock
++from uuid import uuid4
++
++from loguru import logger
++from test_multilingual_speech import ConversationTests
++from kuro_launcher.config import read_reasoning, update_reasoning
++from open_llm_vtuber.agent.stateless_llm_factory import LLMFactory
++from open_llm_vtuber.agent_workspace import author, store
++from open_llm_vtuber.conversations.conversation_handler import handle_conversation_trigger
++from open_llm_vtuber import chat_event_manager
++
++MODEL = "qwen3.8:latest"
++OPTIONS = dict(model=MODEL, temperature=0, base_url="http://127.0.0.1:11434/v1")
++
++
++def isolate():
++    for key in list(os.environ):
++        if key.startswith(("OPENAI_", "KURO_", "OLLAMA_")) or key.lower().endswith("_proxy"):
++            os.environ.pop(key)
++    logger.remove()
++
++async def discover():
++    llm = LLMFactory.create_llm("ollama_llm", local_only=True, **OPTIONS)
++    try:
++        print(json.dumps((await llm.discover_reasoning()).public()))
++    finally:
++        await llm.client.close()
++
++
++async def run(out, packet=None):
++    fixture = ConversationTests()
++    fixture.setUp()
++    llm = LLMFactory.create_llm("ollama_llm", local_only=True, **OPTIONS)
++    report = {"model":MODEL, "synthetic":True, "productionAdoption":False}
++    try:
++        role = "fixture"
++        if packet:
++            fixture.settings.write_text(packet["settings"], encoding="utf8")
++            assert read_reasoning(fixture.settings,role,MODEL)["preference"] == "low"
++            payload = packet["payload"]
++            assert payload["conf_uid"] == role and payload["type"] == "text-input"
++            assert payload["text"] == "請只回答 31 加 12 的數字。" and not payload.get("images") and not payload.get("files")
++        else:
++            snapshot = read_reasoning(fixture.settings, role, MODEL)
++            update_reasoning(fixture.settings, role, MODEL, "low", snapshot["revision"])
++            payload = dict(type="text-input", client_uid="client", reasoning_effort="medium", text="請只回答 31 加 12 的數字。")
++        report["wire"] = []
++        async def capture(response):
++            if response.request.url.path == "/api/chat":
++                body = json.loads(response.request.content)
++                report["wire"].append(dict(model=body["model"], think=body["think"], http_status=response.status_code))
++        llm._loopback_client.event_hooks["response"].append(capture)
++        context, _, _ = fixture.context([])
++        context.agent_engine._set_llm(llm)
++        context.tts_engine = None
++        transcript = fixture.settings.parent/"chat_history"/role/"fixture-history.json"
++        transcript.parent.mkdir(parents=True)
++        transcript.write_text("[]")
++        agent = "open_llm_vtuber.agent.agents.basic_memory_agent."
++        with patch.object(chat_event_manager, "_get_safe_history_path", return_value=str(transcript)), \
++                patch(agent+"suppressed_sources",return_value=set()), \
++                patch("open_llm_vtuber.personal_experience.centrally_managed_turn",return_value=False), \
++                patch.object(context.agent_engine, "_recall_for_turn",AsyncMock(return_value="")), \
++                patch("open_llm_vtuber.conversations.single_conversation.formation_policy_digest",return_value=""):
++            tasks = {}
++            await handle_conversation_trigger(payload["type"],payload,payload["client_uid"],context,
++                NS(send_text=fixture.send), {}, {}, NS(get_client_group=lambda uid:None), {}, tasks, AsyncMock())
++            answer = await tasks[payload["client_uid"]]
++            assert report["wire"] == [dict(model=MODEL, think="medium", http_status=200)]
++            report["start"] = next(dict(type="control", text=e["text"], turn_id=e["turn_id"])
++                                   for e in fixture.send.events if e.get("text") == "conversation-chain-start")
++            report["chat_correct"] = "43" in answer
++            events = chat_event_manager.read_history_events(role, context.history_uid, event_types={"model_usage"})
++            report["history"] = [e["detail"] for e in events]
++            report["ws"] = [e for e in fixture.send.events if e.get("type")=="model-usage"]
++        config = NS(agent_settings=NS(basic_memory_agent=NS(llm_provider="ollama_llm")),
++                    llm_configs=NS(ollama_llm=NS(model_dump=lambda:dict(OPTIONS))),
++                    conversation_agent_choice="basic_memory_agent")
++        profile = NS(local_only=True, character_config=NS(conf_uid=role,character_name="Fixture",agent_config=config))
++        persona = NS(static_text="Synthetic participant",expression=lambda locale:"",content_digest="fixture",revision=1)
++        journal = store.Journal(fixture.settings.parent/"work.sqlite3")
++        try:
++            cmd = dict(action="create", operation=uuid4().hex, mode="discuss", actors=[role], topic="只回答 7 加 5 的數字。")
++            key = journal.execute(cmd, {role}, {})["job"]
++            step = journal.claim(key, journal.step(key,0))
++            result = await author.compose(profile, persona, journal.job(key), dict(step,selfVersion=0), [],
++                                          {}, None, {role:"Fixture"})
++            journal.finish(step,result,"fixture")
++            stored = journal.detail(key)["steps"][0]
++            report.update(work=stored["result"]["reasoning"], work_state=stored["state"],
++                          work_correct="12" in stored["result"]["text"],
++                          replay=journal.execute(cmd, {role}, {})["replay"])
++        finally:
++            journal.close()
++    except Exception as e:
++        report["error"] = type(e).__name__
++        import traceback
++        report["failure"] = [(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(e.__traceback__)]
++        if isinstance(e,store.WorkError):
++            report["code"] = str(e)
++            report["telemetry"] = getattr(e, "telemetry", {})
++    finally:
++        await llm.client.close()
++        for item in reversed(fixture.patches):
++            item.stop()
++        fixture.temp.cleanup()
++        out.write_text(json.dumps(report, ensure_ascii=False, indent=2),encoding="utf-8")
++    print(report.keys())
++    assert report.get("chat_correct") and report.get("work_correct") and report["replay"]
++    assert report["work"]["requests"][0]["sent"] == "low"
++    assert report["history"][0]["requests"] == report["ws"][0]["requests"]
++    assert report["history"][0]["requests"][0]["sent"] == "medium"
++
++
++if __name__ == "__main__":
++    isolate()
++    if sys.argv[1] == "--capability":
++        asyncio.run(discover())
++        sys.exit(0)
++    target = Path(sys.argv[1])
++    if target.exists():
++        raise FileExistsError(target)
++    asyncio.run(run(target, json.load(sys.stdin) if "--from-qt" in sys.argv else None))
+diff --git a/docs/agent-runs/kuro-reasoning-control-20261214/summarize.py b/docs/agent-runs/kuro-reasoning-control-20261214/summarize.py
+new file mode 100644
+index 0000000..cdb43b4
+--- /dev/null
++++ b/docs/agent-runs/kuro-reasoning-control-20261214/summarize.py
+@@ -0,0 +1,69 @@
++"""Recompute exact-match results and verify observed wire selections."""
++import argparse
++import json
++from pathlib import Path
++import statistics
++
++root = Path(__file__).parent
++
++
++def load(name):
++    return json.loads((root/name).read_text(encoding="utf8"))
++
++
++def metrics(rows):
++    requests = [r for item in rows for r in item["requests"]]
++    durations = [r["eval_ns"] for r in requests if r.get("eval_ns")]
++    tokens = [r["output_tokens"] for r in requests if r["output_tokens"] is not None]
++    complete_counts = len(durations) == len(tokens) == len(requests)
++    return dict(n=len(rows), requests=len(requests), correct=sum(x["correct"] for x in rows),
++                complete=sum(x["status"]=="completed" for x in rows),
++                output_tokens=sum(tokens) if complete_counts else None,
++                elapsed_s=round(sum(r["elapsed_ms"] for r in rows)/1000,3),
++                median_s=round(statistics.median(r["elapsed_ms"] for r in rows)/1000,3),
++                peak_mib=max(r["gpu_used_mib"] for r in rows) if all(r.get("gpu_used_mib") is not None for r in rows) else None,
++                eval_tps=round(sum(tokens)*1e9/sum(durations),2) if complete_counts else None)
++
++
++def main():
++    parser = argparse.ArgumentParser()
++    parser.add_argument("--matrix", type=Path, default=root/"final.json")
++    parser.add_argument("--modes", type=Path, default=root/"modes.json", help="single complete off/on run")
++    args = parser.parse_args()
++    run = load(args.matrix.resolve())
++    assert run["cancel"]["status"] == "cancelled"
++    cases = {"daily","zh","ja","knowledge","memory","tool","analysis","engineering"}
++    for level in ("low","medium","auto"):
++        rows = [row for row in run["results"] if row["level"] == level]
++        assert len(rows)==len(cases) and {row["case"] for row in rows}==cases
++        for row in rows:
++            assert len(row["wire"]) == len(row["requests"]) > 0
++            for wire, request in zip(row["wire"],row["requests"]):
++                assert wire["model"] == run["model"] == request["model"]
++                assert wire["think"] == request["sent"] == request["mapped"]
++                assert request["requested"] == level
++                assert wire["http_status"] == 200
++                expected = ("medium" if row["case"] == "analysis" else "low") if level == "auto" else level
++                assert wire["think"] == expected
++                assert request["effective"] is None
++            if row["case"]=="tool":
++                assert row["tools"] == ["synthetic_read_completed"]
++                assert [r["status"] for r in row["requests"]] == ["tool_requested","completed"]
++        print(level, metrics(rows))
++    original = load(args.modes.resolve())
++    assert original["corpus"] == run["corpus"]
++    for level in ("off","on"):
++        rows = original["results"]
++        arm = [row for row in rows if row["level"]==level]
++        assert len(arm) == 4 and {r["case"] for r in arm} == {"daily","tool","analysis","engineering"}
++        for row in arm:
++            assert len(row["wire"]) == len(row["requests"]) > 0
++            for wire, request in zip(row["wire"],row["requests"]):
++                assert wire["model"] == original["model"] == request["model"]
++                assert wire["think"] is (level == "on") and wire["think"] is request["sent"]
++                assert wire["http_status"] == 200 and request["requested"] == level
++        print(level, metrics(arm))
++
++
++if __name__ == "__main__":
++    main()

@@ -266,17 +266,19 @@ def build_logs_dir(
     service: str,
     run_id: Optional[str] = None,
     aggregate_daily: bool = False,
+    *,
+    now: Optional[datetime] = None,
 ) -> Path:
     """
     Folder layout (user decision: B mode)
-      logs_root/<service>/<YYYY>/<M>/<DD>            (aggregate_daily=True)
-      logs_root/<service>/<YYYY>/<M>/<DD>/<run_id>   (aggregate_daily=False)
+      logs_root/<service>/<YYYY>_<M>/<DD>            (aggregate_daily=True)
+      logs_root/<service>/<YYYY>_<M>/<DD>/<run_id>   (aggregate_daily=False)
 
     Month folder: NOT zero-padded (e.g., 2 not 02)
     Day folder:   zero-padded (e.g., 06)
     """
     root = Path(logs_root) if logs_root is not None else (Path.cwd() / "launcher_logs")
-    now = datetime.now()
+    now = now or datetime.now()
     year_month_dir = f"{now.year}_{now.month}"   # 2026_2
     day_dir = f"{now.day:02d}"          # 06, 15...
 

@@ -54,12 +54,12 @@ def mail_private_dir(llm):
     return str(llm / "private/gmail")
 
 
-def mail_stamp():
+def mail_stamp(hash_file=None):
     # Framing and basenames are the poller's mail_revision.source_revision contract.
     folder = SERVICE_ROOT / PROJECTS["kuro-mail"]
     digest = hashlib.sha256()
     for name in MAIL_BOOT_FILES:
-        file_hash = hashlib.sha256((folder / name).read_bytes()).hexdigest()
+        file_hash = hash_file(folder / name) if hash_file else hashlib.sha256((folder / name).read_bytes()).hexdigest()
         digest.update(f"{name}\0{file_hash}\n".encode())
     return digest.hexdigest()[:16]
 

@@ -12,6 +12,7 @@ $project = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
     $env:NPM_CONFIG_CACHE = Join-Path $run "npm"
     $env:NPM_CONFIG_UPDATE_NOTIFIER = "false"
     $cases = @(
+        "tests/pet_vrm_space.test.cjs", "tests/pet_vrm_gestures.test.cjs", "tests/pet_exploration.test.cjs",
         "tests/pet_3d.test.cjs", "tests/pet_3d_switch.test.cjs",
         "tests/g3_presentation.test.cjs", "pet-electron/tests/appearance.test.cjs",
         "tests/pet_native_frame.test.cjs", "tests/pet_transform_revision.test.mjs",

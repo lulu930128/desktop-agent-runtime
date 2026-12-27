@@ -4,9 +4,11 @@ import re
 # The generic log has no reason to preserve part of a credential-bearing event.
 # Match assignments (including repr / JSON and environment names), not counts
 # such as input_tokens, ids, request timings, or speech rejection reason codes.
+# Try the variable-length prefix only at a token start. A separator line
+# must not restart that search at every hyphen. Bare -token= still matches.
 _PRIVATE = re.compile(
     r"\bsk-[A-Za-z0-9_-]{12,}|\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}|"
-    r"""(?<!\w)(?:[\w-]+[-_])?(?:api[-_]?key|token|password|passwd|secret|credentials?|"""
+    r"""(?:(?<![\w-])[\w-]+[-_]|(?<!\w))(?:api[-_]?key|token|password|passwd|secret|credentials?|"""
     r"""authorization|cookie|code[-_]?verifier|private[-_]?key|agent_config|llm_configs|"""
     r"""persona_prompt|system_prompt|input_value)["'\\\s]*[=:]|"""
     r"[?&](?:code|state|token|sig|signature|key|credential)=",

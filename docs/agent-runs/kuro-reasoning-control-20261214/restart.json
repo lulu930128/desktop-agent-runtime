@@ -1,0 +1,114 @@
+{
+    "before":  {
+                   "at":  "2026-12-15T08:53:19.3683834+08:00",
+                   "boot":  "58eaeafc70b44a47873b6e9a823b5bdb",
+                   "operation":  "ef7e0637a916426288b33f2d01089998",
+                   "action":  "status",
+                   "result":  "observed",
+                   "phase":  "ready",
+                   "exit":  0,
+                   "state":  "ready",
+                   "visible":  false,
+                   "restartRequired":  true,
+                   "bundle":  "03b26c67d83e0a805dbc2b914e7026bf28e50dd91bc8b84dedd215caf9ae2553",
+                   "adoption":  "pending",
+                   "changed":  [
+                                   "launcher",
+                                   "qtBundle",
+                                   "conversation"
+                               ],
+                   "chat":  {
+                                "connected":  true,
+                                "handshake":  true,
+                                "characterMatch":  true,
+                                "projectMatch":  true
+                            },
+                   "roles":  [
+                                 {
+                                     "id":  "kuro_01",
+                                     "model":  "gpt-6-luna",
+                                     "provider":  "openai_llm",
+                                     "status":  "ready",
+                                     "localOnly":  false
+                                 },
+                                 {
+                                     "id":  "yumi_01",
+                                     "model":  "gpt-6-luna",
+                                     "provider":  "openai_llm",
+                                     "status":  "ready",
+                                     "localOnly":  false
+                                 }
+                             ],
+                   "agents":  [
+                                  {
+                                      "id":  "kuro_01",
+                                      "state":  "idle",
+                                      "working":  0,
+                                      "active":  true,
+                                      "ready":  true
+                                  },
+                                  {
+                                      "id":  "yumi_01",
+                                      "state":  "idle",
+                                      "working":  0,
+                                      "active":  false,
+                                      "ready":  true
+                                  }
+                              ]
+               },
+    "terminal":  {
+                     "at":  "2026-12-15T08:54:05.7616952+08:00",
+                     "boot":  "fe466ceef9184013b69a420b0502e29d",
+                     "operation":  "e3de1d14054e44b69bb2ea7759331647",
+                     "action":  "restart",
+                     "result":  "restarted",
+                     "phase":  "ready",
+                     "exit":  0,
+                     "state":  "ready",
+                     "visible":  true,
+                     "restartRequired":  false,
+                     "bundle":  "1123abe2426befdaf3d26c8cdb66d2f131ca1a382f4a997813c35c461fd05298",
+                     "adoption":  "aligned",
+                     "changed":  [
+
+                                 ],
+                     "chat":  {
+                                  "connected":  true,
+                                  "handshake":  true,
+                                  "characterMatch":  true,
+                                  "projectMatch":  true
+                              },
+                     "roles":  [
+                                   {
+                                       "id":  "kuro_01",
+                                       "model":  "gpt-6-luna",
+                                       "provider":  "openai_llm",
+                                       "status":  "ready",
+                                       "localOnly":  false
+                                   },
+                                   {
+                                       "id":  "yumi_01",
+                                       "model":  "gpt-6-luna",
+                                       "provider":  "openai_llm",
+                                       "status":  "ready",
+                                       "localOnly":  false
+                                   }
+                               ],
+                     "agents":  [
+                                    {
+                                        "id":  "kuro_01",
+                                        "state":  "idle",
+                                        "working":  0,
+                                        "active":  true,
+                                        "ready":  true
+                                    },
+                                    {
+                                        "id":  "yumi_01",
+                                        "state":  "idle",
+                                        "working":  0,
+                                        "active":  false,
+                                        "ready":  true
+                                    }
+                                ]
+                 }
+}

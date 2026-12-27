@@ -1,0 +1,31 @@
+{
+  "status": "ISOLATED_DOM_PASS",
+  "checks": [
+    {
+      "name": "off-record",
+      "passed": true
+    },
+    {
+      "name": "saved",
+      "passed": true
+    },
+    {
+      "name": "paused",
+      "passed": true
+    },
+    {
+      "name": "resumed",
+      "passed": true
+    },
+    {
+      "name": "one wake",
+      "passed": true
+    },
+    {
+      "name": "Yuki independent",
+      "passed": true
+    }
+  ],
+  "productionAdoption": false,
+  "fingerprint": "a81ec857f97ea17e9c0419b8b71bd8fbf28080abe5a50db9fdc17a38036ae02c"
+}

@@ -1,0 +1,27 @@
+{
+  "status": "ISOLATED_DOM_PASS",
+  "checks": [
+    {
+      "name": "off-record",
+      "passed": true
+    },
+    {
+      "name": "model-options",
+      "passed": true
+    },
+    {
+      "name": "role-default",
+      "passed": true
+    },
+    {
+      "name": "one-turn",
+      "passed": true
+    },
+    {
+      "name": "missing-effective",
+      "passed": true
+    }
+  ],
+  "productionAdoption": false,
+  "fingerprint": "1123abe2426befdaf3d26c8cdb66d2f131ca1a382f4a997813c35c461fd05298"
+}

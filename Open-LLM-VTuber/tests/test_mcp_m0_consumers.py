@@ -39,9 +39,8 @@ class ConsumerTests(unittest.IsolatedAsyncioTestCase):
     async def test_one_generic_event_preserves_owner_and_limits(self):
         from unittest.mock import patch
         from open_llm_vtuber.conversations.single_conversation import _store_tool_status_event
-        context=SimpleNamespace(history_uid="h",character_config=SimpleNamespace(conf_uid="fixture"))
-        with patch("open_llm_vtuber.conversations.single_conversation.store_history_event") as store:
-            _store_tool_status_event(context=context,output_item=dict(status="completed",
+        with patch("open_llm_vtuber.conversations.single_conversation.store_history_event_async") as store:
+            await _store_tool_status_event(actor="fixture",history="h",notify=None,output_item=dict(status="completed",
                 tool_name="omi-search::omi_ask",content="preview",source_fields=[{"warnings":"stale"}]),
                 skip_history=False,turn_id="t",project_id="p")
         store.assert_called_once()

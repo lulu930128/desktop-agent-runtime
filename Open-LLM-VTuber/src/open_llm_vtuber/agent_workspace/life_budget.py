@@ -1,9 +1,11 @@
 """One reservation per actual author round. No model settings in actor data."""
 
 import asyncio
+from time import perf_counter_ns
 from uuid import uuid4
 
 import httpx
+from loguru import logger
 
 from . import life, life_time as clock
 from .records import expect
@@ -19,11 +21,11 @@ def totals(j, actor, c, now, reset=0):
     start, end = clock.wall(c, day, "00:00"), clock.tomorrow(c, now)
     total = dict(tokens=0, activeMs=0, spent=0, spentMs=0, externalMs=0, unknown=0, date=str(day), recent=[])
     for row in j.db.execute(
-        """SELECT operation FROM commands WHERE operation GLOB ?
+        """SELECT digest,result FROM commands WHERE operation GLOB ?
                              AND stamp>=? ORDER BY stamp DESC""",
         ("life:use:" + actor + ":*", start),
     ):
-        r = life.load(j, row[0][5:])
+        r = life.verified(row)
         duration = max(0, min(end, r.get("end", r["start"])) - max(start, r["start"]))
         total["externalMs" if r["phase"] == "read" else "activeMs"] += duration
         if r["phase"] != "read":
@@ -132,22 +134,51 @@ async def catalog(profile, *, only_local=False, target=None):
     return items
 
 
-def foreground_busy(desktop, actor):
+def foreground_busy(desktop, actor, *, local=False):
+    return bool(_foreground_turn(desktop, actor, local))
+
+
+def _foreground_turn(desktop, actor, local):
+    """Observe actual turns, including a peer using the same local provider."""
     gateway = getattr(desktop, "gateway", None)
-    if actor in getattr(gateway, "active", {}) or actor in getattr(gateway, "refreshing", ()):
-        return True
     host = desktop.host
+    for peer, active in getattr(gateway, "active", {}).items():
+        if isinstance(active, tuple) and len(active) >= 2:
+            task, receipt = active[:2]
+            if peer == actor or (local and local_lab(receipt.get("settings", {}))):
+                return task if isinstance(task, asyncio.Future) else True
+        elif peer == actor:
+            return True
+    if actor in getattr(gateway, "refreshing", ()):
+        return True
     groups = getattr(host, "chat_group_manager", None)
     tasks = getattr(host, "current_conversation_tasks", {})
     for ids in desktop.channels.values():
-        if actor not in ids:
-            continue
-        uid = ids[actor]
-        group = groups.get_client_group(uid) if groups else None
-        task = tasks.get(group.group_id if group else uid)
-        if task and not task.done():
-            return True
+        for peer, uid in ids.items():
+            if peer != actor:
+                if not local:
+                    continue
+                context = getattr(host, "client_contexts", {}).get(uid)
+                if not getattr(getattr(context, "config", None), "local_only", False):
+                    continue
+            group = groups.get_client_group(uid) if groups else None
+            task = tasks.get(group.group_id if group else uid)
+            if task and not task.done():
+                return task
     return False
+
+
+def round_ready(workspace, session, now, local, position):
+    """Same gate at dispatch and immediately before reserving usage."""
+    limits(workspace.journal, session, now)
+    turn = _foreground_turn(workspace.desktop, session["actor"], local)
+    if turn:
+        # A refresh or transport without a Future still needs a safety wake.
+        watch = getattr(workspace, "watch_turn", None)
+        raise Wait("chat", now if watch and watch(turn) else now + 3000)
+    if local and workspace.local_inference not in (None, position):
+        # _retire always wakes the scheduler, including on cancellation.
+        raise Wait("local_inference", now)
 
 
 class Session:
@@ -172,6 +203,24 @@ class Session:
         )
 
     async def resolve(self, profile):
+        from .store import stamp
+
+        start = stamp()
+        tick = perf_counter_ns()
+        try:
+            return await self._resolve(profile)
+        finally:
+            # Preserve preceding tool work, but never bill catalog/probe latency
+            # as active author time, including an unsuccessful availability check.
+            end = stamp()
+            if end > start:
+                with self.j.write():
+                    interval(self.j, self.step, start)
+                    life.put(self.j, "elapsed:" + self.step["attempt"], {"end": end})
+            logger.trace("life probe actor={} local={} us={}", self.actor,
+                         local_lab(self.c), (perf_counter_ns() - tick) // 1000)
+
+    async def _resolve(self, profile):
         from . import local_choices
         from .store import stamp
 
@@ -218,7 +267,6 @@ class Session:
         from .store import stamp
 
         j, actor, now = self.j, self.actor, stamp()
-        desktop = self.workspace.desktop
         with j.write():
             interval(j, self.step, now)
         with j.write():
@@ -232,9 +280,7 @@ class Session:
             )
             if j.job(self.key)["state"] == "paused":
                 raise Wait("paused", now)
-            limits(j, s, now)
-            if foreground_busy(desktop, actor):
-                raise Wait("chat", now + 3000)
+            round_ready(self.workspace, s, now, local_lab(self.c), (self.key, self.step["seq"]))
             profile = self.workspace.configurations()[actor]
             expect(not profile.local_only or self.item["provider"] == "ollama", "model_unavailable")
             rid = uuid4().hex

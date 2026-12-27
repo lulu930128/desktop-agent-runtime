@@ -1,5 +1,6 @@
 """History is deleted only by the transcript owner. Folders remain Qt-owned."""
 import asyncio
+import json
 from pathlib import Path
 from .. import history_lifecycle
 
@@ -51,19 +52,24 @@ def _delete(gateway, actor, payload, request, *, recover=False):
     store = gateway.store
     db = store.db
     intent = store.erasing(request)
+    fresh = intent is None
     if not intent:
         check_history(actor, history)
     path = Path(chat_history_manager._get_safe_history_path(actor, history))
-    history_lifecycle.recover(path.parent)
-    if recover and path.exists():
-        return
+    if not path.parent.is_dir():
+        raise WorkError("HISTORY_UNAVAILABLE")
+    with history_lifecycle.locked(path):
+        if recover and path.exists():
+            return
+        if not intent:
+            check_history(actor, history)
+            source = pack(history_lifecycle._signature(path))
     folders = _folders(gateway, actor, {"action": "list"})
     if not intent:
         expect(store.bindings(actor).get(history, "") == project, "CONFLICT")
         expect(not db.execute("""SELECT 1 FROM requests WHERE actor=? AND op IN ('ai.send','ai.stop')
                AND state IN ('unknown','pending') AND (history=? OR json_extract(result,'$.history')=?)""",
                (actor,history,history)).fetchone(), "BUSY")
-        source = pack(history_lifecycle._signature(path))
         db.execute("INSERT INTO erasures VALUES(?,?,?,?,?,'prepared')",
                    (request, actor, history, project, source))
         intent = store.erasing(request)
@@ -71,13 +77,23 @@ def _delete(gateway, actor, payload, request, *, recover=False):
     if intent["phase"] == "prepared":
         expect(store.bindings(actor).get(history, "") == project, "CONFLICT")
         if path.exists():
-            expect(pack(history_lifecycle._signature(path)) == intent["source"], "CONFLICT")
-            if not chat_history_manager.delete_history(actor, history):
-                if path.is_file():
-                    db.execute("DELETE FROM erasures WHERE id=?", (request,))
+            try:
+                deleted = chat_history_manager.delete_history(
+                    actor, history, expected_source=json.loads(intent["source"]))
+            except chat_history_manager.HistoryChanged:
+                # Only a fresh preparation proves that this request never
+                # crossed the commit point. Keep uncertain retries fenced.
+                if fresh:
+                    db.execute("DELETE FROM erasures WHERE id=? AND phase='prepared' AND source=?",
+                               (request, intent["source"]))
+                raise WorkError("CONFLICT") from None
+            if not deleted:
+                with history_lifecycle.locked(path):
+                    if fresh and path.is_file() and pack(history_lifecycle._signature(path)) == intent["source"]:
+                        db.execute("DELETE FROM erasures WHERE id=? AND phase='prepared'", (request,))
                 raise WorkError("UNKNOWN")
-        history_lifecycle.recover(path.parent)
-        expect(not path.exists() and not path.with_suffix(".events.jsonl").exists(), "CONFLICT")
+        with history_lifecycle.locked(path):
+            expect(not path.exists() and not path.with_suffix(".events.jsonl").exists(), "CONFLICT")
         chat_history_manager.reconcile_deleted(actor, path)
         with db:
             db.execute("BEGIN IMMEDIATE")

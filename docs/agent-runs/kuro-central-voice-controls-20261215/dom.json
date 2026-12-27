@@ -1,0 +1,75 @@
+{
+  "status": "ISOLATED_DOM_PASS",
+  "checks": [
+    {
+      "name": "signed-source-pin",
+      "passed": true
+    },
+    {
+      "name": "default-values",
+      "passed": true
+    },
+    {
+      "name": "three-policies",
+      "passed": true
+    },
+    {
+      "name": "locale-capability-truth",
+      "passed": true
+    },
+    {
+      "name": "separate-Core-proactiveVoice",
+      "passed": true
+    },
+    {
+      "name": "polling-keeps-draft",
+      "passed": true
+    },
+    {
+      "name": "real-Launcher-YAML-roundtrip",
+      "passed": true
+    },
+    {
+      "name": "navigation-retains-values",
+      "passed": true
+    },
+    {
+      "name": "reload-reads-owner",
+      "passed": true
+    },
+    {
+      "name": "no-input-language-control",
+      "passed": true
+    },
+    {
+      "name": "private-web-profile",
+      "passed": true
+    },
+    {
+      "name": "voice-fields",
+      "passed": true
+    },
+    {
+      "name": "legacy-not-pinned",
+      "passed": true
+    },
+    {
+      "name": "draft-preview",
+      "passed": true
+    },
+    {
+      "name": "actual-seed",
+      "passed": true
+    },
+    {
+      "name": "voice-sparse-save",
+      "passed": true
+    },
+    {
+      "name": "central-defaults",
+      "passed": true
+    }
+  ],
+  "productionAdoption": false,
+  "fingerprint": "13843a0ddfcc49e5dca83f34c0620c4b5b571c10b747c1ef18548fcab9f7261b"
+}

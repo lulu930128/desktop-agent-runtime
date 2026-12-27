@@ -7,7 +7,6 @@ from . import history_lifecycle as lifecycle
 from functools import wraps
 from pathlib import Path
 import tempfile
-from .character_memory_repository import store_lock
 import uuid
 from datetime import datetime
 from typing import Literal, List, TypedDict, Optional
@@ -148,9 +147,7 @@ def _indexed_change(operation):
             return operation(conf_uid, history_uid, *args, **kwargs)
         path = Path(_get_safe_history_path(conf_uid, history_uid))
         path.parent.mkdir(parents=True, exist_ok=True)
-        lifecycle.recover(path.parent)
-        with store_lock(path,wait=True):
-            transcript.recover_locked(path)
+        with lifecycle.locked(path):
             pending = path.parent / ".index-pending"
             pending.mkdir(exist_ok=True)
             (pending / path.name).touch()
@@ -391,9 +388,12 @@ def read_memory_source(root: Path, actor: str, history: str, turn: str):
             pass  # The canonical original path is still independently readable.
     for uid in dict.fromkeys(candidates):
         path = root / _get_safe_history_path(actor,uid)
-        if path.is_file():
-            current = transcript.recent(path, human_turn=turn)
-            rows = [current] if current else transcript.read_rows(path)
+        if path.parent.is_dir():
+            with lifecycle.locked(path):
+                if not path.is_file():
+                    continue
+                current = transcript.recent(path, human_turn=turn)
+                rows = [current] if current else json.loads(path.read_bytes())
             for row in rows:
                 if row.get("role") in {"human","user"} and row.get("turn_id")==turn:
                     return {"history":uid,"observed_at":row.get("timestamp",""),"project_id":row.get("project_id",""),
@@ -402,17 +402,22 @@ def read_memory_source(root: Path, actor: str, history: str, turn: str):
     return None
 
 
+def _listing(path):
+    with lifecycle.locked(path):
+        return transcript.recent(path, listing=True) or json.loads(path.read_bytes())
+
+
 def get_metadata(conf_uid: str, history_uid: str) -> dict:
     """Get metadata from history file"""
     if not conf_uid or not history_uid:
         return {}
 
     filepath = _get_safe_history_path(conf_uid, history_uid)
-    if not os.path.exists(filepath):
+    if not Path(filepath).parent.is_dir():
         return {}
 
     try:
-        history_data = transcript.recent(Path(filepath), listing=True) or transcript.read_rows(filepath)
+        history_data = _listing(Path(filepath))
         if history_data and history_data[0]["role"] == "metadata":
             return history_data[0]
     except Exception as e:
@@ -481,16 +486,10 @@ def get_history(conf_uid: str, history_uid: str, *, strict: bool = False) -> Lis
         return []
 
     filepath = _get_safe_history_path(conf_uid, history_uid)
-    lifecycle.recover(Path(filepath).parent)
-
-    if not os.path.exists(filepath):
-        if strict:
-            raise FileNotFoundError("History is unavailable")
-        logger.warning(f"History file not found: {filepath}")
-        return []
-
     try:
         return [msg for msg in transcript.read_rows(filepath) if msg["role"] != "metadata"]
+    except lifecycle.MissingHistorySource:
+        raise
     except Exception:
         if strict:
             raise
@@ -502,61 +501,66 @@ def get_history_timeline(conf_uid: str, history_uid: str, *, limit: int = 120, s
     from .chat_event_manager import read_history_events
 
     try:
-        rows = transcript.recent(Path(_get_safe_history_path(conf_uid, history_uid)), limit=limit)
-    except FileNotFoundError:
-        rows = None
-    if rows is None:
-        rows = [dict(message) for message in get_history(conf_uid, history_uid, strict=strict)
-                if message.get("role") not in {"metadata", "system"}]
-    events = read_history_events(conf_uid, history_uid, limit=limit, strict=strict)
+        path = Path(_get_safe_history_path(conf_uid, history_uid))
+        with lifecycle.locked(path):
+            rows = transcript.recent(path, limit=limit) if limit is not None else None
+            if rows is None:
+                rows = [row for row in json.loads(path.read_bytes())
+                        if row.get("role") not in {"metadata", "system"}]
+            events = read_history_events(conf_uid, history_uid, limit=limit, strict=strict, locked=True)
+    except lifecycle.MissingHistorySource:
+        raise
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return []
     return _timeline(rows, events, limit)
 
 
-def _timeline(rows, events, limit):
-    for event in events:
-        title = str(event.get("title") or event.get("type") or "事件")
-        state = str(event.get("status") or "")
-        summary = str(event.get("summary") or "")
-        rows.append({"role": "event", "timestamp": event.get("timestamp", ""),
-                     "content": f"{title} · {state}\n{summary}".strip(), "event": event})
+def _event_row(event):
+    title = str(event.get("title") or event.get("type") or "事件")
+    state = str(event.get("status") or "")
+    summary = str(event.get("summary") or "")
+    return {"role": "event", "timestamp": event.get("timestamp", ""),
+            "content": f"{title} · {state}\n{summary}".strip(), "event": event}
 
+
+def _timeline(rows, events, limit):
+    rows.extend(_event_row(event) for event in events)
     rows.sort(key=transcript.order)
     return rows if limit is None else rows[-max(1, min(limit, 500)):]
 
 
+def history_selection_payload(conf_uid, history_uid):
+    """One recovered snapshot for clients requiring messages and unabridged events."""
+    from .chat_event_manager import read_history_events
+    try:
+        path = Path(_get_safe_history_path(conf_uid, history_uid))
+    except ValueError as exc:
+        raise FileNotFoundError("history_not_found_for_profile") from exc
+    if path.stem != history_uid or path.is_symlink() or not path.parent.is_dir():
+        raise FileNotFoundError("history_not_found_for_profile")
+    with lifecycle.locked(path):
+        if not path.is_file() or path.name not in os.listdir(path.parent):
+            raise FileNotFoundError("history_not_found_for_profile")
+        raw = path.read_bytes()
+        events = read_history_events(conf_uid, history_uid, limit=120, strict=True, locked=True)
+    rows = json.loads(raw)
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and "role" in row for row in rows):
+        raise ValueError("Invalid history source")
+    messages = [row for row in rows if row["role"] not in {"metadata", "system"}]
+    meta = rows[0] if rows and rows[0]["role"] == "metadata" else {}
+    return dict(messages=messages, events=events, timeline=_timeline(messages.copy(), events, 120),
+                timeline_limit=120, title=meta.get("title", ""))
+
+
 def get_history_page(conf_uid: str, history_uid: str, *, page: int, revision: str, query: str):
     """Local, explicit access to older entries. Index 0 is the newest page."""
-    from hashlib import sha256
-    from .chat_event_manager import read_history_events
+    from .conversation_history_index import _CONVERSATION_HISTORY_INDEX
 
     if type(page) is not int or page < -1 or not isinstance(revision, str) or not isinstance(query, str):
         raise ValueError("Invalid history page")
-    path = Path(_get_safe_history_path(conf_uid, history_uid))
-    events_path = path.with_suffix(".events.jsonl")
-    lifecycle.recover(path.parent)
-    with store_lock(path, wait=True):
-        transcript.recover_locked(path)
-        versions = (transcript.stamp(path.stat()),
-                    transcript.stamp(events_path.stat()) if events_path.is_file() else None)
-        digest = sha256(repr((conf_uid, history_uid, versions)).encode()).hexdigest()
-        if revision and revision != digest:
-            return {"changed": True}
-        raw = path.read_bytes()
-        events = read_history_events(conf_uid, history_uid, limit=None, strict=True, locked=True)
-    rows = _timeline([row for row in json.loads(raw) if row.get("role") not in {"metadata", "system"}],
-                     events, None)
-    size = 120
-    needle = query.strip().casefold()
-    matches = [i for i, row in enumerate(rows) if not needle or needle in str(row.get("content", "")).casefold()]
-    last = max(0, (len(matches) - 1) // size)
-    page = last if page == -1 else min(last, page)
-    end = len(matches) - page * size
-    start = max(0, end - size)
-    return dict(revision=digest, page=page, last=last, total=len(matches),
-                start=start+1 if matches else 0, end=end,
-                rows=[dict(role=rows[i].get("role"), timestamp=rows[i].get("timestamp"),
-                           content=rows[i].get("content", ""), number=i+1,
-                           contextPage=(len(rows)-1-i)//size) for i in matches[start:end]])
+    return _CONVERSATION_HISTORY_INDEX.read_page(conf_uid, history_uid, page, revision, query)
 
 
 def prepare_desktop_selection(conf_uid, history_uid, prepare_memory):
@@ -567,15 +571,11 @@ def prepare_desktop_selection(conf_uid, history_uid, prepare_memory):
     """
     from .chat_event_manager import read_history_events
     path = Path(_get_safe_history_path(conf_uid, history_uid))
-    lifecycle.recover(path.parent)
-    if path.is_symlink() or not path.is_file() or path.name not in os.listdir(path.parent):
+    if not path.parent.is_dir() or path.is_symlink():
         raise FileNotFoundError("history_not_found_for_profile")
-    if prepare_memory is None:
-        return (dict(timeline=get_history_timeline(conf_uid, history_uid, strict=True),
-                     title=get_metadata(conf_uid, history_uid).get("title", "")), None)
-
-    with store_lock(path, wait=True):
-        transcript.recover_locked(path)
+    with lifecycle.locked(path):
+        if not path.is_file() or path.name not in os.listdir(path.parent):
+            raise FileNotFoundError("history_not_found_for_profile")
         info = path.stat()
         raw = path.read_bytes()
         messages = json.loads(raw)
@@ -583,6 +583,9 @@ def prepare_desktop_selection(conf_uid, history_uid, prepare_memory):
             raise ValueError("Invalid history source")
         cursor = transcript.Cursor(path, info, raw, messages)
         events = read_history_events(conf_uid, history_uid, limit=120, strict=True, locked=True)
+        if prepare_memory is None:
+            visible = [row for _, _, row in cursor.visible[-120:]]
+            return dict(timeline=_timeline(visible, events, 120), title=cursor.meta.get("title", "")), None
         metadata = _ensure_metadata_entry([dict(cursor.meta)] if cursor.meta else [])
         metadata["last_opened_at"] = _now_iso()
         pending = path.parent / ".index-pending"
@@ -609,19 +612,26 @@ def reconcile_deleted(actor, path):
             marker.unlink(missing_ok=True)
 
 
-def delete_history_path(path: Path) -> int:
+class HistoryChanged(RuntimeError):
+    """The prepared erasure no longer describes the recovered transcript."""
+
+
+def delete_history_path(path: Path, *, expected_source=None) -> int:
     """Remove the paired transcript and events and invalidate derived recall under the same lock."""
     if not path.parent.is_dir():
         return 0
     with lifecycle.changing(path):
+        if expected_source is not None and lifecycle._signature(path) != expected_source:
+            raise HistoryChanged("History changed since preparation")
         return lifecycle.commit(path, None, _write_history)
 
 
-def delete_history(conf_uid: str, history_uid: str) -> bool:
+def delete_history(conf_uid: str, history_uid: str, *, expected_source=None) -> bool:
     if not conf_uid or not history_uid:
         return False
     try:
-        return bool(delete_history_path(Path(_get_safe_history_path(conf_uid,history_uid))))
+        return bool(delete_history_path(Path(_get_safe_history_path(conf_uid,history_uid)),
+                                        expected_source=expected_source))
     except (OSError,ValueError):
         logger.error("Failed to delete history; details omitted.")
         return False
@@ -684,7 +694,7 @@ def _history_list(conf_uid: str, *, strict: bool, resume_keys=None) -> List[dict
             filepath = os.path.join(conf_dir, filename)
 
             try:
-                messages = transcript.recent(Path(filepath), listing=True) or transcript.read_rows(filepath)
+                messages = _listing(Path(filepath))
                 if resume_keys is not None:
                     resume_keys[history_uid] = _resume_key(messages, history_uid)
                 metadata = _ensure_metadata_entry(messages)
@@ -823,8 +833,7 @@ def rename_history_file(
     new_filepath = _get_safe_history_path(conf_uid, new_history_uid)
 
     try:
-        lifecycle.recover(Path(old_filepath).parent)
-        if os.path.exists(old_filepath):
+        if Path(old_filepath).parent.is_dir():
             with lifecycle.changing(Path(old_filepath), Path(new_filepath)):
                 directory = Path(old_filepath).parent
                 new_events = Path(new_filepath).with_suffix(".events.jsonl")
