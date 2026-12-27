@@ -435,6 +435,22 @@ class WebWorkspaceTests(IsolatedAsyncioTestCase):
         self.assertFalse(self.g.store.turns("kuro", history))
         self.assertEqual(len(self.calls), 1)
 
+    async def test_qt_replay_preserves_original_project(self):
+        for actor, client in (("kuro","qt"), ("yuki","peer")):
+            uid = chat_history_manager.create_new_history(actor)
+            self.g.store.bind(actor,uid,"fixture-project")
+            other = chat_history_manager.create_new_history(actor)
+            ctx = self.host.client_contexts[client]
+            body = dict(self.host._history_identity(ctx), client_uid=client, confirmed=True,
+                        type="delete-history", history_uid=uid, expected_history_uid=ctx.history_uid or "",
+                        request_id=fixture.uid())
+            ws = fixture.Socket()
+            for target in (uid,uid,other):
+                self.host._history_replies.clear()
+                await self.host._handle_fenced_history(ws,client,dict(body,history_uid=target))
+                self.assertEqual(bool(ws.events[-1].get("success")), target==uid)
+            self.assertIn(other,[x["uid"] for x in chat_history_manager.get_history_list(actor)])
+
     async def test_erasure_resume_after_unlink(self):
         for actor in ("kuro", "yuki"):
             history = chat_history_manager.create_new_history(actor)

@@ -81,15 +81,19 @@ def _delete(gateway, actor, payload, request, *, recover=False):
             db.execute("DELETE FROM bindings WHERE actor=? AND history=?", (actor, history))
             db.execute("DELETE FROM preferences WHERE key=?", (pack(gateway.keys(actor, history)["conversation"]),))
             db.execute("""UPDATE requests SET result=NULL,state='deleted' WHERE actor=? AND
-                       (history=? OR json_extract(result,'$.history')=?) AND id<>?""",
+                       op IN ('ai.send','ai.stop') AND state NOT IN ('unknown','pending')
+                       AND (history=? OR json_extract(result,'$.history')=?) AND id<>?""",
                        (actor, history, history, request))
             db.execute("UPDATE erasures SET phase='folders' WHERE id=?", (request,))
     expect(not path.exists(), "CONFLICT")
-    result = dict(ok=True, actor=actor, history=history, deleted=True)
+    result = dict(ok=True, actor=actor, history=history, deleted=True, project=project)
     if history in folders["assignments"]:
         try:
             _folders(gateway, actor, dict(action="move", revision=folders["revision"], historyUid=history, folderId=""))
         except Exception:
+            wake = getattr(gateway.desktop.workspace, "wake", None)
+            if wake and not recover:
+                wake.set()
             return dict(result, folderError="FOLDER_CLEANUP_UNCONFIRMED")
     with db:
         db.execute("BEGIN IMMEDIATE")

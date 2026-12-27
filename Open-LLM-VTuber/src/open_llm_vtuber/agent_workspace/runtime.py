@@ -285,6 +285,10 @@ class Workspace:
         try:
             while not self.failure and not self.stopping:
                 self.wake.clear()
+                gateway = getattr(self.desktop, "gateway", None)
+                if gateway is not None and gateway.store.db.execute("SELECT 1 FROM erasures").fetchone():
+                    from .web_archive import resume_links
+                    resume_links(gateway)
                 as_of = stamp()
                 deadlines = []
                 for key in self.journal.ready(as_of):

@@ -270,6 +270,12 @@ class WebSocketHandler:
                     prior = gateway.store.erasing(operation_id)
                     if prior:
                         project = prior["project"]
+                    else:
+                        saved = gateway.store.db.execute(
+                            "SELECT result FROM requests WHERE id=? AND actor=? AND op='ai.archiveWrite' AND state='done'",
+                            (operation_id, actor)).fetchone()
+                        if saved:
+                            project = json.loads(saved[0]).get("project", project)
                     result = await gateway.call(dict(op="ai.archiveWrite", id=operation_id,
                         args=dict(actor=actor, action="deleteHistory",
                                   payload=dict(history=uid, confirmed=True, project=project))), local=True)
