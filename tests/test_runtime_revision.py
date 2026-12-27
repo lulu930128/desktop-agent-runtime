@@ -82,7 +82,7 @@ class RuntimeRevisionTests(unittest.TestCase):
 
     def test_enabled_model_replacement_and_explicit_disable(self):
         previous = inventory(self.root)
-        folder = "Open-LLM-VTuber/cache/companion-e8f8c211/"
+        folder = "Open-LLM-VTuber/models/retrieval/companion-e8f8c211/"
         self.write(folder + "tokenizer.json", "{}")
         self.assertEqual(previous, inventory(self.root))
         model = self.write(folder + "model_quint8_avx2.onnx", "a" * (1024 * 1024))

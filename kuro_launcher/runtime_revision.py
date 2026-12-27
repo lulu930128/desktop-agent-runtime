@@ -217,7 +217,7 @@ def _group(root, owner, mcp_mode=None):
     if owner == "retrieval":
         env = {k: os.environ[k] for k in PROFILES if k in os.environ}
         configure_memory_profiles(env, root / "Open-LLM-VTuber")
-        entries = {key + "/" + name: Path(env[key]) / name
+        entries = {key + "/" + str(Path(env[key]).resolve()) + "/" + name: Path(env[key]) / name
                    for key in PROFILES if env.get(key) for name in FILES}
     else:
         entries = {p.relative_to(root).as_posix(): p for p in _inputs(root, owner)}

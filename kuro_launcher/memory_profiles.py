@@ -12,7 +12,7 @@ FILES = ("model_quint8_avx2.onnx", "tokenizer.json")
 
 
 def configure_memory_profiles(env, open_llm_dir: Path):
-    root = Path(open_llm_dir) / "cache"
+    root = Path(open_llm_dir) / "models" / "retrieval"
     for key, name in PROFILES.items():
         if key in env:
             continue

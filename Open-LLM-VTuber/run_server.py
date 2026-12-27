@@ -1,6 +1,5 @@
 import os
 import sys
-import atexit
 import asyncio
 import argparse
 import subprocess
@@ -144,8 +143,6 @@ def run(console_log_level: str):
         upgrade_manager.sync_user_config()
     except Exception as e:
         logger.error("Error syncing user config ({})", type(e).__name__)
-
-    atexit.register(WebSocketServer.clean_cache)
 
     # Load configurations from yaml file
     config: Config = validate_config(read_yaml("conf.yaml"))

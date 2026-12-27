@@ -21,7 +21,7 @@ from open_llm_vtuber.memory_formation import configure_policy
 from open_llm_vtuber.memory_maintenance import backfill, backup, restore
 
 ROOT = Path(__file__).resolve().parents[2]
-MODEL = ROOT / "Open-LLM-VTuber/cache/companion-e8f8c211"
+MODEL = ROOT / "Open-LLM-VTuber/models/retrieval/companion-e8f8c211"
 
 
 class Companion(unittest.TestCase):

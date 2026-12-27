@@ -7,7 +7,6 @@ It uses FastAPI for the server and Starlette for static file serving.
 """
 
 import os
-import shutil
 
 from fastapi import FastAPI
 from starlette.middleware.cors import CORSMiddleware
@@ -68,7 +67,6 @@ class WebSocketServer:
 
     Notes:
         - If default_context_cache is omitted, call `await initialize()` to load service context cache.
-        - Use `clean_cache()` to clear and recreate the local cache directory.
     """
 
     def __init__(self, config: Config, default_context_cache: ServiceContext = None):
@@ -153,11 +151,3 @@ class WebSocketServer:
         """Asynchronously load the service context from config.
         Calling this function is needed if default_context_cache was not provided to the constructor."""
         await self.default_context_cache.load_from_config(self.config)
-
-    @staticmethod
-    def clean_cache():
-        """Clean the cache directory by removing and recreating it."""
-        cache_dir = "cache"
-        if os.path.exists(cache_dir):
-            shutil.rmtree(cache_dir)
-            os.makedirs(cache_dir)
