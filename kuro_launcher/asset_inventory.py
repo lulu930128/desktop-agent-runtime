@@ -46,9 +46,12 @@ def inventory(scopes, *, previous=None, loaded=(), rollback=()):
         while pending:
             path=pending.pop()
             try:
-                info=path.lstat()
+                native=path
+                if os.name=="nt" and len(str(path))>=248 and len(path.drive)==2:
+                    native=Path("\\\\?\\"+str(path))
+                info=native.lstat()
                 if (getattr(info,"st_file_attributes",0)&stat.FILE_ATTRIBUTE_REPARSE_POINT
-                        or path.is_symlink() or (path==root and path.resolve()!=root)):
+                        or native.is_symlink() or (path==root and path.resolve()!=root)):
                     gaps.append((str(path),"redirect"))
                     continue
                 key=(info.st_dev,info.st_ino)
@@ -56,13 +59,13 @@ def inventory(scopes, *, previous=None, loaded=(), rollback=()):
                     gaps.append((str(path),"duplicate"))
                     continue
                 seen.add(key)
-                if path.is_dir():
-                    pending.extend(path.iterdir())
+                if stat.S_ISDIR(info.st_mode):
+                    pending.extend(path / name for name in os.listdir(native))
                     continue
                 if not stat.S_ISREG(info.st_mode):
                     gaps.append((str(path),"special"))
                     continue
-                size=allocated(path,info)
+                size=allocated(native,info)
                 if size is None:
                     gaps.append((str(path),"allocation_unknown"))
                 version=[*key,info.st_size,info.st_mtime_ns]
@@ -82,7 +85,10 @@ def inventory(scopes, *, previous=None, loaded=(), rollback=()):
                 group["count"]+=1
                 if action=="review":
                     group["review"]+=1
-                if path.name.endswith(".pending") or any(x.startswith(".pending-") or x in {".index-pending",".append-pending",".formation-pending"} for x in path.parts):
+                queued = path.suffix == ".json" and any(
+                    x in {".index-pending",".append-pending",".formation-pending"} for x in path.parts)
+                if path.suffix != ".lock" and (path.name.endswith(".pending") or queued
+                        or any(x.startswith(".pending-") for x in path.parts)):
                     group["pending"]+=1
                 group["bytes"]+=info.st_size
                 group["allocated"]+=size or 0

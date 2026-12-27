@@ -31,6 +31,9 @@ class Assets(TestCase):
             directory=root/"history"
             directory.mkdir()
             (directory/"owner.pending").write_bytes(b"pending")
+            for parent in (".formation-pending",".formation-pending/experience",".append-pending",".index-pending"):
+                (directory/parent).mkdir()
+                (directory/parent/"marker.json.lock").write_bytes(b"0")
             cfg=SimpleNamespace(root=root,logs_dir=root/"logs",config_path=root/"settings")
             with patch("kuro_launcher.config.agent_spaces_root",return_value=root),patch(
                     "kuro_launcher.asset_inventory.scopes",return_value={"history":directory}):
