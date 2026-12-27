@@ -138,3 +138,61 @@ class Receipts:
 
     def put(self, key, value):
         self.db.execute("INSERT OR REPLACE INTO preferences VALUES(?,?)", (pack(key), pack(value)))
+
+
+def observation_plan(db, actors, references=()):
+    """Fail closed on unknown result shapes, fault evidence or control traffic."""
+    from collections import Counter
+    from uuid import UUID
+    counts, candidates, latest = Counter(), {}, set()
+    references = set(references)
+    for table, cols in (("requests", "id,result"), ("preferences", "key,value")):
+        for key, data in db.execute(f"SELECT {cols} FROM {table}"):
+            references.update(re.findall(r"[0-9a-f-]{36}", data or ""))
+            if table == "preferences":
+                references.update(re.findall(r"[0-9a-f-]{36}", key))
+    rows = db.execute("""SELECT id,signature,actor,history,state,result,updated FROM requests
+                         WHERE op='ai.deviceAck' ORDER BY updated DESC,rowid DESC""")
+    for key, signature, actor, history, state, raw, updated in rows:
+        try:
+            result = json.loads(raw)
+            device = result["device"]
+            actual = device["actual"]
+            stamp = datetime.fromisoformat(updated)
+            valid = (actor in actors and str(UUID(key, version=4)) == key
+                     and re.fullmatch("[0-9a-f]{64}", signature)
+                     and stamp.tzinfo and history == "" and state == "done"
+                     and set(result) == {"device"} and device["id"] == "desktop"
+                     and set(device) <= {"id","actual","desired","request","online","error","state"}
+                     and device["request"] == "" and device["desired"] is None
+                     and isinstance(actual, dict))
+            if not valid:
+                reason = "unknown"
+            elif device.get("error") or device["state"] == "offline":
+                reason = "fault"
+            elif (device["state"] != "idle" or device["online"] is not True or not actual
+                  or actual.get("appearance",{}).get("agentId") != actor
+                  or actual["appearance"].get("scope") != "actor"):
+                reason = "unverified"
+            elif actor not in latest:
+                latest.add(actor)
+                reason = "latest"
+            elif key in references:
+                reason = "referenced"
+            else:
+                reason = "eligible"
+                candidates[key] = digest([signature, actor, history, state, raw, updated])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            reason = "unknown"
+        counts[reason] += 1
+    return dict(counts=dict(counts), candidates=candidates)
+
+
+def retire_observations(db, actors, approved, references=()):
+    """Offline receipt owner. One transaction, original IDs and exact versions only."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        current = observation_plan(db, actors, references)["candidates"]
+        remove = [(key,) for key, value in current.items() if approved.get(key) == value]
+        db.executemany("DELETE FROM requests WHERE id=? AND op='ai.deviceAck'", remove)
+        return len(remove)

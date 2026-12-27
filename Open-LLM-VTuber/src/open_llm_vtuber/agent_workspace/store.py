@@ -711,3 +711,19 @@ class Journal:
             traits = decode(row["traits"])
             source = row["job"]
         return dict(ok=True, version=self._grow(actor, base, traits, "由使用者還原", source, version))
+
+
+def journal_inventory(db):
+    validate_database(db, full=True)
+    links = {"steps":"job","events":"job","growth":"job","evidence":"firstJob",
+             "parent":"parent","successor":"nextJob","series":"series"}
+    orphans = {}
+    for name, field in links.items():
+        source = "jobs" if name in {"parent","successor","series"} else name
+        orphans[name] = db.execute(f"""SELECT count(*) FROM {source} s WHERE s.{field} IS NOT NULL
+            AND s.{field}<>'' AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.id=s.{field})""").fetchone()[0]
+    orphans["eventStep"] = db.execute("""SELECT count(*) FROM events e WHERE step IS NOT NULL AND NOT EXISTS
+        (SELECT 1 FROM steps s WHERE s.job=e.job AND s.seq=e.step)""").fetchone()[0]
+    return dict(orphans=orphans, states=dict(db.execute("SELECT state,count(*) FROM jobs GROUP BY state")),
+                nextDue=db.execute("SELECT min(due) FROM jobs WHERE state='queued'").fetchone()[0],
+                life=db.execute("SELECT count(*) FROM commands WHERE operation LIKE 'life%'").fetchone()[0])
