@@ -435,6 +435,24 @@ class WebWorkspaceTests(IsolatedAsyncioTestCase):
         self.assertFalse(self.g.store.turns("kuro", history))
         self.assertEqual(len(self.calls), 1)
 
+    async def test_erasure_resume_after_unlink(self):
+        for actor in ("kuro", "yuki"):
+            history = chat_history_manager.create_new_history(actor)
+            stop = fixture.uid()
+            self.g.store.claim(stop, "sig", "ai.stop", actor, "")
+            self.g.store.save(stop, dict(history=history, text="private"))
+            payload = dict(op="ai.archiveWrite", id=fixture.uid(),
+                           args=args("deleteHistory", actor, history=history, confirmed=True, project=""))
+            with patch.object(chat_history_manager, "reconcile_deleted", side_effect=OSError):
+                with self.assertRaises(OSError):
+                    await self.g.call(payload)
+            with patch.object(chat_history_manager, "delete_history", side_effect=AssertionError):
+                for _ in range(2):
+                    self.assertTrue((await self.g.call(payload))["deleted"])
+            self.assertEqual(tuple(self.g.store.db.execute("SELECT result,state FROM requests WHERE id=?", (stop,)).fetchone()),
+                             (None,"deleted"))
+            self.assertIsNone(self.g.store.erasing(payload["id"]))
+
     async def test_qt_classification_conflict_preserves_newer_revision(self):
         from kuro_launcher.history_projects import history_projects
         history = chat_history_manager.create_new_history("kuro")

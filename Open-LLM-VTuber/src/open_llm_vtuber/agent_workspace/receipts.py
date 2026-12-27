@@ -51,6 +51,10 @@ class Receipts:
                     actor TEXT, history TEXT, project TEXT, PRIMARY KEY(actor,history)
                 );
                 CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT);
+                CREATE TABLE IF NOT EXISTS erasures(
+                    id TEXT PRIMARY KEY REFERENCES requests(id), actor TEXT, history TEXT, project TEXT,
+                    source TEXT, phase TEXT, UNIQUE(actor,history)
+                );
                 PRAGMA user_version=1;
                 COMMIT;
             """)
@@ -69,11 +73,16 @@ class Receipts:
         if row is None:
             return None
         expect(row["signature"] == signature, "CONFLICT")
+        if self.erasing(request):
+            return None
         expect(row["result"], "UNKNOWN")
         result = json.loads(row["result"])
         if row["state"] == "rejected":
             raise WorkError(result["error"])
         return result
+
+    def erasing(self, request):
+        return self.db.execute("SELECT * FROM erasures WHERE id=?", (request,)).fetchone()
 
     def claim(self, request, signature, op, actor, history):
         self.db.execute("INSERT INTO requests VALUES (?,?,?,?,?,'pending',NULL,?)",
@@ -87,7 +96,7 @@ class Receipts:
             history = result["history"]
             result = dict(result, text="")
         self.db.execute("""UPDATE requests SET result=?,state=?,updated=?,
-                        history=coalesce(nullif(?,''),history) WHERE id=?""",
+                        history=coalesce(nullif(?,''),history) WHERE id=? AND state!='deleted'""",
                         (pack(result) if result is not None else None, state, stamp, history, request))
 
     def receipt(self, actor, request):

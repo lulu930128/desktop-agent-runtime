@@ -188,12 +188,12 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(task, return_exceptions=True)
 
     async def test_delete_confirmation_and_failure(self):
-        with patch("open_llm_vtuber.websocket_handler.delete_history", return_value=False) as delete:
+        with patch("open_llm_vtuber.chat_history_manager.delete_history", return_value=False) as delete:
             denied = await self.request("delete-history", history_uid="active")
             delete.assert_not_called()
             self.assertEqual(denied["error"], "history_delete_confirmation_required")
             reply = await self.request("delete-history", history_uid="active", confirmed=True)
-            self.assertFalse(reply["success"])
+            self.assertEqual(reply["error"], "history_turn_busy")
             self.assertEqual(self.context.history_uid, "active")
 
     async def test_context_fences_cover_text_audio_and_interrupt_before_dispatch(self):

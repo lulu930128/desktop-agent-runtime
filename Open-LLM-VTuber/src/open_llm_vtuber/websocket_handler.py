@@ -26,7 +26,6 @@ from .chat_history_manager import (
     get_history_timeline,
     prepare_desktop_selection,
     get_history_page,
-    delete_history,
     get_history_list,
     get_resume_history_uid,
     get_metadata,
@@ -212,7 +211,7 @@ class WebSocketHandler:
                         or data.get("expected_history_uid") != (getattr(context, "history_uid", "") or "")):
                     await fail("history_context_changed")
                     return
-                if not compact and (not isinstance(uid, str) or uid not in {item["uid"] for item in histories}):
+                if not compact and operation != "delete-history" and (not isinstance(uid, str) or uid not in {item["uid"] for item in histories}):
                     await fail("history_not_found_for_profile")
                     return
             if operation == "fetch-history-list":
@@ -258,10 +257,23 @@ class WebSocketHandler:
                 if data.get("confirmed") is not True:
                     await fail("history_delete_confirmation_required")
                     return
-                success = delete_history(identity["conf_uid"], uid)
-                if success and uid == getattr(context, "history_uid", None):
-                    context.history_uid = None
-                    context.agent_engine.set_memory_from_history(conf_uid=identity["conf_uid"], history_uid="")
+                if uid == getattr(context, "history_uid", None):
+                    await fail("history_turn_busy")
+                    return
+                from uuid import NAMESPACE_URL, uuid5
+                gateway = getattr(self.desktop, "gateway", None)
+                success = False
+                if gateway and isinstance(uid, str) and uid and uid != getattr(context, "history_uid", None):
+                    actor = identity["conf_uid"]
+                    operation_id = str(uuid5(NAMESPACE_URL, "qt-history/" + actor + "/" + request_id))
+                    project = gateway.store.bindings(actor).get(uid, "")
+                    prior = gateway.store.erasing(operation_id)
+                    if prior:
+                        project = prior["project"]
+                    result = await gateway.call(dict(op="ai.archiveWrite", id=operation_id,
+                        args=dict(actor=actor, action="deleteHistory",
+                                  payload=dict(history=uid, confirmed=True, project=project))), local=True)
+                    success = result.get("deleted") is True
                 response.update(type="history-deleted", history_uid=uid, success=success,
                                 current_history_uid=getattr(context, "history_uid", "") or "")
         except Exception:
@@ -1359,27 +1371,8 @@ class WebSocketHandler:
     async def _handle_delete_history(
         self, websocket: WebSocket, client_uid: str, data: dict
     ):
-        """Handle deletion of chat history"""
-        history_uid = data.get("history_uid")
-        if not history_uid:
-            return
-
-        context = self.client_contexts[client_uid]
-        success = delete_history(
-            context.character_config.conf_uid,
-            history_uid,
-        )
-        await websocket.send_text(
-            json.dumps(
-                {
-                    "type": "history-deleted",
-                    "success": success,
-                    "history_uid": history_uid,
-                }
-            )
-        )
-        if history_uid == context.history_uid:
-            context.history_uid = None
+        # Unfenced legacy peers cannot authorize a destructive operation.
+        await websocket.send_text(json.dumps({"type": "history-error", "error": "history_protocol_required"}))
 
     async def _handle_audio_data(
         self, websocket: WebSocket, client_uid: str, data: WSMessage

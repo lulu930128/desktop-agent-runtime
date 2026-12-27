@@ -927,17 +927,6 @@ class QtLauncherController:
             paths.append(path)
         return paths
 
-    def _delete_history_files(
-        self,
-        history_uid: str,
-        character: Optional[CharacterRecord] = None,
-    ) -> int:
-        from open_llm_vtuber.chat_history_manager import delete_history_path
-        paths = self._safe_history_delete_paths(history_uid, character)
-        if len(paths) != 2:
-            return 0
-        return delete_history_path(paths[0])
-
     def _runtime_current_history_uid(self) -> str:
         if not port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
             return ""
@@ -956,39 +945,7 @@ class QtLauncherController:
         ).strip()
 
     def delete_history(self, history_uid: str) -> dict:
-        character = self.selected_character()
-        history_uid = (history_uid or "").strip()
-        if not character:
-            raise ValueError("請先選擇角色。")
-        if not history_uid:
-            raise ValueError("請先選擇要刪除的聊天。")
-
-        records = {record.uid: record for record in self.read_history_records()}
-        record = records.get(history_uid)
-        active_history_uid = self._runtime_current_history_uid()
-        deleted_count = self._delete_history_files(history_uid, character)
-        if deleted_count <= 0:
-            raise FileNotFoundError("找不到可刪除的聊天檔案。")
-
-        switched = False
-        warning = ""
-        if history_uid == active_history_uid and port_is_open(self.cfg.llm_host, self.cfg.llm_port, 0.2):
-            try:
-                self.create_history()
-                switched = True
-            except Exception as exc:
-                warning = f"目前 runtime 聊天刪掉了，但建立新聊天失敗：{exc}"
-                self.log(f"[{log_ts()}] {warning}")
-
-        title = record.title if record else history_uid
-        self.log(f"[{log_ts()}] 已刪除聊天記錄：{title}")
-        return {
-            "deleted_count": deleted_count,
-            "history_uid": history_uid,
-            "title": title,
-            "runtime_switched": switched,
-            "warning": warning,
-        }
+        raise RuntimeError("history_protocol_required")
 
     def read_history_records(self) -> tuple[HistoryRecord, ...]:
         history_dir = self._history_dir_for_character()

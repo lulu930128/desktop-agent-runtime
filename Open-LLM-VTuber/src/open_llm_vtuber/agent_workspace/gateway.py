@@ -64,6 +64,9 @@ class Gateway(Turns, controls.Controls):
         self.refreshing = set()
         self.detached = set()
         self.task_versions = {}
+        if self.store.db.execute("SELECT 1 FROM erasures").fetchone():
+            from .web_archive import resume_links
+            resume_links(self)
 
     @classmethod
     def open(cls, desktop, journal):
@@ -346,11 +349,14 @@ class Gateway(Turns, controls.Controls):
                 if op in ("ai.send", "ai.stop"):
                     return await self.receipt(actor, request if op == "ai.send" else args["request"])
                 return replay
-            self.store.claim(request, signature, op, actor, history)
+            if not self.store.erasing(request):
+                self.store.claim(request, signature, op, actor, history)
         try:
             result = await self.dispatch(op, args, actor, history, request, local, native)
         except WorkError as exc:
-            if op == "ai.toolPolicyWrite" and str(exc) == "UNKNOWN":
+            if write and self.store.erasing(request):
+                self.store.save(request, None, "unknown")
+            elif op == "ai.toolPolicyWrite" and str(exc) == "UNKNOWN":
                 # A readback can fail after publication. Never turn this into a
                 # definitive rejection or repeat the same writer on replay.
                 self.store.save(request, None, "unknown")

@@ -1,5 +1,7 @@
 """History is deleted only by the transcript owner. Folders remain Qt-owned."""
 import asyncio
+from pathlib import Path
+from .. import history_lifecycle
 
 from kuro_launcher.history_projects import history_projects
 from kuro_launcher.qt_web_protocol import Rejected, validate
@@ -27,37 +29,72 @@ def _folders(gateway, actor, command):
         raise WorkError("INVALID") from None
 
 
-def _delete(gateway, actor, payload):
+def resume_links(gateway):
+    """Only finish committed erasures. Never replay the transcript writer at boot."""
+    for row in gateway.store.db.execute("SELECT * FROM erasures").fetchall():
+        try:
+            _delete(gateway, row["actor"], dict(history=row["history"], project=row["project"],
+                    confirmed=True), row["id"], recover=True)
+        except Exception:
+            # Keep the intent and block stale readback until the owner can retry.
+            from loguru import logger
+            logger.warning("History cleanup pending reconciliation")
+
+
+def _delete(gateway, actor, payload, request, *, recover=False):
     expect(payload.keys() == {"history", "project", "confirmed"} and payload["confirmed"] is True
            and isinstance(payload["project"], str), "INVALID")
-    history = payload["history"]
-    context = _idle(gateway, actor)
-    check_history(actor, history)
-    # Qt only accepts history-deleted replies to its own fenced requests.
-    # Never leave it selecting an erased history or silently change its view.
-    expect(context.history_uid != history, "BUSY")
+    history, project = payload["history"], payload["project"]
+    if not recover:
+        context = _idle(gateway, actor)
+        expect(context.history_uid != history, "BUSY")
+    store = gateway.store
+    db = store.db
+    intent = store.erasing(request)
+    if not intent:
+        check_history(actor, history)
+    path = Path(chat_history_manager._get_safe_history_path(actor, history))
+    history_lifecycle.recover(path.parent)
+    if recover and path.exists():
+        return
     folders = _folders(gateway, actor, {"action": "list"})
-    # Stage bookkeeping first. If SQLite is unavailable or the transcript
-    # owner refuses, leave bindings and replay records intact.
-    db = gateway.store.db
-    with db:
-        db.execute("BEGIN IMMEDIATE")
-        expect(gateway.store.bindings(actor).get(history, "") == payload["project"], "CONFLICT")
-        db.execute("DELETE FROM bindings WHERE actor=? AND history=?", (actor, history))
-        db.execute("DELETE FROM preferences WHERE key=?", (pack(gateway.keys(actor, history)["conversation"]),))
-        # Keep UUIDs and digests as tombstones. A redelivered send cannot
-        # recreate the erased conversation or run its tools a second time.
-        db.execute("UPDATE requests SET result=NULL,state='deleted' WHERE actor=? AND history=? AND op='ai.send'",
-                   (actor, history))
-        expect(chat_history_manager.delete_history(actor, history), "UNKNOWN")
+    if not intent:
+        expect(store.bindings(actor).get(history, "") == project, "CONFLICT")
+        source = pack(history_lifecycle._signature(path))
+        db.execute("INSERT INTO erasures VALUES(?,?,?,?,?,'prepared')",
+                   (request, actor, history, project, source))
+        intent = store.erasing(request)
+    expect((intent["actor"], intent["history"], intent["project"]) == (actor, history, project), "CONFLICT")
+    if intent["phase"] == "prepared":
+        expect(store.bindings(actor).get(history, "") == project, "CONFLICT")
+        if path.exists():
+            expect(pack(history_lifecycle._signature(path)) == intent["source"], "CONFLICT")
+            if not chat_history_manager.delete_history(actor, history):
+                if path.is_file():
+                    db.execute("DELETE FROM erasures WHERE id=?", (request,))
+                raise WorkError("UNKNOWN")
+        history_lifecycle.recover(path.parent)
+        expect(not path.exists() and not path.with_suffix(".events.jsonl").exists(), "CONFLICT")
+        chat_history_manager.reconcile_deleted(actor, path)
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM bindings WHERE actor=? AND history=?", (actor, history))
+            db.execute("DELETE FROM preferences WHERE key=?", (pack(gateway.keys(actor, history)["conversation"]),))
+            db.execute("""UPDATE requests SET result=NULL,state='deleted' WHERE actor=? AND
+                       (history=? OR json_extract(result,'$.history')=?) AND id<>?""",
+                       (actor, history, history, request))
+            db.execute("UPDATE erasures SET phase='folders' WHERE id=?", (request,))
+    expect(not path.exists(), "CONFLICT")
     result = dict(ok=True, actor=actor, history=history, deleted=True)
     if history in folders["assignments"]:
         try:
             _folders(gateway, actor, dict(action="move", revision=folders["revision"], historyUid=history, folderId=""))
         except Exception:
-            # The transcript owner has committed. A concurrent Qt edit must
-            # not turn a successful delete into another destructive attempt.
-            result["folderError"] = "FOLDER_CLEANUP_UNCONFIRMED"
+            return dict(result, folderError="FOLDER_CLEANUP_UNCONFIRMED")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        store.save(request, result)
+        db.execute("DELETE FROM erasures WHERE id=?", (request,))
     return result
 
 
@@ -65,7 +102,7 @@ async def handle(gateway, actor, action, payload, request, write):
     expect(actor in gateway.desktop.workspace.configurations(), "REJECTED")
     if action == "deleteHistory":
         expect(write, "INVALID")
-        result = _delete(gateway, actor, payload)
+        result = _delete(gateway, actor, payload, request)
         await gateway.changed(dict(actor=actor, history=result["history"], request=request, state="deleted"))
         return result
     expect("action" not in payload, "INVALID")

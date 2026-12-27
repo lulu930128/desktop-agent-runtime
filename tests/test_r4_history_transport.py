@@ -39,6 +39,7 @@ class HistoryTransportTests(unittest.TestCase):
     def test_real_web_owner_crud_and_tool_timeline_through_ws(self):
         previous = Path.cwd()
         with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
+            cleanup.enter_context(patch.dict(os.environ, KURO_MEMORY_ROOT=str(Path(directory)/"memory")))
             os.chdir(directory)
             cleanup.callback(os.chdir, previous)
             conf = "synthetic-role"
@@ -68,10 +69,17 @@ class HistoryTransportTests(unittest.TestCase):
                 adapter = Socket(ws)
                 try:
                     await handler.handle_new_connection(adapter, "qt-temp", client_role="qt-primary")
+                    from open_llm_vtuber.agent_workspace.gateway import Gateway
+                    handler.desktop.workspace = SimpleNamespace(configurations=lambda: [conf])
+                    handler.desktop.channels = {"qt-temp": {conf: "qt-temp"}}
+                    root = Path(directory)
+                    handler.desktop.gateway = Gateway(handler.desktop, root/"test.db",root/"projects",root/"token")
                     async for raw in ws:
                         payload = json.loads(raw)
                         received.append(payload)
                         await handler._route_message(adapter, "qt-temp", payload)
+                    handler.desktop.gateway.store.db.close()
+                    handler.desktop.gateway = None
                 except Exception as exc:
                     if type(exc).__name__ not in {"ConnectionClosedOK", "ConnectionClosedError"}:
                         errors.append(type(exc).__name__)
@@ -130,7 +138,8 @@ class HistoryTransportTests(unittest.TestCase):
             self.assertEqual(client.current_history_uid, uid)
             self.assertIn("  code", transcript)
             calls = context.agent_engine.set_memory_from_history.call_count
-            self.assertTrue(call("selectHistory", {"historyUid": uid})["ok"])
+            reply = call("selectHistory", {"historyUid": uid})
+            self.assertTrue(reply["ok"], (reply,errors))
             self.assertEqual(context.agent_engine.set_memory_from_history.call_count, calls)
 
             self.assertTrue(call("createHistory")["ok"])
@@ -141,25 +150,30 @@ class HistoryTransportTests(unittest.TestCase):
             self.assertTrue(call("deleteHistory", {"historyUid": new_uid})["cancelled"])
             self.assertTrue(Path(histories._get_safe_history_path(conf, new_uid)).exists())
             port.broker.confirm.return_value = True
-            self.assertTrue(call("deleteHistory", {"historyUid": new_uid})["ok"])
+            self.assertFalse(call("deleteHistory", {"historyUid": new_uid})["ok"])
+            reply = call("selectHistory", {"historyUid": uid})
+            self.assertTrue(reply["ok"], (reply,errors))
+            reply = call("deleteHistory", {"historyUid": new_uid})
+            self.assertTrue(reply["ok"], (reply,errors))
             self.until(lambda: not Path(histories._get_safe_history_path(conf, new_uid)).exists()
                        and not client.history_pending)
-            self.assertEqual(client.current_history_uid, "")
-            self.assertEqual(context.history_uid, None)
+            self.assertEqual(client.current_history_uid, uid)
+            self.assertEqual(context.history_uid, uid)
             # One malformed file must be an error, never a false empty success.
             Path(histories._get_safe_history_path(conf, "broken")).write_text("{", encoding="utf-8")
             failed = call("getHistories")
             self.assertFalse(failed["ok"])
             self.assertEqual(failed["error"], "history_owner_rejected")
             self.assertTrue(any(p["type"] == "create-new-history" and p.get("context_id") for p in received))
-            self.assertEqual(sum(p["type"] == "delete-history" for p in received), 1)
+            self.assertEqual(sum(p["type"] == "delete-history" for p in received), 2)
             self.assertEqual(errors, [])
             owner.controller.read_history_records.assert_not_called()
             owner.controller.read_history_timeline.assert_not_called()
 
     def test_strict_owner_read_errors_and_event_sidecar_delete(self):
         previous = Path.cwd()
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as cleanup:
+            cleanup.enter_context(patch.dict(os.environ, KURO_MEMORY_ROOT=str(Path(directory)/"memory")))
             os.chdir(directory)
             try:
                 uid = histories.create_new_history("fixture")

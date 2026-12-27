@@ -600,6 +600,15 @@ def prepare_desktop_selection(conf_uid, history_uid, prepare_memory):
     return dict(timeline=_timeline(visible, events, 120), title=metadata.get("title", "")), memory
 
 
+def reconcile_deleted(actor, path):
+    from .conversation_history_index import _CONVERSATION_HISTORY_INDEX
+    _CONVERSATION_HISTORY_INDEX._refresh(actor, path, path.parent / ".index-pending" / path.name)
+    # Central experience grants and receipts have an independent lifecycle.
+    for marker in (path.parent / ".formation-pending").glob("*.json"):
+        if not marker.is_symlink() and json.loads(marker.read_bytes()).get("history") == path.stem:
+            marker.unlink(missing_ok=True)
+
+
 def delete_history_path(path: Path) -> int:
     """Remove the paired transcript and events and invalidate derived recall under the same lock."""
     if not path.parent.is_dir():
