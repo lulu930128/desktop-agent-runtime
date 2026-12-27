@@ -295,7 +295,7 @@ class PersonalTurn:
                 job=step["job"], seq=step["seq"], actor=step["actor"], project=args["project"]))
             if self.pet_activity:
                 self.pet_activity.active(step["actor"], "experiment")
-            receipt = await lab_runner.execute(step["actor"], **args, guard=denied)
+            receipt = await lab_runner.execute(step["actor"], **args, job=step["job"], operation=operation, guard=denied)
             if "outcome" not in receipt:
                 receipt = dict(receipt, outcome="succeeded" if receipt["ok"] else "failed")
             self.journal.finish_personal(operation, receipt)

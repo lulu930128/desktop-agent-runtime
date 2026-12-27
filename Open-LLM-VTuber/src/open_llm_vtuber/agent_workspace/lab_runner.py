@@ -48,7 +48,7 @@ def project_folder(actor, name):
         yield project
 
 
-def snapshot(folder):
+def snapshot(folder, references=None):
     content = {}
     remaining = LIMIT
     count = 0
@@ -84,10 +84,12 @@ def snapshot(folder):
                 count = 0
                 with files._pin(latest):
                     visit(latest, "previous/")
+                    if references is not None:
+                        references["previous"] = latest.name
     return content
 
 
-def publish(folder, output):
+def publish(folder, output, *, publication=None):
     """Treat even the guest protocol as untrusted. Publish only complete, fresh directories."""
     expect(isinstance(output, dict) and len(output) <= 512, "invalid_output")
     if not output:
@@ -127,6 +129,9 @@ def publish(folder, output):
                     with (parent / parts[-1]).open("xb") as stream:
                         stream.write(raw)
         name = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S%f") + "-" + suffix
+        if publication is not None:
+            from .lab_manifest import record
+            publication["manifestHash"] = record(runs, stage, name, decoded, publication)
         stage.rename(runs / name)
         return "Runs/" + name
 
@@ -169,7 +174,7 @@ async def sandbox(payload):
             await process.wait()
 
 
-async def execute(actor, project, command, guard):
+async def execute(actor, project, command, guard, *, job=None, operation=None):
     dispatched = False
     received = False
 
@@ -180,7 +185,10 @@ async def execute(actor, project, command, guard):
     try:
         expect(0 < len(command) <= 8192 and "\0" not in command, "invalid_command")
         with project_folder(actor, project) as folder:
-            content = await asyncio.to_thread(snapshot, folder)
+            from .lab_manifest import describe
+            publication = dict(actor=actor, project=project, job=job, operation=operation, previous=None)
+            content = await asyncio.to_thread(snapshot, folder, publication)
+            publication["inputs"] = describe(content)
             reason = guard()
             if reason:
                 return failed(reason)
@@ -197,9 +205,10 @@ async def execute(actor, project, command, guard):
             if code:
                 reason = "command_timeout" if code == 124 and "files" not in result else "command_failed"
                 return failed(reason, exit=code, result=log)
-            location = publish(folder, result.get("files"))
+            location = publish(folder, result.get("files"), publication=publication)
             receipt = dict(ok=True, outcome="succeeded", exit=code, result=log)
             if location:
+                receipt["manifestHash"] = publication["manifestHash"]
                 receipt["outputs"] = f"Projects/{project}/{location}"
             return receipt
     except WorkError as exc:
