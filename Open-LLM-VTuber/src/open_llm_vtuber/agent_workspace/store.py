@@ -130,6 +130,34 @@ class Journal:
             self.db.execute("UPDATE commands SET result=? WHERE result=?",
                             (pack(dict(ok=False, error="restart_result_unknown")), pack(dict(ok=True, pending=True))))
 
+        # Only reconcile an authenticated publication checkpoint. No guest dispatch.
+        for operation, in self.db.execute("SELECT operation FROM commands WHERE operation LIKE 'lab-run:%'").fetchall():
+            self.reconcile_lab("personal:"+operation.partition(":")[2])
+
+    def checkpoint_lab(self, operation, name, digest, count):
+        key = "lab-run:"+operation.partition(":")[2]
+        with self.write():
+            ref = self.receipt(key)["receipt"]
+            expect(ref and "run" not in ref, "lab_receipt_conflict")
+            ref.update(run=name, manifestHash=digest, artifactCount=count)
+            self.db.execute("UPDATE commands SET result=? WHERE operation=?", (pack(ref),key))
+
+    def reconcile_lab(self, operation):
+        from . import lab_manifest, lab_runner
+        ref = self.receipt("lab-run:"+operation.partition(":")[2])["receipt"]
+        current = self.receipt(operation)["receipt"]
+        if not ref or not ref.get("manifestHash") or not current or current.get("reason")!="personal_result_unknown":
+            return
+        try:
+            with lab_runner.project_folder(ref["actor"],ref["project"]) as folder:
+                state = lab_manifest.reconcile(folder,ref["run"],ref["actor"],ref["project"],ref["manifestHash"])
+        except (OSError,ValueError,WorkError,KeyError):
+            return
+        if state == "published":
+            self.finish_personal(operation,dict(ok=True,outcome="succeeded",recovered=True,
+                outputs="Projects/"+ref["project"]+"/Runs/"+ref["run"],
+                artifactCount=ref["artifactCount"],manifestHash=ref["manifestHash"]))
+
     def log(self, job, kind, actor=None, step=None, attempt=None, reason=None):
         now = stamp()
         self.db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?)", (job, actor, now, kind, step, attempt, reason))

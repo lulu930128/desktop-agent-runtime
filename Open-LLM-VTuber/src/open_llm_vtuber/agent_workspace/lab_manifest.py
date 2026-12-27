@@ -51,6 +51,16 @@ def reconcile(folder, name, actor, project, receipt_hash):
         if not (runs/name).is_dir():
             return "staged" if (runs/(".pending-"+name[-12:])).is_dir() else "unconfirmed"
         output = files._walk(stack,runs,(name,))
+        def members(folder, prefix=""):
+            for child in folder.iterdir():
+                with files._pin(child):
+                    if child.is_dir():
+                        yield from members(child,prefix+child.name+"/")
+                    else:
+                        files._regular(child)
+                        yield prefix+child.name
+        if set(members(output)) != {row["path"] for row in data["outputs"]}:
+            return "changed"
         for item in data["outputs"]:
             parts = files._parts(item["path"])
             with ExitStack() as entry:

@@ -35,3 +35,30 @@ class Publications(TestCase):
                 ref={}
                 lab.snapshot(folder,ref)
                 self.assertEqual(ref["previous"],previous)
+
+    def test_restart_after_commit(self):
+        import os
+        from kuro_launcher.agent_work_contract import SPACE_ACTORS
+        from open_llm_vtuber.agent_workspace.store import Journal
+        with tempfile.TemporaryDirectory() as root,patch.dict(os.environ,KURO_AGENT_SPACES_ROOT=root):
+            actor=next(iter(SPACE_ACTORS))
+            space=Path(root)/SPACE_ACTORS[actor]
+            project=space/"Projects/p"
+            project.mkdir(parents=True)
+            (space/".actor-id").write_text(actor)
+            db=Path(root)/"lab.sqlite3"
+            op="personal:"+"a"*64
+            j=Journal(db)
+            j.reserve_personal(op,experiment=dict(actor=actor,project="p",job="job"))
+            meta=dict(actor=actor,project="p",operation=op)
+            run=lab.publish(project,{"saved":"YQ=="},publication=meta,checkpoint=j.checkpoint_lab)
+            j.close()
+            extra=project/run/"extra"
+            extra.write_bytes(b"extra")
+            j=Journal(db)
+            self.assertFalse(j.receipt(op)["receipt"]["ok"])
+            j.close()
+            extra.unlink()
+            j=Journal(db)
+            self.assertTrue(j.receipt(op)["receipt"]["recovered"])
+            j.close()

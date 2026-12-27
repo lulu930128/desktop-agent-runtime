@@ -89,7 +89,7 @@ def snapshot(folder, references=None):
     return content
 
 
-def publish(folder, output, *, publication=None):
+def publish(folder, output, *, publication=None, checkpoint=None):
     """Treat even the guest protocol as untrusted. Publish only complete, fresh directories."""
     expect(isinstance(output, dict) and len(output) <= 512, "invalid_output")
     if not output:
@@ -132,6 +132,8 @@ def publish(folder, output, *, publication=None):
         if publication is not None:
             from .lab_manifest import record
             publication["manifestHash"] = record(runs, stage, name, decoded, publication)
+            if checkpoint:
+                checkpoint(publication["operation"],name,publication["manifestHash"],len(decoded))
         stage.rename(runs / name)
         return "Runs/" + name
 
@@ -174,7 +176,7 @@ async def sandbox(payload):
             await process.wait()
 
 
-async def execute(actor, project, command, guard, *, job=None, operation=None):
+async def execute(actor, project, command, guard, *, job=None, operation=None, checkpoint=None):
     dispatched = False
     received = False
 
@@ -205,7 +207,7 @@ async def execute(actor, project, command, guard, *, job=None, operation=None):
             if code:
                 reason = "command_timeout" if code == 124 and "files" not in result else "command_failed"
                 return failed(reason, exit=code, result=log)
-            location = publish(folder, result.get("files"), publication=publication)
+            location = publish(folder, result.get("files"), publication=publication, checkpoint=checkpoint)
             receipt = dict(ok=True, outcome="succeeded", exit=code, result=log)
             if location:
                 receipt["manifestHash"] = publication["manifestHash"]
