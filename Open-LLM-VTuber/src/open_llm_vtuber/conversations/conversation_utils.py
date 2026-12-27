@@ -870,7 +870,8 @@ def _log_tts_pipeline(
         }
         if presentation is not None:
             payload["presentation"] = presentation.to_log_dict(max_text_len=800)
-        with _tts_pipeline_log_path().open("a", encoding="utf-8") as handle:
+        from kuro_launcher.log_lifecycle import append as append_log
+        with append_log(_tts_pipeline_log_path()) as handle:
             handle.write(json.dumps(payload, ensure_ascii=False) + "\n")
     except Exception as exc:
         logger.warning(f"Failed to write TTS pipeline log: {exc}")

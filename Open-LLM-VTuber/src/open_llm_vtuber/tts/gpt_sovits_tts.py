@@ -278,7 +278,8 @@ class TTSEngine(TTSInterface):
 
         dump_path, response_dump_path = _debug_dump_paths()
 
-        with dump_path.open("a", encoding="utf-8") as handle:
+        from kuro_launcher.log_lifecycle import append as append_log
+        with append_log(dump_path) as handle:
             handle.write(
                 json.dumps(
                     {"ts": time.time(), "data": data, "orig_text": text},
@@ -294,7 +295,8 @@ class TTSEngine(TTSInterface):
             logger.critical(f"TTS request failed: {exc}")
             return None
 
-        with response_dump_path.open("a", encoding="utf-8") as handle:
+        from kuro_launcher.log_lifecycle import append as append_log
+        with append_log(response_dump_path) as handle:
             handle.write(
                 json.dumps(
                     _response_dump_payload(response),

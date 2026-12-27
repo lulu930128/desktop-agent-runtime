@@ -1,4 +1,6 @@
 import os
+from datetime import datetime
+from .log_lifecycle import Sink
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -46,12 +48,13 @@ def _pump_stream(stream, out_f: TextIO, combined_f: TextIO, prefix: str):
             if not line:
                 continue
             try:
-                out_f.write(line)
-                out_f.flush()
+                if out_f is not None:
+                    out_f.write(line)
+                    out_f.flush()
             except Exception:
                 pass
             try:
-                combined_f.write(f"[{prefix}] {line}")
+                combined_f.write(f"[{datetime.now().astimezone().isoformat()}][{prefix}] {line}")
                 combined_f.flush()
             except Exception:
                 pass
@@ -72,7 +75,7 @@ def spawn_process(
     run_id: Optional[str] = None,
     aggregate_daily: bool = False,
 ) -> ManagedProc:
-    """Spawn a child process and tee stdout/stderr into out/err/combined logs.
+    """Spawn a child process and multiplex stdout/stderr into one diagnostic log.
 
     Logging dir:
       - aggregate_daily=True  => logs_root/name/YYYY/MM/DD
@@ -81,13 +84,10 @@ def spawn_process(
     log_dir = build_logs_dir(Path(logs_root), name, run_id=run_id, aggregate_daily=aggregate_daily)
     log_dir.mkdir(parents=True, exist_ok=True)
 
-    out_path = log_dir / f"{name}.out.log"
-    err_path = log_dir / f"{name}.err.log"
     combined_path = log_dir / f"{name}.combined.log"
-
-    out_f = out_path.open("a", encoding="utf-8", buffering=1, errors="replace")
-    err_f = err_path.open("a", encoding="utf-8", buffering=1, errors="replace")
-    combined_f = combined_path.open("a", encoding="utf-8", buffering=1, errors="replace")
+    combined_f = Sink(combined_path)
+    out_path = err_path = combined_path
+    out_f = err_f = None
 
     env_final = _no_color_env(env or os.environ.copy())
 

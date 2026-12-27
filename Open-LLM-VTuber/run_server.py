@@ -44,11 +44,17 @@ def init_logger(console_log_level: str = "INFO") -> None:
         diagnose=False,
     )
 
+    from kuro_launcher.log_lifecycle import Sink
+    from datetime import datetime
+    root = os.environ.get("KURO_LAUNCHER_LOGS_DIR", "").strip()
+    folder = Path(root) / "debug" if root else Path("logs")
+
+    def debug_sink(message):
+        Sink(folder / datetime.now().strftime("debug_%Y-%m-%d.log")).write(str(message))
+
     # File output
     logger.add(
-        "logs/debug_{time:YYYY-MM-DD}.log",
-        rotation="10 MB",
-        retention="30 days",
+        debug_sink,
         level="DEBUG",
         format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} | {message}",
         backtrace=False,

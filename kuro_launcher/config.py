@@ -535,7 +535,9 @@ def load_config(config_path: Path) -> AppConfig:
         str(paths.get("runtime_conf_path") or ""),
         mapping,
     ).resolve()
-    logs_dir = _resolve_path(str(paths.get("logs_dir") or ""), mapping).resolve()
+    from .log_lifecycle import route
+    logs_dir = route(_resolve_path(os.getenv("KURO_LAUNCHER_LOGS_DIR", "").strip()
+                                   or str(paths.get("logs_dir") or ""), mapping).absolute())
     electron_lnk_value = str(paths.get("electron_lnk") or "").strip()
     electron_lnk = (
         _resolve_path(electron_lnk_value, mapping).resolve()

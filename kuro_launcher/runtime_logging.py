@@ -1,4 +1,5 @@
 import sys
+from .log_lifecycle import Sink
 from pathlib import Path
 
 
@@ -31,7 +32,7 @@ def setup_runtime_logging(log_dir: Path) -> Path:
             except Exception:
                 pass
 
-    file_handle = open(log_path, "a", encoding="utf-8", buffering=1)
+    file_handle = Sink(log_path)
     sys.stdout = _Tee(sys.stdout, file_handle)  # type: ignore[assignment]
     sys.stderr = _Tee(sys.stderr, file_handle)  # type: ignore[assignment]
     return log_path

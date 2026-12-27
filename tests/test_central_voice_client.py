@@ -35,7 +35,7 @@ def audio_response():
 
 class CentralVoiceClientTests(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / 'launcher_logs')
+        directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = str(Path(directory.name) / 'audio.wav')
         self.engine = client.TTSEngine(api_url='http://127.0.0.1:18890/tts', voice_id='kuro', text_lang='ja')

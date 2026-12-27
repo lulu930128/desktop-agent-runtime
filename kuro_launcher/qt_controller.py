@@ -1565,6 +1565,14 @@ class QtLauncherController:
     def reconcile_runtime(self) -> dict:
         from .runtime_revision import inventory
         scanned = inventory(self.cfg.root)
+        if time.time() >= getattr(self, "_next_log_check", 0):
+            from .log_lifecycle import maintain
+            try:
+                self.log_status = maintain(self.cfg)
+            except Exception as exc:
+                self.log_status = dict(state="failed", reason=type(exc).__name__)
+            self._next_log_check = time.time() + (60 if self.log_status["state"] != "ready" else 3600)
+            self.log_status["next"] = int(self._next_log_check)
         if not self.lifecycle.lock.acquire(blocking=False):
             return self.lifecycle.snapshot()
         try:
@@ -2270,6 +2278,7 @@ class QtLauncherController:
         env["KURO_PET_CONTROL_PORT"] = str(self.cfg.pet_control_port)
         instance_id = uuid.uuid4().hex
         env["KURO_PET_INSTANCE_ID"] = instance_id
+        env["KURO_PET_CAPTURED_LOG"] = "1"
         # Settings own the handoff path; inherited env must not bypass disabled.
         for key in ("KURO_CORE_URL", "KURO_CORE_TOKEN", "KURO_CORE_INSTANCE",
                     "KURO_MAIL_STATUS_FILE", "KURO_MAIL_WORK_FILE", "KURO_MAIL_POLLER_OWNER"):

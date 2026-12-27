@@ -8,7 +8,7 @@ paths:
   bridge_dir: "${ROOT}\\bridges"
   env_llm: "${ROOT}\\envs\\kuro-llm310"
   runtime_conf_path: "${open_llm_vtuber_dir}\\conf.launcher_runtime.yaml"
-  logs_dir: "${ROOT}\\launcher_logs"
+  logs_dir: "E:/data/desktop-agent-runtime/logs/launcher_logs"
   pet_electron_dir: "${ROOT}\\pet-electron"
   pet_electron_preferred: true
 

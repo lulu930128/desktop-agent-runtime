@@ -21,7 +21,7 @@ function createPetLogger(app) {
 
     console.log(line);
 
-    if (!app.isReady()) {
+    if (process.env.KURO_PET_CAPTURED_LOG === "1" || !app.isReady()) {
       return;
     }
 
