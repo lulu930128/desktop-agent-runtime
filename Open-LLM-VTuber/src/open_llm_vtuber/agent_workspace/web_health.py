@@ -248,9 +248,10 @@ def _work(journal, actor, label, now):
             "resume": "等待續作",
             "window": "等待工作時段", "rest_until": "自行安排休息", "rest_today": "今天休息",
         }.get(why, "下一輪已排定")
-    from .life_actions import timeline
+    from .life_actions import timeline, comparison
+    saved_at = success
     last = next(timeline(journal.db, actor, limit=1), None)
-    if last and last["status"] in ("partial", "unknown", "unfinished") and (last["actions"] or last.get("skipped")):
+    if last and "unresolved" in last["categories"] and (last["actions"] or last.get("skipped")):
         detail += "。上期有未完成或未確認的行動"
         if level == "idle":
             level = "warn"
@@ -263,7 +264,23 @@ def _work(journal, actor, label, now):
         level = "warn"
     if locked and configured and active != configured:
         detail += f"。本輪使用 {_model_name(active) or '已鎖定模型'}，下期設定為 {_model_name(configured) or '其他模型'}"
+    if last:
+        def local_time(value):
+            return life.clock.local(status["config"], value).strftime("%m/%d %H:%M") if value else "無"
+
+        windows = comparison(journal.db, actor, status["config"], now)
+        current_counts = windows["week"]["counts"]
+        prior_counts = windows["priorWeek"]["counts"]
+        labels = {"rest":"休息", "wait":"等待", "thought":"構思", "exchange":"交流",
+                  "edit":"改檔", "calculation":"計算", "research":"查研", "creation":"創作", "saved":"保存",
+                  "replay":"沿用回執", "duplicate":"攔重", "unresolved":"未決"}
+        detail += f"。最近活動 {local_time(last['at'])}，最近保存 {local_time(saved_at)}。"
+        detail += "近七日／前七日同期（今日未完，可重疊）" + "、".join(
+            f"{label_text} {current_counts.get(key, 0)}/{prior_counts.get(key, 0)}"
+            for key, label_text in labels.items())
+    detail += "。" + journal.growth_status(actor)["detail"]
     row = _row("work-" + actor, "runtime", label + " 自主工作", level, detail, action, success=success, due=due)
+    row.update(lastActivity=last["at"] if last else None, lastSaved=saved_at)
     if failure:
         row.update(lastFailure=_time(failure[1]), failureReason=failure_text)
     return row, active

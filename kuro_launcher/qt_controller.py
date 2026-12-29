@@ -1454,8 +1454,9 @@ class QtLauncherController:
         self.core_runtime.ready()
         return self._core_request("/v1/schedule/calendar", payload)
 
-    def read_schedule_notifications(self) -> dict:
-        return self._core_request("/v1/schedule/notifications")
+    def read_schedule_notifications(self, *, cursor: str = "") -> dict:
+        query = "?" + urllib.parse.urlencode({"cursor": cursor}) if cursor else ""
+        return self._core_request("/v1/schedule/notifications" + query)
 
     def schedule_notification_action(self, payload: dict) -> dict:
         return self._core_request("/v1/schedule/notification-action", payload)
@@ -2663,13 +2664,7 @@ class QtLauncherController:
             except Exception:
                 pass
             self.proc_tts = None
-        if kill_external:
-            pid = get_listening_pid_windows(self.cfg.tts_port)
-            if pid:
-                try:
-                    taskkill_tree(pid)
-                except Exception:
-                    pass
+        # A port alone never establishes ownership of a replacement process.
 
     def close(self) -> None:
         self.lifecycle.closing = True

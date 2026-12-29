@@ -5,6 +5,7 @@ import asyncio
 from hashlib import sha256
 import inspect
 import json
+import ntpath
 from pathlib import Path
 import os
 import re
@@ -15,7 +16,7 @@ from ..agent.stateless_llm_factory import LLMFactory
 from ..mcpp.privacy import safe_text
 from . import exploration, group, life_time, life as ledger
 from . import life_actions, life_social
-from .personal_turn import FIELDS, awareness, life_calendar
+from .personal_turn import FIELDS, advance_seen, awareness, life_calendar
 from .literature import ENDPOINTS, KEYWORDS, validate_keywords
 from .store import WorkError, expect, pack
 
@@ -429,7 +430,7 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
     if dialogue is not None:
         data.update(dialogue)
     if activity is not None:
-        data.update(life_actions.history_for_model(activity) if life else activity)
+        data.update(life_actions.history_for_model(activity, autonomous=True) if life else activity)
         if life and local_ollama and personal and "run_project" in personal.names:
             from . import lab_projects
             data["projects"] = lab_projects.context(life.j, actor)
@@ -439,6 +440,9 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
                 pick = steps[0]["result"]
                 data["decision"] = {k: pick[k] for k in ("choice", "topicId", "title", "purpose") if k in pick}
                 data["currentEvidence"] = life_actions.evidence(pick, {}, [], None)["actions"]
+                if pick.get("purpose") == "create":
+                    system += (" 這是你自選的創作，請交付可直接使用的小作品。若是遊戲，可寫準備、"
+                               "玩家選擇、結果判定與一回合示例。續作可改進一處規則，前稿僅為創作素材。")
         if phase == "choose":
             # Topic selection uses summaries only. Never replay old citation labels.
             data["topics"] = [{k:v for k,v in topic.items() if k not in
@@ -599,11 +603,16 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
         expect(len(output) == 1, "invalid_work_json")
         expect(not finishing, "work_tools_no_progress")
         name = next(iter(output))
-        signature = json.dumps(output, ensure_ascii=False, sort_keys=True)
+        identity = output
+        if name == "read_personal_file" and isinstance(output[name], dict):
+            path = output[name].get("path")
+            if isinstance(path, str):
+                identity = {name: dict(output[name], path=ntpath.normcase(path))}
+        signature = json.dumps(identity, ensure_ascii=False, sort_keys=True)
         if signature in seen:
             receipt = dict(ok=False, reason="no_progress_finish_task", outcome="duplicate_stopped")
             # One opportunity to switch actions, never a second dispatch of this duplicate.
-            if (lab and personal and "implement_python" in personal.names and
+            if (lab and personal and (name == "read_personal_file" or "implement_python" in personal.names) and
                     name in {"list_personal_files", "read_personal_file", "run_project", "implement_python",
                              "create_personal_folder", "save_personal_file", "patch_text_file", "append_text_file"}
                     and not any(t.get("outcome") in ("duplicate_stopped", "result_unknown") for t in tool_events)):
@@ -635,8 +644,8 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
                 if pet and cue:
                     from .pet_activity import PHASES
                     pet.active(actor, PHASES[phase])
-            if name not in personal.read_tools and receipt["ok"] and (recovering or not receipt.get("replay")):
-                seen.clear()
+            if name not in personal.read_tools and (recovering or not receipt.get("replay")):
+                advance_seen(seen, name, output[name], receipt)
             seen.add(signature)
         tool_events.append(dict(tool=name, ok=receipt["ok"], reason=receipt.get("reason"),
                                 outcome=receipt.get("outcome", "succeeded" if receipt["ok"] else "failed"),
@@ -750,6 +759,13 @@ async def compose(profile, persona, job, step, steps, traits, handoff, names, *,
             row = exploration.lab_decision(*args, private) if lab or private else exploration.decision(*args)
             if life:
                 row["reason"] = life_actions.brief(row["reason"])
+                row["offeredTools"] = sorted(personal.names) if personal else []
+                # Only inbound context supplied to this choice. No acknowledgement
+                # or participation follows from including a letter in the prompt.
+                inbound = [m["job"] for t in data.get("sharedLife", ()) for m in t["letters"]
+                           if m["actor"] != actor]
+                if inbound:
+                    row["letterContext"] = inbound
                 letter = life_actions.attach(row, output, activity, tool_events)
         else:
             if correction:

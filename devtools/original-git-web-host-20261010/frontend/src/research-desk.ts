@@ -693,7 +693,8 @@ export class ResearchDesk {
     if (applied)
       baseline.append(button("還原原始人格",()=>restore(0)));
     this.main.append(baseline);
-    if (!reply.versions.length) this.main.append(el("p","尚無成長筆記。建立工作時可允許成員更新自己的興趣、觀點與表達偏好。"));
+    if (reply.growthStatus?.detail) this.main.append(el("p",reply.growthStatus.detail));
+    if (!reply.versions.length) this.main.append(el("p","建立研究或討論時，可允許成員更新自己的興趣、觀點與表達偏好。"));
     for (const row of reply.versions) {
       const block=el("section","","rd-writing");
       block.append(el("h3","第 "+row.version+" 版"+(row.version===active && applied?"  ·  使用中":"")),

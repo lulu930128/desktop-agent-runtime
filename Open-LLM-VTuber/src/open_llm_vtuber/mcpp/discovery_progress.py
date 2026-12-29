@@ -4,6 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+from .tool_identity import split_identity
+
 
 class DiscoveryProgress:
     """Compare capabilities, not search strings, clocks or provider call ids.
@@ -18,6 +20,7 @@ class DiscoveryProgress:
         self._choices = set()
         self._step = "discover"
         self.offered = "discover"
+        self._offered_services = set()
         self.exhausted = False
 
     def _new(self, kind, item):
@@ -41,12 +44,19 @@ class DiscoveryProgress:
                                 info.get("count"), info.get("reason")))
         for name, alias in functions.items():
             self._new("loaded", (name, alias, signatures[name]))
+        service_loads = result.get("service_loads", {})
         for field in ("matches", "available_on_miss"):
             shown = []
             for row in result.get(field, []):
                 if row.get("allowed", True) or row.get("reason_code") == "confirmation_required":
                     self._choices.add(row["name"])
-                if self._new(field, {k: v for k, v in row.items() if k != "recommended"}):
+                choice = {k: v for k, v in row.items() if k != "recommended"}
+                is_new = self._new(field, choice)
+                if service_loads.get(split_identity(row["name"])[0]) == "select_tool":
+                    # An explicit correction can explain a previously seen
+                    # choice once. Repeating the same redirect still stalls.
+                    is_new = self._new("service_choice", choice) or is_new
+                if is_new:
                     shown.append(row)
             if field in projected:
                 projected[field] = shown
@@ -74,9 +84,10 @@ class DiscoveryProgress:
             projected["no_new_capabilities"] = True
         return projected
 
-    def offer(self, functions, bootstrap):
+    def offer(self, functions, bootstrap, services=()):
         """Freeze the directory schema for a whole provider response."""
         self.offered = self._step
+        self._offered_services = set(services)
         if self.offered == "execute" and not functions:
             # A disappearing schema invalidates the old choice. Let the owner
             # publish a fresh snapshot instead of invoking an obsolete alias.
@@ -99,7 +110,8 @@ class DiscoveryProgress:
             return False
         names = arguments["load"]
         return bool(isinstance(names, list) and names and
-                    all(isinstance(name, str) and name in self._choices for name in names))
+                    all(isinstance(name, str) and (name in self._choices or name in self._offered_services)
+                        for name in names))
 
     def prompt(self, functions):
         if self.offered == "load":

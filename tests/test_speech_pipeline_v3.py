@@ -1,5 +1,8 @@
 """Replay provider shapes through Chat, BasicMemoryAgent, queue and finalization."""
+import base64
 import json
+from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -128,6 +131,86 @@ class Replay(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("成功", text)
         self.assertIn("失敗", text)
         self.assertEqual([e["status"] for e in self.send.events if e["type"] == "speech-status"][-1], "partial")
+
+    async def test_missing_footer_after_mail_read_recovers_through_pet_once(self):
+        from test_central_voice_client import client, health_response, audio_response
+        from open_llm_vtuber.utils.stream_audio import prepare_audio_payload
+        from open_llm_vtuber.conversations.primary_output import PrimaryConversationOutput
+
+        display = "信件寫了10%和25%。\nhttps://example.test/info"
+        spoken = "メールには10％と25％と書いてあります。"
+        calls = [f.v1.ToolCallObject(id=name, function=f.v1.ToolCallFunctionObject(
+            name=name, arguments="{}")) for name in ("search_recent", "get_message_detail")]
+        ctx, llm, executor = self.context([[calls], [display], [spoken + "\nhttps://example.test/info"]], tools=True)
+        attempts, audio = [], []
+
+        async def execute(**kwargs):
+            results = []
+            for item in kwargs["tool_calls"]:
+                attempts.append(item.id)
+                yield dict(type="tool_call_status", status="completed", tool_name=item.id,
+                           tool_id=item.id, content="ok")
+                results.append(dict(role="tool", tool_call_id=item.id, content="ok"))
+            yield dict(type="final_tool_results", results=results)
+
+        async def receive(raw):
+            event = json.loads(raw)
+            if event.get("audio"):
+                audio.append(event)
+            if event["type"] == "backend-synth-complete":
+                self.send.acknowledge("pet", event["request_id"], "completed",
+                                      [item["segment_id"] for item in audio])
+
+        executor.execute_tools = execute
+        ctx.tts_engine = client.TTSEngine(voice_id="kuro", text_lang="ja")
+        ui = self.send
+        self.send = PrimaryConversationOutput(ui, lambda: {"pet": SimpleNamespace(send_text=receive)})
+        with (
+            patch("open_llm_vtuber.conversations.single_conversation._store_tool_status_event"),
+            patch("open_llm_vtuber.conversations.tts_manager.prepare_audio_payload", prepare_audio_payload),
+            patch.object(ctx.tts_engine, "generate_cache_file_name", return_value=str(Path(self.temp.name) / "mail.wav")),
+            patch.object(client.requests, "get", return_value=health_response()),
+            patch.object(client.requests, "post", return_value=audio_response()) as post,
+        ):
+            self.assertEqual(await self.run_turn(ctx), display)
+        self.assertEqual(attempts, ["search_recent", "get_message_detail"])
+        self.assertEqual(len(llm.calls), 3)
+        self.assertIsNone(llm.calls[-1]["tools"])
+        self.assertEqual(self.stores.call_args.kwargs["content"], display)
+        self.assertEqual(self.memories.call_count, 1)
+        recovery = self.failure_log.call_args.kwargs["recovery"]
+        self.assertEqual((recovery["state"], recovery["attempts"]), ("semantic_unverified", 1))
+        post.assert_called_once()
+        self.assertEqual(post.call_args.kwargs["json"]["text"], spoken)
+        self.assertEqual(len(audio), 1)
+        self.assertEqual(base64.b64decode(audio[0]["audio"])[:4], b"RIFF")
+        self.assertEqual(audio[0]["request_id"], self.send.request_id)
+        self.assertEqual([e["status"] for e in ui.events if e["type"] == "speech-status"][-1], "completed")
+
+    async def test_invalid_prose_after_attachment_is_still_blocked_and_explained(self):
+        display = "進度是25%。"
+        ctx, llm, _ = self.context([[display], ["進捗は26％です。\nhttps://example.test"]])
+        self.assertEqual(await self.run_turn(ctx), display)
+        self.assertEqual(len(llm.calls), 2)
+        self.tts.async_generate_audio.assert_not_awaited()
+        rejected = self.failure_log.call_args.args[0][-1]
+        self.assertEqual(rejected.state, "technical_payload")
+        self.assertEqual(rejected.details["prose_issue"], "unbacked_number")
+        self.assertEqual(self.failure_log.call_args.kwargs["recovery"]["last_attempt_state"], "unbacked_number")
+
+    async def test_percentage_forms_keep_sign_and_required_value(self):
+        for display, speech, accepted in (
+            ("進度是25%。", "進捗は２５パーセントです。", True),
+            ("變化是-25％。", "変化は25％です。", False),
+            ("進度是25％。", "進捗を見てね。", False),
+            ("進度是25%。", "進捗は26％です。", False),
+        ):
+            with self.subTest(speech=speech):
+                self.tts.async_generate_audio.reset_mock()
+                ctx, llm, _ = self.context([[display + f.footer(dict(speech=speech))], [speech]])
+                self.assertEqual(await self.run_turn(ctx), display)
+                self.assertEqual(len(llm.calls), 1 if accepted else 2)
+                self.assertEqual(self.tts.async_generate_audio.await_count, int(accepted))
 
     async def test_no_lane_event_still_uses_completed_display(self):
         ctx, llm, _ = self.context([[DISPLAY], [JA]])

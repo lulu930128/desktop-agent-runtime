@@ -513,9 +513,29 @@ def _character_count(match: re.Match) -> str:
     return digits.lstrip("0") or "0"
 
 
-def _semantic_numbers(text: str) -> set[str]:
+_VALUE_ROLES = {
+    "price": r"價格|價位|価格|\bprice",
+    "stop": r"停損|止損|損切り?|\bstop loss",
+    "target": r"停利|止盈|利確|\btarget",
+}
+_DECISION_ROLE = re.compile(_VALUE_ROLES["stop"] + "|" + _VALUE_ROLES["target"], re.I)
+_NUMBER = r"[-+]?\d+(?:,\d{3})*(?:\.\d+)?"
+_CURRENCIES = {
+    "USD": r"美元|美金|米ドル|(?<!台湾)ドル|(?<![A-Za-z_])USD(?![A-Za-z_])",
+    "JPY": r"日圓|日元|円|(?<![A-Za-z_])JPY(?![A-Za-z_])",
+    "TWD": r"新[台臺]幣|[台臺]幣|台湾ドル|台湾元|(?<![A-Za-z_])(?:TWD(?![A-Za-z_])|NT\$)",
+}
+
+
+def _numeric_prose(text: str) -> str:
+    """Normalize percentage spelling and compact currency prefixes before parsing."""
     value = unicodedata.normalize("NFKC", text).replace("−", "-")
-    value = re.sub(r"(?<=\d)パーセント", "%", value)
+    value = re.sub(r"(?<![A-Za-z_])(USD|JPY|TWD)(?=[-+]?\d)", r"\1 ", value, flags=re.I)
+    return re.sub(r"(?<=\d)パーセント", "%", value)
+
+
+def _semantic_numbers(text: str) -> set[str]:
+    value = _numeric_prose(text)
     numbers = {"chars=" + _character_count(hit) for hit in _CHARACTER_COUNT.finditer(value)}
     value = _CHARACTER_COUNT.sub(" ", value)
     for match in re.finditer(r"(?<![A-Za-z0-9_.])[-+]?\d+(?:,\d{3})*(?:\.\d+)?\s*%?", value):
@@ -525,18 +545,24 @@ def _semantic_numbers(text: str) -> set[str]:
     return numbers
 
 
+def _currency_units(text: str) -> set[tuple[str, str]]:
+    pairs = set()
+    for currency, pattern in _CURRENCIES.items():
+        for match in re.finditer(rf"({_NUMBER})[ \t]*(?:{pattern})|(?:{pattern})[ \t]*({_NUMBER})", text, re.I):
+            pairs.update((n, currency) for n in _semantic_numbers(match[1] or match[2]))
+    return pairs
+
+
 def _critical_values(text: str) -> set[str]:
-    values = set()
+    text = _numeric_prose(text)
+    values = {currency + ":" + n for n, currency in _currency_units(text)}
     for clause in re.split(r"[\n。！？!?；;]", text):
-        if re.search(r"價格|價位|停損|止損|止盈|支撐|壓力|比率|百分|価格|損切|利確|\b(?:price|stop loss|target|ratio|percent)\b|%", clause, re.I):
+        if (_DECISION_ROLE.search(clause) or re.search(_VALUE_ROLES["price"], clause, re.I)
+                or re.search(r"支撐|壓力|比率|百分|\b(?:ratio|percent)\b|%", clause, re.I)):
             values.update(_semantic_numbers(clause))
     values.update(re.findall(r"(?<![A-Za-z0-9_])(?:HTTP\s*[45]\d\d|[A-Z]+_?(?:ERROR|FAILURE|DENIED)[A-Z_0-9]*|invalid_arguments|VAN\d+)(?![A-Za-z0-9_])", text))
-    for role, pattern in (
-        ("price", r"價格|價位|価格|\bprice"),
-        ("stop", r"停損|止損|損切り?|\bstop loss"),
-        ("target", r"止盈|利確|\btarget"),
-    ):
-        for match in re.finditer(r"(?:" + pattern + r")[^\d\n。；;]{0,12}?([-+−]?\d+(?:,\d{3})*(?:\.\d+)?)", text, re.I):
+    for role, pattern in _VALUE_ROLES.items():
+        for match in re.finditer(r"(?:" + pattern + r")[^\d\n。；;]{0,12}?(" + _NUMBER + ")", text, re.I):
             values.update(role + ":" + number for number in _semantic_numbers(match[1]))
     return values
 
@@ -544,9 +570,8 @@ def _critical_values(text: str) -> set[str]:
 def _required_values(prose: str) -> set[str]:
     """Numbers with a decision role, not every digit sharing their paragraph."""
     required = set()
-    for part in re.split(r"[\n。！？!?；;，、]|,(?!\d{3}\b)", prose):
-        if re.search(r"參考價|参考価|reference price|歷史範例|診斷耗時", part, re.I) and not re.search(
-                r"停損|止損|止盈|損切|利確|stop loss|target", part, re.I):
+    for part in re.split(r"[\n。!?;、]|,(?!\d{3}(?!\d))", _numeric_prose(prose)):
+        if re.search(r"參考價|参考価|reference price|歷史範例|診斷耗時", part, re.I) and not _DECISION_ROLE.search(part):
             continue
         for value in _critical_values(part):
             if ":" in value or value.endswith("%"):
@@ -560,16 +585,14 @@ def _required_values(prose: str) -> set[str]:
 def _number_units(text: str) -> set[tuple[str, str]]:
     """Keep explicit measurements/currencies tied to their own number."""
     units = {
-        "USD": r"美元|美金|米ドル|ドル|USD", "JPY": r"日圓|日元|円|JPY",
-        "TWD": r"新台幣|台幣|臺幣|台湾ドル|台湾元|TWD|NT\$",
         "minutes": r"分鐘|分間|分(?!之|數)|minutes?\b",
         "seconds": r"秒|seconds?\b", "hours": r"小時|時間|hours?\b",
         "kg": r"公斤|キログラム|kg", "km": r"公里|キロメートル|km",
     }
-    pairs = set()
-    text = unicodedata.normalize("NFKC", text).replace("−", "-")
+    text = _numeric_prose(text)
+    pairs = _currency_units(text)
     for unit, pattern in units.items():
-        for m in re.finditer(r"([-+−]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:" + pattern + ")", text, re.I):
+        for m in re.finditer(r"(" + _NUMBER + r")\s*(?:" + pattern + ")", text, re.I):
             pairs.update((n, unit) for n in _semantic_numbers(m[1]))
     return pairs
 

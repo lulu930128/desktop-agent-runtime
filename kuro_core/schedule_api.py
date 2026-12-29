@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -100,7 +101,7 @@ class ScheduleCapability:
 
     def register_routes(self, api):
         for route, handler in {
-            "notifications": lambda query: self.notifications.read(),
+            "notifications": self._notifications,
             "overview": lambda query: {"schedule": self.status(), "calendar": self.calendar.status()},
             "calendar": lambda query: {"calendar": self.calendar.status()},
             "view": self._view,
@@ -194,10 +195,27 @@ class ScheduleCapability:
             raise LookupError("Unknown route")
         return {"item": prepare_item(payload["item"])}
 
+    def _notifications(self, query):
+        if set(query) - {"cursor"}:
+            raise ValueError("Unknown notification fields")
+        return self.notifications.read(**query)
+
     def _notification_action(self, payload):
+        started = time.monotonic()
         try:
             result = self.notifications.action(payload)
-            self.notifications.tick()
+            # Qt's lease operations are complete on commit. The existing worker
+            # owns periodic projection; do not block a one-second HTTP consumer
+            # on an unrelated second write transaction after granting a lease.
+            action = payload["action"]
+            if action in {"preferences", "dismiss", "snooze"}:
+                self.notifications.tick()
+            elif time.monotonic() - started >= 0.5:
+                delivery = result.get("delivery") or {}
+                LOG.warning("Slow notification stage=%s id=%s state=%s elapsed_ms=%d",
+                            action, delivery.get("id") or payload.get("id", "").strip() or "-",
+                            result.get("state") or ("claimed" if delivery else "empty"),
+                            (time.monotonic() - started) * 1000)
             return result
         except ScheduleConflict as exc:
             raise ApiConflict(str(exc)) from exc

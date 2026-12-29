@@ -159,6 +159,11 @@ def intent(output, state, now):
             if not valid_event(state, ref, now):
                 return dict(kind="default", fallback="invalid_event")
             result["event"] = ref
+            # Preserve the chosen time across edits. Live plans remain the only
+            # scheduling authority, and unversioned legacy intents still work.
+            plan = state["plans"][ref]
+            if "version" in plan:
+                result.update(eventAt=plan["at"], eventVersion=plan["version"])
         else:
             expect(kind == "default", "invalid_intent")
         return result
@@ -219,6 +224,7 @@ date and target HH:MM:00 with the local offset (YYYY-MM-DDTHH:MM:SS±HH:MM).
 Keep the target hour unchanged. Do not subtract the offset or copy the current clock time.
 For a relative delay use whole minutes such as PT15M from this response.
 planned_minutes is activity length, not delay.
-For wait_event copy the id of a future wake plan into event_ref. Other unused fields are null.
+For wait_event copy the id of a future wake plan into event_ref. This records your interest;
+base slots and earlier wake plans still apply. Other unused fields are null.
 Use null to keep a previous decision. An explicit default returns to normal scheduling.
 You may simply rest. Do not schedule repeated checks without new information. Plans are not proof of events."""

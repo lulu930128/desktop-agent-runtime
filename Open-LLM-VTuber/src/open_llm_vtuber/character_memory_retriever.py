@@ -30,6 +30,7 @@ class MemorySearchHit:
     entry: dict[str, Any]
     score: float
     reasons: tuple[str, ...] = ()
+    cosine: float = 0.0
 
 
 class MemoryIndex(Protocol):
@@ -100,6 +101,31 @@ def format_scope_label(entry: dict[str, Any]) -> str:
     scope_level = entry_scope_level(entry)
     scope_id = str(entry.get("scope_id") or "").strip()
     return f"{scope_level}:{scope_id}" if scope_id else scope_level
+
+
+class MemoryPlanOrder:
+    """Rerank eligible evidence only. The plan never creates a match."""
+
+    def __init__(self, plan):
+        self.terms = query_terms(plan.query_text)
+        self.scopes = tuple(getattr(plan, "scope_priority", ()) or ())
+        self.types = tuple(getattr(plan, "memory_types", ()) or ())
+
+    def priority(self, scope, kind):
+        level = self.scopes.index(scope) if scope in self.scopes else len(self.scopes)
+        category = self.types.index(kind) if kind in self.types else len(self.types)
+        return level * (len(self.types) + 1) + category
+
+    def key(self, hit):
+        row = hit.entry
+        # Count independent query terms once. A short repeated word should not
+        # beat a better subject match solely because its category is preferred.
+        text = " ".join(str(row.get(k) or "") for k in ("content", "subject", "key"))
+        coverage = len(self.terms & keyword_terms(text)) / max(1, len(self.terms))
+        priority = self.priority(entry_scope_level(row), row.get("memory_type") or "fact")
+        # BM25 and cosine are on different scales. Compare the stronger of
+        # term coverage and cosine, retaining exact overlap on a tie.
+        return (-max(coverage, min(1.0, hit.cosine)), -coverage, priority, -hit.score, row["id"])
 
 
 class KeywordMemoryIndex:
@@ -247,7 +273,7 @@ class CharacterMemoryRetriever:
             if not content:
                 continue
             entry_tokens = estimate_tokens(content) + 8
-            if token_budget is not None and selected and used_tokens + entry_tokens > token_budget:
+            if token_budget is not None and used_tokens + entry_tokens > token_budget:
                 continue
             selected.append(entry)
             used_tokens += entry_tokens

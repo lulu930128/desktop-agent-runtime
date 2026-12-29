@@ -16,7 +16,7 @@ from .desktop_ipc import ACTIONS, LIMIT, PIPE, SESSION, SETTINGS, Refused, frame
 from .qt_web_release import loaded_pin
 from .mail_environment import mail_enabled
 from .runtime_revision import adoption, hot_settings, inventory
-from .utils import get_listening_pid_windows, port_is_open, http_get_json
+from .utils import get_listening_pid_windows, listener_snapshot, port_is_open, http_get_json
 
 
 def calendar_status(calendar):
@@ -54,6 +54,7 @@ def bridge_status(cfg, owned):
     return report
 
 
+@listener_snapshot()
 def observe(c):
     life, cfg = c.lifecycle, c.cfg
     result = dict(desired=dict(running=life.desired_running and not life.closing,

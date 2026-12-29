@@ -1,5 +1,6 @@
 """G8 isolated transport evidence: real loopback IO, synthetic provider and tray."""
 import asyncio
+import io
 import json
 import socket
 import sys
@@ -22,6 +23,7 @@ from kuro_launcher.qt_chat_client import QtRuntimeChatClient
 from kuro_launcher.qt_controller import QtLauncherController
 from kuro_launcher.qt_notifications import QtScheduleDelivery
 from kuro_launcher.core_runtime import CoreRuntime
+from kuro_core.api_server import CoreApiServer
 from kuro_core.core_app import CoreApplication
 from open_llm_vtuber.websocket_handler import WebSocketHandler
 
@@ -43,6 +45,35 @@ class G8RuntimeTests(unittest.TestCase):
         self.fail("Synthetic transport timed out")
 
     def test_qt_core_http_claim_authorize_display_ack_and_no_duplicate(self):
+        self._notification_round_trip()
+
+    def test_core_interrupted_empty_claim_response_never_attempts_a_second_response(self):
+        token = "synthetic-g8-token-" * 3
+        api = CoreApiServer(port=0, token=token)
+        self.addCleanup(api.stop)
+        claim = Mock(return_value={"delivery": None})
+        api.register("POST", "/v1/schedule/notification-action", claim)
+        handler = api.server.RequestHandlerClass
+        request = handler.__new__(handler)
+        data = b'{"action":"claim"}'
+        request.rfile = io.BytesIO((
+            "POST /v1/schedule/notification-action HTTP/1.1\r\n"
+            f"Authorization: Bearer {token}\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(data)}\r\n\r\n"
+        ).encode() + data)
+        request.wfile = Mock()
+        request.wfile.write.side_effect = [1, ConnectionAbortedError(10053, "sensitive")]
+        with self.assertLogs("kuro_core.api_server", level="WARNING") as log:
+            request.handle()
+        claim.assert_called_once_with({"action": "claim"})
+        self.assertEqual(request.wfile.write.call_count, 2)
+        self.assertEqual([row.getMessage() for row in log.records],
+                         ["Core API response interrupted status=200"])
+
+    def test_qt_core_recovers_lost_authorize_and_ack_responses_without_replay(self):
+        self._notification_round_trip(lose_responses=True)
+
+    def _notification_round_trip(self, lose_responses=False):
         # API and DB are real; the tray is deliberately synthetic.
         with tempfile.TemporaryDirectory() as folder:
             token = "synthetic-g8-token-" * 3
@@ -65,24 +96,57 @@ class G8RuntimeTests(unittest.TestCase):
                     "notification": {"enabled": True, "minutesBefore": 1, "channel": "desktop"}}
             controller.mutate_schedule({"action": "create", "confirmed": True,
                 "idempotencyKey": "g8-notification", "item": item})
-            tray = Mock()
+            tray, log = Mock(), Mock()
             actions = []
             original = controller.schedule_notification_action
             def request(payload):
-                actions.append(payload["action"])
-                return original(payload)
+                stage = payload["action"]
+                actions.append(stage)
+                result = original(payload)
+                if lose_responses and stage in {"authorize", "ack"} and actions.count(stage) == 1:
+                    raise TimeoutError("sensitive fixture")
+                return result
             controller.schedule_notification_action = request
-            delivery = QtScheduleDelivery(controller, tray, lambda _: None)
+            delivery = QtScheduleDelivery(controller, tray, log)
             try:
                 with patch.object(delivery, "available", return_value=True):
+                    expected = []
+                    if lose_responses:
+                        delivery.poll()
+                        self.until(lambda: not delivery.busy)
+                        expected.extend(["claim", "authorize", "abandon_before_display"])
+                        self.assertEqual(actions, expected)
+                        tray.showMessage.assert_not_called()
                     delivery.poll()
                     self.until(lambda: not delivery.busy)
-                    self.assertEqual(actions, ["claim", "authorize", "ack"])
+                    expected.extend(["claim", "authorize", "ack"])
+                    if lose_responses:
+                        expected.append("ack")
+                    self.assertEqual(actions, expected)
                     tray.showMessage.assert_called_once()
-                    delivery.poll()
-                    self.until(lambda: not delivery.busy)
-                    self.assertEqual(actions, ["claim", "authorize", "ack", "claim"])
+                    # A calendar writer and a stalled projection must not block an empty poll.
+                    with core.schedule.store.connect(write=True), patch.object(
+                            core.schedule.notifications, "tick", side_effect=AssertionError) as tick:
+                        delivery.poll()
+                        self.until(lambda: not delivery.busy)
+                        tick.assert_not_called()
+                    self.assertEqual(actions, expected + ["claim"])
                     tray.showMessage.assert_called_once()
+                    item = controller.read_schedule_notifications()["items"][0]
+                    self.assertEqual(item["state"], "delivered")
+                    with core.schedule.store.connect() as db:
+                        audit = [json.loads(row[0])["action"] for row in db.execute(
+                            "SELECT payload FROM schedule_notification_audit WHERE delivery_id=? ORDER BY sequence",
+                            (item["id"],))]
+                    self.assertEqual(audit.count("delivered"), 1)
+                    self.assertEqual(audit.count("abandoned_before_display"), int(lose_responses))
+                    if lose_responses:
+                        self.assertEqual(log.call_count, 2)
+                        for call in log.call_args_list:
+                            self.assertIn(item["id"], call.args[0])
+                            self.assertNotIn("sensitive", call.args[0])
+                    else:
+                        log.assert_not_called()
             finally:
                 delivery.stop()
                 delivery.deleteLater()

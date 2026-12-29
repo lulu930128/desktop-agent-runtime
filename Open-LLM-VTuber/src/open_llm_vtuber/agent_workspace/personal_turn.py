@@ -86,6 +86,28 @@ def mutation_key(actor, name, args):
                                  and isinstance(v, str) else v for k, v in args.items()}])
 
 
+def advance_seen(seen, name, args, receipt):
+    """A stale edit is evidence for refreshing that file, not for retrying writes."""
+    conflict = name in ("patch_text_file", "append_text_file") and receipt.get("reason") == "revision_conflict"
+    if not conflict and not receipt["ok"]:
+        return
+    changed = {ntpath.normcase(args[k]) for k in ("path", "destination") if isinstance(args.get(k), str)}
+    for signature in tuple(seen):
+        request = json.loads(signature)
+        if "read_personal_file" in request:
+            read = request["read_personal_file"]
+            path = read.get("path") if isinstance(read, dict) else None
+            if not isinstance(path, str):
+                continue
+            target = ntpath.normcase(path)
+            if name not in lab_tools.FILE_WRITES or not any(
+                    target == p or name == "move_personal_file" and target.startswith(p + "\\") for p in changed):
+                continue
+        elif conflict:
+            continue
+        seen.remove(signature)
+
+
 def replay_personal(receipt):
     outcome = receipt.get("outcome")
     if outcome is None:

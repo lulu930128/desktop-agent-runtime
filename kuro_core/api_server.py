@@ -74,14 +74,20 @@ class CoreApiServer:
 
             def send_json(self, code, payload):
                 body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
-                self.send_response(code)
-                self.send_header("Content-Type", "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.send_header("X-Content-Type-Options", "nosniff")
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self.send_response(code)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(body)
+                except (ConnectionError, TimeoutError):
+                    # The command may already be committed. Never send a second
+                    # response or report a disconnected client as a handler error.
+                    self.close_connection = True
+                    LOG.warning("Core API response interrupted status=%d", code)
 
             def dispatch(self):
                 auth = self.headers.get_all("Authorization", [])

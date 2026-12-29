@@ -120,14 +120,15 @@ def clear(db):
 def retire(db, item_id=None):
     where, args = ("item_id=?", (item_id,)) if item_id else ("item_id GLOB 'google-*'", ())
     db.execute(
-        "UPDATE schedule_notification_deliveries SET state='cancelled' WHERE "
+        "UPDATE schedule_notification_deliveries SET state=CASE WHEN state='dispatching' THEN 'unknown' ELSE 'cancelled' END WHERE "
         + where
         + " AND state IN ('pending','ready','suppressed','claimed','dispatching','snoozed')",
         args,
     )
     db.execute("DELETE FROM schedule_occurrences WHERE " + where, args)
     db.execute(
-        "UPDATE schedule_items SET cancelled=1,payload='{}' WHERE " + where.replace("item_id", "id"), args
+        "UPDATE schedule_items SET cancelled=1,payload='{}' WHERE " + where.replace("item_id", "id")
+        + " AND cancelled=0", args
     )
 
 
@@ -178,9 +179,13 @@ def public(s, event):
     }
 
 
+def projection_key(s, event_id):
+    return "google-" + digest([s["account"], s["calendarId"], event_id])
+
+
 def project(db, s, event):
     remote = public(s, event)
-    key = "google-" + digest([s["account"], s["calendarId"], event["id"]])
+    key = projection_key(s, event["id"])
     start, end = event["start"], event["end"]
     tz = start.get("timeZone") or s["timezone"]
     zone(tz)
@@ -276,10 +281,18 @@ def project(db, s, event):
             notification=local["notification"],
             reminderTimezone=local["timezone"],
         )
+    payload = encoded(item)
+    # A repeated expanded instance may have an unchanged remote ETag but new
+    # local metadata. Compare the resolved projection, including completion.
+    if db.execute("""SELECT 1 FROM schedule_items i JOIN schedule_occurrences o ON o.item_id=i.id
+            WHERE i.id=? AND i.cancelled=0 AND i.payload=? AND o.original_date=?
+            AND o.payload=i.payload AND o.cancelled=0 AND o.state=?""",
+            (key, payload, date, completion)).fetchone():
+        return key
     db.execute(
         """INSERT INTO schedule_items(id,revision,payload,cursor) VALUES(?,1,?,'9999-12-31')
         ON CONFLICT(id) DO UPDATE SET payload=excluded.payload,cancelled=0""",
-        (key, encoded(item)),
+        (key, payload),
     )
     db.execute("DELETE FROM schedule_occurrences WHERE item_id=? AND original_date<>?", (key, date))
     ScheduleStore._put_occurrence(db, key, date, item)

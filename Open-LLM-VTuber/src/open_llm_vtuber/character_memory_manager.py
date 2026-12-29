@@ -15,7 +15,7 @@ from .character_memory_repository import (
 )
 from .memory_formation import read_policy, semantic_spans
 from .character_memory_retriever import (
-    CharacterMemoryRetriever, MemorySearchHit, keyword_terms, query_cutoff, query_terms, suppressed_turn_ids,
+    CharacterMemoryRetriever, MemoryPlanOrder, MemorySearchHit, keyword_terms, query_cutoff, query_terms, suppressed_turn_ids,
 )
 from .character_memory_sql_index import SQLiteMemoryIndex
 from .mcpp.privacy import safe_text
@@ -1479,7 +1479,7 @@ def _visible_hits(namespace, plan, visibility):
             continue
         if terms.intersection(keyword_terms(entry["content"])):
             hits.append(MemorySearchHit(entry, 1, ("canonical",)))
-    return sorted(hits, key=lambda h: h.entry["id"])[:max(plan.max_entries * 8, 1)]
+    return sorted(hits, key=MemoryPlanOrder(plan).key)[:max(plan.max_entries * 8, 1)]
 
 
 def _link_visible_memories(hits, namespaces, plan, visibility):
@@ -1535,11 +1535,11 @@ def list_character_memories(
     namespaces = tuple(visibility.namespaces(conf_uid))
     if plan and enabled_only:
         hits = [hit for namespace in namespaces for hit in _visible_hits(namespace, plan, visibility)]
-        hits.sort(key=lambda h: (-h.score, h.entry["id"]))
+        hits.sort(key=MemoryPlanOrder(plan).key)
         if hits and (max_entries or plan.max_entries) > 1:
             hits = _link_visible_memories(hits, namespaces, plan, visibility)
         return _MEMORY_RETRIEVER._pack_entries([h.entry for h in hits], max_entries=max_entries or plan.max_entries,
-                                               token_budget=token_budget or plan.token_budget)
+                                               token_budget=plan.token_budget if token_budget is None else token_budget)
     entries = [
         entry for namespace in namespaces for entry in _load_store(namespace)["entries"]
         if (visibility.visible(namespace, entry) if enabled_only else

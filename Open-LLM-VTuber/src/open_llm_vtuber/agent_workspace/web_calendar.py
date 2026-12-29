@@ -100,7 +100,7 @@ def _item(raw):
 
 def _project(row):
     out = _pick(row, "ok code applied operationId projection id revision cancelled cutoff lineage state "
-                     "coverage total hasMore nextOffset version timezone asOf preferencesRevision "
+                     "coverage total hasMore nextOffset nextCursor version timezone asOf preferencesRevision "
                      "startDate endDateExclusive externalSync")
     if "calendar" in row:
         out["calendar"] = _calendar(row["calendar"])
@@ -249,7 +249,7 @@ def _target(key, *, choices=False):
 def _invoke(actor, action, p, request, write):
     table = _WRITE if write else _READ
     expect(action in table and (write or request is None), "INVALID")
-    _fields(p, table[action], "limit offset" if action == "view" else "")
+    _fields(p, table[action], {"view":"limit offset", "notifications":"cursor"}.get(action, ""))
     if write:
         expect(str(UUID(request)) == request, "INVALID")
         if action != "refresh":
@@ -263,6 +263,9 @@ def _invoke(actor, action, p, request, write):
         zone(p["timezone"])
         integer(p.get("limit", 200), "limit", 1, 500)
         integer(p.get("offset", 0), "offset", 0, 10000000)
+        route += "?" + urlencode(p)
+    elif action == "notifications" and "cursor" in p:
+        text(p["cursor"], "cursor", 200)
         route += "?" + urlencode(p)
     elif action == "item":
         route += "?" + urlencode(p)

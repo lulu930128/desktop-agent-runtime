@@ -12,8 +12,8 @@ from .qt_web_protocol import Rejected, error, object_fields, string
 
 # The renderer has no generic HTTP, send, deviceAck, or Pet command capability.
 _FIELDS = {
-    "roles": "", "history": "actor q project", "get": "actor history",
-    "receipt": "actor request", "projects": "", "tools": "actor",
+    "roles": "", "history": "actor q project", "get": "actor history page revision before",
+    "receipt": "actor history request", "projects": "", "tools": "actor",
     "settings": "actor project history", "memories": "actor history project q",
     "tasks": "actor job", "stop": "actor request", "toolRefresh": "actor server reconnect",
     "projectUpdate": "action actor history project revision patch folderId",
@@ -75,7 +75,13 @@ def validate_workspace(command):
         elif "patch" in args:
             raise Rejected("invalid_binding")
     for key, val in args.items():
-        if key in {"version", "revision"}:
+        if op == "get" and key == "revision":
+            string(val, 256)
+        elif key in {"before", "page"}:
+            if (type(val) is not int or val < 1 or (key == "page" and val > 120)
+                    or (key == "before" and (not args.get("revision") or val > 2**53-1))):
+                raise Rejected("invalid_page")
+        elif key in {"version", "revision"}:
             if type(val) is not int or val < 0:
                 raise Rejected("invalid_version")
         elif key in {"remote", "background_enabled", "reset", "reconnect"}:
@@ -121,7 +127,11 @@ def workspace_call(controller, command):
         connection.request("POST", "/launcher/workspace", body, {
             "Content-Type": "application/json", "Authorization": "Bearer " + token, "X-Kuro-Source": "qt"})
         response = connection.getresponse()
-        data = json.loads(response.read(10 * 1024 * 1024))
+        limit = 10 * 1024 * 1024
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
+            return error("WORKSPACE_RESPONSE_TOO_LARGE", unknown="id" in command)
+        data = json.loads(raw)
         if response.status == 200 and isinstance(data, dict):
             return {"ok": True, "data": data}
         code = data.get("error") if isinstance(data, dict) else None

@@ -1,7 +1,7 @@
 """Readiness and scoped repair for children held by this launcher."""
 from .config import pet_enabled
 from .mail_environment import mail_enabled
-from .utils import get_listening_pid_windows, http_get_json, port_is_open
+from .utils import get_listening_pid_windows, listener_snapshot, http_get_json, port_is_open
 
 LOCAL = {"127.0.0.1", "localhost", "::1"}
 
@@ -148,6 +148,7 @@ def reconcile(c):
                      pet=(cfg.pet_control_host, cfg.pet_control_port))
     enabled = dict(core=cfg.core_enabled, mail=mail_enabled(cfg), pet=pet_wanted)
     report = {}
+    sample = {}
     for name, endpoint in endpoints.items():
         if life.closing or not life.desired_running:
             break
@@ -156,7 +157,8 @@ def reconcile(c):
             continue
         proc = child(c, name)
         try:
-            state, info = probe(c, name, endpoint, proc)
+            with listener_snapshot(sample):
+                state, info = probe(c, name, endpoint, proc)
         except Exception:
             state, info = "unhealthy", {}
         if state == "external" and proc is None:
@@ -197,6 +199,7 @@ def reconcile(c):
         if pid and (state == "exited" or not proc or pid != proc.pid):
             continue
         life.recover(name, lambda: repair(c, name, endpoint, proc))
+        sample.clear()
 
 
 def repair_renderers(c, proc, endpoint, shell, report):

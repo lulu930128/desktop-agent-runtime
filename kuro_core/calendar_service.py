@@ -130,7 +130,7 @@ class Calendar:
 
     def status(self, snapshot=None):
         s = self.read() if snapshot is None else snapshot
-        public = {k: v for k, v in s.items() if k not in ("token",)}
+        public = {k: v for k, v in s.items() if k not in ("token", "projectionConfig")}
         public["credentialPresent"] = self.auth.file.is_file()
         failure = self.auth.failure
         if self.auth.pending:
@@ -295,13 +295,20 @@ class Calendar:
                         cache.clear(db)
                         for key in ("token", "lastSync", "coverage"):
                             s.pop(key, None)
-                    if not reminders:
+                    if not reminders and not changed:
                         db.execute(
-                            "UPDATE schedule_occurrences SET payload=json_set(payload,'$.notification.enabled',json('false')) WHERE item_id GLOB 'google-*'"
+                            """UPDATE schedule_occurrences SET payload=json_set(payload,'$.notification.enabled',json('false'))
+                            WHERE item_id GLOB 'google-*' AND json_extract(payload,'$.localSource') IS NULL
+                            AND json_extract(payload,'$.notification.enabled')=1"""
                         )
                         db.execute(
-                            "UPDATE schedule_notification_deliveries SET state='cancelled' WHERE item_id GLOB 'google-*' AND state IN ('pending','ready','claimed','dispatching','snoozed','suppressed')"
+                            """UPDATE schedule_notification_deliveries
+                            SET state=CASE WHEN state='dispatching' THEN 'unknown' ELSE 'cancelled' END
+                            WHERE item_id IN (SELECT id FROM schedule_items WHERE id GLOB 'google-*'
+                            AND json_extract(payload,'$.localSource') IS NULL)
+                            AND state IN ('pending','ready','claimed','dispatching','snoozed','suppressed')"""
                         )
+                        s.pop("projectionConfig", None)
                     cache.save(db, s)
                 self.wake.set()
             else:
@@ -380,6 +387,55 @@ class Calendar:
                         instances[e["id"]] = compact(e)
         return instances, windows
 
+    @staticmethod
+    def _project_feed(db, s, token, changes, instances):
+        # The token covers single events. Expanded recurrence membership is a
+        # separate moving window, even when the feed itself has no changes.
+        config = cache.digest([s[k] for k in ("account","calendarId","timezone","role","desktopReminders")])
+        rebuild = not token or config != s.get("projectionConfig")
+        if not token:
+            db.execute("DELETE FROM schedule_google_events")
+        singles = {}
+        retire = set()
+        for key, event in changes.items():
+            if event.get("status") == "cancelled":
+                db.execute("DELETE FROM schedule_google_events WHERE id=?", (key,))
+            else:
+                db.execute("""INSERT INTO schedule_google_events VALUES(?,?)
+                    ON CONFLICT(id) DO UPDATE SET payload=excluded.payload
+                    WHERE payload IS NOT excluded.payload""", (key, encoded(event)))
+                if not event.get("recurrence") and not event.get("recurringEventId"):
+                    singles[key] = event
+                    continue
+            retire.add(cache.projection_key(s, key))
+        if rebuild:
+            singles = {}
+            for row in db.execute("SELECT payload FROM schedule_google_events"):
+                event = json.loads(row[0])
+                if not event.get("recurrence") and not event.get("recurringEventId"):
+                    singles[event["id"]] = event
+        else:
+            # Local bindings and pending readbacks can change independently of
+            # the Google token. Resolve only those events from the durable feed.
+            for row in db.execute("""SELECT payload FROM schedule_google_events WHERE id IN (
+                    SELECT remote FROM schedule_transfers WHERE account=? AND calendar=?
+                    UNION SELECT json_extract(payload,'$.eventId') FROM schedule_google_operations
+                    WHERE json_extract(payload,'$.projection')='pending' AND json_extract(payload,'$.account')=?
+                    AND json_extract(payload,'$.calendarId')=?)""", (s["account"], s["calendarId"])*2):
+                event = json.loads(row[0])
+                if not event.get("recurrence") and not event.get("recurringEventId"):
+                    singles[event["id"]] = event
+        prior = "SELECT id FROM schedule_items WHERE id GLOB 'google-*' AND cancelled=0"
+        if not rebuild:
+            prior += " AND json_extract(payload,'$.google.seriesId') IS NOT NULL"
+        retire.update(row[0] for row in db.execute(prior))
+        for group in (singles, instances):
+            for event in group.values():
+                retire.discard(cache.project(db, s, event))
+        for key in retire:
+            cache.retire(db, key)
+        s["projectionConfig"] = config
+
     def sync(self, *, recover=False):
         with self.lock:
             s = self.read()
@@ -412,29 +468,7 @@ class Calendar:
                     changes, final = self.feed(s, None)
                 instances, windows = self.expanded(s)
                 with self.store.connect(write=True) as db:
-                    if not token:
-                        db.execute("DELETE FROM schedule_google_events")
-                    for key, e in changes.items():
-                        if e.get("status") == "cancelled":
-                            db.execute("DELETE FROM schedule_google_events WHERE id=?", (key,))
-                        else:
-                            db.execute(
-                                "INSERT OR REPLACE INTO schedule_google_events VALUES(?,?)", (key, encoded(e))
-                            )
-                    old = {
-                        r[0]
-                        for r in db.execute(
-                            "SELECT id FROM schedule_items WHERE id GLOB 'google-*' AND cancelled=0"
-                        )
-                    }
-                    for row in db.execute("SELECT payload FROM schedule_google_events"):
-                        e = json.loads(row[0])
-                        if not e.get("recurrence") and not e.get("recurringEventId"):
-                            old.discard(cache.project(db, s, e))
-                    for e in instances.values():
-                        old.discard(cache.project(db, s, e))
-                    for key in old:
-                        cache.retire(db, key)
+                    self._project_feed(db, s, token, changes, instances)
                     db.execute(
                         """UPDATE schedule_google_operations SET payload=json_set(payload,'$.projection','current')
                         WHERE json_extract(payload,'$.account')=? AND json_extract(payload,'$.calendarId')=?

@@ -293,11 +293,19 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
         if issue == "technical_payload":
             clean = _without_attachments(result["text"])
             draft = spoken_draft(clean, settings)
-            if draft and usable(draft, source) and not evidence_conflicts(source, draft["text"]):
-                rejected(issue, dict(stage="recovery_guard", field="text", reason=issue))
+            if draft:
+                issue = usability_issue(draft, source)
+                if not issue and evidence_conflicts(source, draft["text"]):
+                    issue = "tool_status_conflict"
+                details = dict(stage="recovery_guard", field="text", reason="technical_payload")
+                if issue:
+                    details["prose_issue"] = issue
+                rejected("technical_payload", details)
+                if issue:
+                    metrics["repair_state"] = issue
+                    return None
                 metrics["omitted_attachments"] = True
                 result = dict(draft, state="semantic_unverified", emotion=result["emotion"])
-                issue = ""
         if not issue and evidence_conflicts(source, result["text"]):
             issue = "tool_status_conflict"
         metrics["repair_state"] = issue or result["state"]
@@ -318,6 +326,10 @@ async def _render_speech_lane(lane, *, display, settings, agent, metrics, send, 
             gaps = [unit for unit in reading_units(display)
                     if (_required_values(_semantic_prose(unit)) - _critical_values(text)
                         or _unspoken_flags(_semantic_prose(unit), text))]
+            # A single gap covering all of Display is already the full rewrite
+            # below. Rendering it twice can repeat both a failed request and prose.
+            if gaps == [display.strip()]:
+                gaps = []
             additions = []
             for unit in gaps:
                 repaired = await rewrite(unit)

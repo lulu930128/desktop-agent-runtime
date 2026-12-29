@@ -10,12 +10,9 @@ from kuro_core.schedule_store import ScheduleStore
 from kuro_core.schedule_notifications import ScheduleNotifications, CONSUMER_COMMAND_CONTRACT
 from kuro_core.schedule_contract import ScheduleConflict
 
-ROOT=Path(__file__).resolve().parents[1]
-
-
 class NotificationCommands(unittest.TestCase):
     def setUp(self):
-        self.directory=tempfile.TemporaryDirectory(prefix=".validation-web-notice-",dir=ROOT)
+        self.directory=tempfile.TemporaryDirectory(prefix=".validation-web-notice-")
         self.addCleanup(self.directory.cleanup)
         self.path=Path(self.directory.name)/"synthetic.sqlite3"
         KuroCoreStore(self.path).initialize()
@@ -100,7 +97,7 @@ class NotificationCommands(unittest.TestCase):
         self.assertEqual(outcomes,[{"state":"dismissed"}]*2)
         self.assertEqual(self.count("schedule_notification_audit"),before+1)
 
-    def test_actual_controller_http_command_replay_and_conflict(self):
+    def controller(self):
         from types import SimpleNamespace
         from kuro_core.api_server import CoreApiServer
         from kuro_core.schedule_api import ScheduleCapability
@@ -113,11 +110,16 @@ class NotificationCommands(unittest.TestCase):
         from kuro_core.calendar_service import Calendar
         capability.calendar = Calendar(self.store, "UTC")
         capability.timezone = "UTC"
+        api.register("GET", "/status", lambda _: {"contract":"kuro.core.api.v1","instanceId":"test"})
         capability.register_routes(api); api.start()
         self.addCleanup(api.stop)
         controller = QtLauncherController.__new__(QtLauncherController)
         controller.core_runtime = CoreRuntime(SimpleNamespace(core_enabled=True, core_port=api.port), lambda _: None)
         controller.core_runtime.token = "synthetic-notification-command-token-0000"
+        return controller
+
+    def test_actual_controller_http_command_replay_and_conflict(self):
+        controller = self.controller()
         p = self.payload()
         self.assertEqual(controller.schedule_notification_command(p)["state"], "dismissed")
         count = self.count("schedule_notification_audit")
@@ -126,6 +128,48 @@ class NotificationCommands(unittest.TestCase):
         p["idempotencyKey"] = "stale-revision"
         with self.assertRaisesRegex(RuntimeError, "409"):
             controller.schedule_notification_command(p)
+
+    def test_same_due_time_101_through_qt_broker_and_workspace(self):
+        import json
+        import os
+        from unittest.mock import Mock, patch
+        from kuro_launcher.qt_web_adapter import QtOwnerAdapter
+        from kuro_launcher.qt_web_protocol import CONTRACT, RequestBroker
+        from web_candidate_fixtures import ChatFixture
+        from open_llm_vtuber.agent_workspace import web_calendar
+        with self.store.connect(write=True) as db:
+            raw = db.execute("SELECT payload FROM schedule_items").fetchone()[0]
+            db.executemany("INSERT INTO schedule_items(id,revision,payload,cursor) VALUES(?,1,?,'2026-10-10')",
+                           [(f"test-{n}",raw) for n in range(100)])
+        self.store.advance("2026-10-11")
+        self.notices.tick(now=self.now.isoformat())
+        controller = self.controller()
+        adapter = QtOwnerAdapter(controller, ChatFixture(), lambda work, done:done(work()), window_action=Mock())
+        replies = []
+        broker = RequestBroker(adapter, lambda *_:False, replies.append)
+        def page(body):
+            broker.submit(json.dumps(dict(contract=CONTRACT, id=f"read-{len(replies)}", expected=adapter.identity(),
+                          method="schedule", payload=dict(action="notifications",payload=body))))
+            return replies[-1]["result"]
+        first = page({})
+        self.assertEqual(len(first["items"]), 100)
+        self.assertTrue(first["hasMore"])
+        continuation = {"cursor": first["nextCursor"]}
+        second = page(continuation)
+        self.assertFalse(second["hasMore"])
+        self.assertIsNone(second["nextCursor"])
+        rows = first["items"] + second["items"]
+        self.assertEqual(len({x["id"] for x in rows}), 101)
+        self.assertEqual([x["id"] for x in rows], sorted(x["id"] for x in rows))
+        self.assertNotIn("leaseToken", json.dumps(rows))
+        with patch.dict(os.environ, KURO_CORE_URL=controller.core_runtime.url,
+                        KURO_CORE_TOKEN=controller.core_runtime.token, KURO_CORE_INSTANCE="test"):
+            for request, expected in (({}, first), (continuation, second)):
+                actual = web_calendar._invoke("actor", "notifications", request, None, False)
+                self.assertEqual(actual["items"], expected["items"])
+                self.assertEqual(actual["nextCursor"], expected["nextCursor"])
+        self.assertFalse(page({"cursor":"bad"})["ok"])
+        self.assertFalse(page({"offset":100})["ok"])
 
 
 if __name__=="__main__":unittest.main()

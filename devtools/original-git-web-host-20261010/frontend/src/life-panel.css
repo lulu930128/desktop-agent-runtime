@@ -12,6 +12,11 @@
 .lf .lf-status:empty{display:none}
 .lf .lf-status{color:var(--accent);margin:10px 0}
 .lf .lf-grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(282px,100%),1fr));align-items:start}
+.lf-comparison{overflow:auto}
+.lf-comparison table{width:100%;border-collapse:collapse;background:white;white-space:nowrap}
+.lf-comparison th,.lf-comparison td{text-align:center;padding:6px;border-bottom:1px solid var(--edge)}
+.lf-comparison th{background:var(--mist);font-weight:600}
+.lf-comparison button{min-width:44px}
 .lf .lf-card{padding:18px;border:1px solid var(--edge);border-radius:16px;background:white;box-shadow:0 5px 18px #193a3010}
 .lf [data-actor=yumi_01]{--accent:#445b97;--mist:#eff3ff}
 .lf h2,.lf h3,.lf h4,.lf p{margin:0;color:var(--ink);line-height:1.45}

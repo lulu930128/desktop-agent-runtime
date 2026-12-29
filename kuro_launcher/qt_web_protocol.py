@@ -259,10 +259,11 @@ def validate(method, p):
             if not re.fullmatch(r"[a-f0-9]{64}", body["expectedRevision"]): raise Rejected("notification_revision_required")
             body.pop("confirmed", None)
             return True
-        fields = {"status": set(), "notifications": set(), "view": {"start", "end", "timezone", "limit", "offset"},
+        fields = {"status": set(), "notifications": {"cursor"}, "view": {"start", "end", "timezone", "limit", "offset"},
                   "item": {"id"}, "prepare": {"item"}, "mutate": {"action", "idempotencyKey", "id", "expectedRevision", "item", "scope", "occurrenceDate", "confirmed"}}
         if not isinstance(action, str) or action not in fields: raise Rejected("schedule_action_unsupported")
         object_fields(body, fields[action])
+        if action == "notifications" and "cursor" in body: string(body["cursor"], 200)
         if action == "item": string(body.get("id"))
         if action == "view":
             for key in ("start", "end", "timezone"): string(body.get(key), 80)

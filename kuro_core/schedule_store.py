@@ -198,12 +198,13 @@ class ScheduleStore:
                     if conn.execute("SELECT 1 FROM schedule_occurrences WHERE item_id=? AND original_date>=? AND (exception=1 OR state!='pending') LIMIT 1", (item_id, original)).fetchone():
                         raise ScheduleConflict("Future exceptions or completed history require resolution")
                     conn.execute("UPDATE schedule_items SET cutoff=? WHERE id=?", (original, item_id))
-                    conn.execute("UPDATE schedule_occurrences SET cancelled=1 WHERE item_id=? AND original_date>=?", (item_id, original))
                     if action == "update":
                         replacement = validate_item(command.get("item"))
                         child_id = uuid.uuid4().hex
                         conn.execute("INSERT INTO schedule_items(id,revision,payload,cursor,lineage) VALUES(?,1,?,?,?)", (child_id, encoded(replacement), anchor_date(replacement).isoformat(), item_id))
                         conn.execute("INSERT INTO schedule_revisions(item_id,revision,command,created_at) VALUES(?,1,?,?)", (child_id, encoded(command), datetime.now(UTC).isoformat()))
+                        self._carry_split(conn, item_id, child_id, item, replacement, found)
+                    conn.execute("UPDATE schedule_occurrences SET cancelled=1 WHERE item_id=? AND original_date>=?", (item_id, original))
                 elif action == "cancel":
                     conn.execute("UPDATE schedule_items SET cancelled=1 WHERE id=?", (item_id,))
                     conn.execute("UPDATE schedule_occurrences SET cancelled=1 WHERE item_id=? AND state='pending'", (item_id,))
@@ -224,8 +225,9 @@ class ScheduleStore:
                                 self._put_occurrence(conn, item_id, current["original_date"], occurrence(replacement, day(current["original_date"])))
                     conn.execute("UPDATE schedule_items SET payload=? WHERE id=?", (encoded(replacement), item_id))
                 conn.execute("UPDATE schedule_items SET revision=? WHERE id=?", (revision, item_id))
-                # Delivery creation/dispatch is M5. Already-pending records must not survive edits.
-                delivery_sql = "UPDATE schedule_notification_deliveries SET state='cancelled' WHERE item_id=? AND state IN ('pending','ready','suppressed','snoozed','claimed','dispatching')"
+                # Keep the same lease, snooze and audit identity for copy-only
+                # edits (including edits to the parent of a moved exception).
+                delivery_sql = "SELECT * FROM schedule_notification_deliveries WHERE item_id=? AND state IN ('pending','ready','suppressed','snoozed','claimed','dispatching')"
                 delivery_args = [projection or item_id]
                 if scope == "this":
                     delivery_sql += " AND original_date=?"
@@ -233,13 +235,62 @@ class ScheduleStore:
                 elif scope == "future":
                     delivery_sql += " AND original_date>=?"
                     delivery_args.append(original)
-                conn.execute(delivery_sql, delivery_args)
+                from .schedule_notifications import ScheduleNotifications
+                notices = ScheduleNotifications(self)
+                for delivery in conn.execute(delivery_sql, delivery_args).fetchall():
+                    if action == "update" and notices._active(conn, delivery):
+                        # Authorization can race the worker's next tick. Read
+                        # the actual occurrence so exception titles stay intact.
+                        conn.execute("""UPDATE schedule_notification_deliveries SET title=(
+                            SELECT json_extract(payload,'$.title') FROM schedule_occurrences
+                            WHERE item_id=? AND original_date=?) WHERE id=?""",
+                            (item_id, delivery["original_date"], delivery["id"]))
+                        continue
+                    state = "unknown" if delivery["state"] == "dispatching" else "cancelled"
+                    conn.execute("UPDATE schedule_notification_deliveries SET state=? WHERE id=?",
+                                 (state, delivery["id"]))
             conn.execute("INSERT INTO schedule_revisions(item_id,revision,command,created_at) VALUES(?,?,?,?)", (item_id, revision, encoded(command), datetime.now(UTC).isoformat()))
             response = self._public(self._record(conn, item_id))
             if action == "update" and command.get("scope") == "future":
                 response["successor"] = self._public(self._record(conn, child_id))
             conn.execute("INSERT INTO schedule_mutations VALUES(?,?,?)", (key, digest, encoded(response)))
             return response
+
+    @staticmethod
+    def _carry_split(conn, parent, child, item, replacement, found):
+        """Copy-only future edits split the series, not the reminder identity."""
+        first = found["original_date"]
+        rule = replacement["recurrence"] or {}
+        if anchor_date(replacement).isoformat() != first:
+            return
+        # The first slot anchors the same wall clock and recurrence phase.
+        # Count/until can shorten the retained prefix or extend the child.
+        if any(rule.get(k) != item["recurrence"].get(k) for k in ("frequency", "interval", "weekdays")):
+            return
+        original = json.loads(found["payload"])
+        if any(original.get(k) != v for k, v in replacement.items() if k not in {"title", "notes", "recurrence"}):
+            return
+        conn.execute("""INSERT INTO schedule_occurrences(item_id,original_date,payload,reason,start_utc,end_utc)
+            SELECT ?,original_date,json_set(payload,'$.title',?,'$.notes',?),reason,start_utc,end_utc
+            FROM schedule_occurrences WHERE item_id=? AND original_date BETWEEN ? AND ? AND cancelled=0
+            ORDER BY original_date LIMIT ?""",
+            (child, replacement["title"], replacement["notes"], parent, first,
+             rule.get("until", "9999-12-31"), rule.get("count", -1)))
+        ordinal, last = conn.execute("SELECT COUNT(*),MAX(original_date) FROM schedule_occurrences WHERE item_id=?",
+                                     (child,)).fetchone()
+        if ordinal:
+            cursor = day(last) + timedelta(days=1)
+            conn.execute("UPDATE schedule_items SET cursor=?,ordinal=? WHERE id=?", (cursor.isoformat(),ordinal,child))
+            # Rebind only the retained slots and their exact reminder rule.
+            # Receipts from previous, different times stay with the parent.
+            from .schedule_notifications import ScheduleNotifications
+            conn.create_function("notice_rule", 1, lambda raw: ScheduleNotifications._key(json.loads(raw)))
+            conn.execute("""UPDATE schedule_notification_deliveries SET item_id=?,title=?
+                WHERE item_id=? AND original_date BETWEEN ? AND ? AND EXISTS (
+                    SELECT 1 FROM schedule_occurrences o WHERE o.item_id=?
+                    AND o.original_date=schedule_notification_deliveries.original_date
+                    AND notice_rule(o.payload)=schedule_notification_deliveries.rule_revision)""",
+                (child,replacement["title"],parent,first,last,child))
 
     @staticmethod
     def _put_occurrence(conn, item_id, original, payload, *, exception=0, reason=None):
@@ -256,8 +307,12 @@ class ScheduleStore:
         integer(budget, "budget", 1, 10000)
         used = 0
         with self.connect(write=True) as conn:
-            rows = conn.execute("SELECT * FROM schedule_items WHERE cancelled=0 AND id NOT GLOB 'google-*' ORDER BY cursor,id").fetchall()
+            rows = conn.execute("""SELECT * FROM schedule_items
+                    WHERE cancelled=0 AND cursor<=? AND id NOT GLOB 'google-*'
+                    ORDER BY cursor,id""", (horizon.isoformat(),))
             for row in rows:
+                if used >= budget:
+                    break
                 item = json.loads(row["payload"])
                 cursor, ordinal = day(row["cursor"]), row["ordinal"]
                 rule = item["recurrence"]

@@ -1,6 +1,7 @@
 """Finite voluntary conversations. Only independently authored letters cross roles."""
 from __future__ import annotations
 
+import json
 import re
 
 from kuro_launcher.agent_work_contract import SPACE_ACTORS
@@ -116,6 +117,65 @@ def cue_target(db, actor, job, exchange):
     return None
 
 
+def correspondence(db, actor):
+    """Trace the published thread on the owner's desk only, never in the peer prompt."""
+    threads = exchanges(db, actor)[:12]
+    letters = {letter["job"]: letter for t in threads for letter in t["letters"]}
+    if not letters:
+        return []
+    # A presentation cue is neither a display ACK nor proof of a model turn.
+    keys = json.dumps(list(letters))
+    cues = dict(db.execute("""
+        SELECT job,reason FROM events WHERE kind='peer_cue'
+          AND job IN (SELECT value FROM json_each(?)) ORDER BY rowid""", (keys,)))
+    for key, letter in letters.items():
+        letter.update(cue=cues.get(key), receivedBy=None)
+    for thread in threads:
+        # Only the opening request is addressed explicitly. Concurrent joins
+        # and confirmations need not have seen one another.
+        first, *others = thread["letters"]
+        first["responses"] = [
+            dict(actor=m["actor"], job=m["job"], action=m["action"], via="response")
+            for m in others if m["action"] in ("reply", "later", "accept", "decline")
+        ]
+        if first["responses"]:
+            latest = first["responses"][-1]
+            first["receivedBy"] = dict(actor=latest["actor"], job=latest["job"], via="response")
+    # The recipient's *private* choose job stays on that actor's own desk.
+    rows = db.execute("""
+        SELECT x.value,c.job FROM steps c JOIN jobs j ON j.id=c.job
+        JOIN json_each(c.result,'$.letterContext') x
+        WHERE c.seq=0 AND c.phase='choose' AND c.state='done' AND c.actor=?
+          AND j.mode='explore' AND j.state='completed' AND j.actors=json_array(c.actor)
+          AND x.value IN (SELECT value FROM json_each(?))
+        ORDER BY c.finished, c.rowid""", (actor, keys))
+    for key, job in rows:
+        letter = letters[key]
+        if letter["actor"] != actor and "providedTo" not in letter:
+            letter["providedTo"] = dict(actor=actor, job=job, via="context")
+            # Legacy clients get the latest public response when available.
+            if not letter["receivedBy"]:
+                letter["receivedBy"] = letter["providedTo"]
+    # An acceptance is not participation. Verify the author's own join evidence.
+    joined = [t["joined"][actor] for t in threads if actor in t["joined"]]
+    if joined:
+        rows = db.execute("""
+            SELECT job,json_extract(result,'$.exchange.evidence.index'),
+                   json_extract(result,'$.reasoning.tools') FROM steps
+            WHERE seq=0 AND actor=? AND json_extract(result,'$.exchange.evidence.step')=0
+              AND job IN (SELECT value FROM json_each(?))""", (actor, json.dumps(joined)))
+        for key, index, raw in rows:
+            tools = decode(raw, list) if raw else []
+            if type(index) is int and 0 <= index < len(tools) and _participated(tools[index]):
+                letters[key]["participation"] = dict(step=0, index=index, tool=tools[index]["tool"])
+    return threads
+
+
+def _participated(tool):
+    from .life_actions import RESEARCH, EDIT, performed
+    return performed(tool) and tool.get("tool") in RESEARCH | EDIT
+
+
 def context(j, actor, names):
     from . import life
     threads = exchanges(j.db, actor)
@@ -153,9 +213,7 @@ def prepare(row, output, activity, tools):
     payload = dict(action=item["action"])
     if item["action"] == "join":
         # Participation is self-attributed, with a nontrivial successful action as evidence.
-        from .life_actions import RESEARCH, EDIT
-        index = next((i for i, t in enumerate(tools) if t["ok"] and not t.get("replay")
-                      and t["tool"] in RESEARCH | EDIT), None)
+        index = next((i for i, t in enumerate(tools) if _participated(t)), None)
         if index is None:
             row["exchangeSkipped"] = "participation_unconfirmed"
             return

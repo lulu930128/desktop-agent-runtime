@@ -564,6 +564,7 @@ class Workspace:
                     if lab:
                         # Global traits and ordinary chat memories may include unrelated projects.
                         traits, handoff = {}, None
+                        effective["selfVersion"] = 0  # No growth traits enter this model context.
                         activity["roleMemories"] = []
                         from . import peer_review
                         activity.update(peer_review.context(self.journal, actor, phase, names, topic=bibliography))

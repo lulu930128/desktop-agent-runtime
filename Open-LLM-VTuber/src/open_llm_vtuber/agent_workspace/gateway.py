@@ -426,6 +426,18 @@ class Gateway(Turns, controls.Controls):
             return await self.voice(actor, history, args, local)
         expect(actor, "INVALID")
         if op == "ai.receipt":
+            if local and history:
+                # Qt polls an exact pending request, not the whole transcript.
+                # A terminal receipt triggers the normal revision read in the view.
+                running = self.active.get(actor)
+                item = (running[1] if running and running[1]["id"] == args["request"]
+                        else self.store.receipt(actor, args["request"]))
+                expect(item["history"] == history, "UNKNOWN")
+                progress = {k: item[k] for k in ("actor", "history", "request", "state", "progress",
+                                                "source", "error", "updated") if k in item}
+                if item.get("source") == "web" and item["state"] == "pending":
+                    progress["text"] = item.get("text", "")
+                return progress
             return await self.receipt(actor, args["request"])
         if op == "ai.stop":
             running = self.active.get(actor)

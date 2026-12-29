@@ -739,7 +739,41 @@ class Journal:
         rows = self.db.execute("SELECT * FROM growth WHERE actor=? AND version<? ORDER BY version DESC LIMIT 31",
                                (actor, before or 2**63-1)).fetchall()
         return dict(ok=True, actor=actor, base=base, current=self.current(actor), more=len(rows)>30,
+                    growthStatus=self.growth_status(actor),
                     versions=[{**r, "traits":decode(r["traits"])} for r in rows[:30]])
+
+    def growth_status(self, actor):
+        """One write per author. Permission belongs to a job, never to a person."""
+        eligible, enabled, published = self.db.execute("""
+            SELECT count(*),count(*) FILTER (WHERE j.evolve=1),
+                   count(*) FILTER (WHERE j.evolve=1 AND j.outcome='published' AND w.state='done')
+            FROM steps w JOIN jobs j ON j.id=w.job
+            WHERE w.actor=? AND w.phase='write' AND j.mode IN ('discuss','research')
+        """, (actor,)).fetchone()
+        row = self.db.execute("""
+            SELECT w.job, w.seq, json_extract(w.result,'$.selfVersion') AS loadedVersion,
+                   g.version AS publishedVersion,
+                   CASE WHEN g.version IS NOT NULL THEN 'recorded'
+                        WHEN EXISTS (SELECT 1 FROM events WHERE job=w.job AND actor=w.actor
+                                     AND kind='growth_stale') THEN 'stale'
+                        WHEN json_extract(w.result,'$.growthSkipped') THEN 'invalid'
+                        WHEN json_type(w.result,'$.growth')='object' THEN 'unchanged'
+                        ELSE 'not_proposed' END AS status
+            FROM steps w JOIN jobs j ON j.id=w.job
+            LEFT JOIN growth g ON g.job=w.job AND g.actor=w.actor AND g.restored IS NULL
+            WHERE w.actor=? AND w.phase='write' AND w.state='done' AND j.mode IN ('discuss','research')
+              AND j.evolve=1 AND j.outcome='published'
+            ORDER BY (SELECT max(rowid) FROM events WHERE job=w.job AND kind='published') DESC,
+                     w.finished DESC, w.rowid DESC LIMIT 1
+        """, (actor,)).fetchone()
+        version = self.db.execute("SELECT coalesce(max(version),0) FROM growth WHERE actor=?", (actor,)).fetchone()[0]
+        detail = (f"成長筆記第 {version} 版" if version else "尚無成長筆記")
+        detail += f"。研究與討論共 {eligible} 件，其中 {enabled} 件允許更新、{published} 件已授權並發表。"
+        if row:
+            detail += {"recorded":"最近一次已記錄。", "stale":"保留較新的版本。", "invalid":"提案未通過檢查。",
+                       "unchanged":"提案與原版相同。", "not_proposed":"最近一次未提出更新。"}[row["status"]]
+        return dict(eligibleJobs=eligible, enabledJobs=enabled, publishedWrites=published, version=version,
+                    lastWrite=dict(row) if row else None, detail=detail+"自主探索與群聊不更新成長筆記。")
 
     def _grow(self, actor, base, traits, reason, job, restored=None):
         current = self.current(actor)

@@ -100,6 +100,13 @@ class LifeV3(IsolatedAsyncioTestCase):
                 self.assertEqual(thread["status"], status)
                 self.assertEqual(thread["letters"][-1]["text"], message)
         self.assertEqual(len(self.mail), 7)
+        for actor in (K, Y):
+            thread, = (await self.cmd("life", actor))["sharedLife"]
+            own, = [m for m in thread["letters"] if m["actor"] == actor and m["action"] == "join"]
+            self.assertEqual(own["participation"], dict(step=0, index=0, tool="save_personal_file"))
+            self.assertEqual(own["job"], thread["joined"][actor])
+            self.assertFalse(any("participation" in m for m in thread["letters"] if m["actor"] != actor))
+        self.assertNotIn("receivedBy", str(life_social.context(self.db, Y, self.configs)))
         for actor, messages, system in self.mail:
             self.assertEqual(len(messages), 1)
             self.assertNotRegex(str(messages)+system, "角色私稿|privateToolReceipt|interest-|persona-|只是假設")
@@ -197,8 +204,36 @@ class LifeV3(IsolatedAsyncioTestCase):
         for actor in (K, Y):
             threads = life_social.exchanges(self.db.db, actor)
             self.assertCountEqual([t["status"] for t in threads], ["decline", "unanswered"])
+            thread, = [t for t in (await self.cmd("life", actor))["sharedLife"] if t["status"] == "decline"]
+            start, end = thread["letters"]
+            self.assertEqual(start["receivedBy"]["job"], end["job"])
+            self.assertEqual(end["text"], self.responses[Y])
+            self.assertFalse(thread["joined"])
             self.assertFalse(any(first["id"] in k for k in life_social.context(self.db, actor, self.configs)["socialOptions"]))
         self.assertEqual(self.db.db.execute("SELECT count(*) FROM jobs WHERE state='queued'").fetchone()[0], 2)
+
+    async def test_queued_cue_then_rest_is_not_acceptance(self):
+        self.letters()
+        self.desktop.recipients = lambda actor: {"target": NS()}
+        self.decide(K, "social", "invite/" + Y)
+        self.responses[K] = "一起試試看嗎？"
+        y = await self.enable(Y, "two")
+        self.pick(Y, "rest")
+        with patch.object(self.desk.pet_activity, "emit") as emit:
+            key = await self.enable(first=True)
+            await self.settle(key)
+            self.desk.pet_activity.completed(self.db, self.db.steps(key))
+            self.assertEqual([c.args for c in emit.call_args_list if c.args[1] == "peer"], [(Y, "peer")])
+        thread, = (await self.cmd("life", Y))["sharedLife"]
+        self.assertEqual(thread["letters"][0]["cue"], "queued")
+        self.assertIsNone(thread["letters"][0]["receivedBy"])
+        self.pick(K, "rest")
+        self.now = at(17, "09:00")
+        self.assertEqual((await self.settle(y))["outcome"], "rest")
+        thread, = (await self.cmd("life", Y))["sharedLife"]
+        self.assertEqual(thread["letters"][0]["receivedBy"], dict(actor=Y, job=y, via="context"))
+        self.assertEqual(thread["status"], "unanswered")
+        self.assertNotIn(y, str((await self.cmd("life", K))["sharedLife"]))
 
     async def test_deferred_letter_resumes_once_after_budget_and_restart(self):
         self.letters()
@@ -304,6 +339,24 @@ class LocalGrammar(IsolatedAsyncioTestCase):
     for method in ("override", "persona", "model", "paper", "start", "stop", "settle", "pick",
                    "create", "enable_personal", "cmd", "enable", "wait_for", "asyncSetUp"):
         locals()[method] = getattr(lab.LocalLab, method)
+
+    async def test_growth_not_claimed_by_isolated_lab(self):
+        from uuid import uuid4
+        rows = [dict(id=lab.MODEL, provider="ollama", name=lab.local_choices.PREFERRED, levels=[], selectable=True)]
+        self.override(patch.object(lab.local_choices, "discover", AsyncMock(return_value=rows)))
+        # The lab owner must not receive personal observations even when versions match.
+        job = self.db.execute(dict(action="create", operation=uuid4().hex, actors=[K],
+                                   mode="discuss", topic="notes", evolve=True), {K}, {})["job"]
+        step = self.db.claim(job, self.db.step(job, 0))
+        traits = dict(style="example", interest="private", view="provisional")
+        self.db.finish(step, dict(text="ok", growth=dict(traits=traits, reason="new")), "digest-"+K)
+        self.db.complete(self.db.job(job), [])
+        self.assertEqual(self.db.current(K)["version"], 1)
+        self.pick(K, "rest")
+        result = await self.settle(await self.enable(K, lab.MODEL, True))
+        self.assertEqual(self.calls[-1][2]["observations"], {})
+        self.assertEqual(result["steps"][0]["result"]["selfVersion"], 0)
+        self.assertEqual(self.db.current(K)["version"], 1)
 
     async def test_receipts_do_not_promote_generated_prose(self):
         rows = [dict(id=lab.MODEL, provider="ollama", name=lab.local_choices.PREFERRED,

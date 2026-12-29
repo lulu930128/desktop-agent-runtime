@@ -59,6 +59,7 @@ class ScheduleNotifications:
         zone(default_timezone)
         self.store = store
         self.default_timezone = default_timezone
+        self._checkpoint = None
 
     def _preferences(self, conn):
         row = conn.execute("SELECT payload FROM schedule_preferences WHERE id=1").fetchone()
@@ -96,14 +97,57 @@ class ScheduleNotifications:
             return False
         return item["notification"]["enabled"] and self._key(item) == delivery["rule_revision"]
 
+    def _changed_occurrences(self, conn):
+        # The v5 schedule generation captures edits, expansion and transfers.
+        # On a changed generation reconcile the rule with the existing delivery,
+        # including the local/Google inheritance check on mapped occurrences.
+        conn.create_function("notice_rule", 1, lambda raw: self._key(json.loads(raw)))
+        return conn.execute("""SELECT o.* FROM schedule_occurrences o JOIN schedule_visible i ON i.id=o.item_id
+            WHERE i.cancelled=0 AND o.cancelled=0 AND o.reason IS NULL AND o.state='pending'
+            AND json_extract(o.payload,'$.notification.enabled')=1
+            AND (json_extract(o.payload,'$.localSource') IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM schedule_transfers t WHERE t.source=o.item_id)
+                 OR NOT EXISTS (SELECT 1 FROM schedule_notification_deliveries d
+                     WHERE d.item_id=o.item_id AND d.original_date=o.original_date
+                     AND d.rule_revision=notice_rule(o.payload)
+                     AND d.title IS json_extract(o.payload,'$.title') AND d.state!='cancelled'))""").fetchall()
+
+    def _reevaluate(self, conn, now, prefs, changed, previous):
+        # Always process due work and lease expiry. Only scan for stale rules
+        # when the underlying schedule changed. The time index covers events
+        # ending during a sleep or while a reminder is snoozed.
+        sql = """SELECT * FROM schedule_notification_deliveries WHERE
+            (state IN ('pending','snoozed') AND due_at<=:now)
+            OR (state IN ('claimed','dispatching') AND lease_until<=:now)
+            OR (state IN ('ready','suppressed') AND (state!=:active OR due_at<:old OR due_at>:now))"""
+        args = dict(now=now.isoformat(), old=(now-timedelta(minutes=30)).isoformat(),
+                    active="suppressed" if self._quiet(now, prefs) else "ready")
+        if changed:
+            sql += """ OR (state IN ('pending','ready','suppressed','snoozed','claimed','dispatching')
+                AND NOT EXISTS (SELECT 1 FROM schedule_occurrences o JOIN schedule_visible i ON i.id=o.item_id
+                    WHERE o.item_id=schedule_notification_deliveries.item_id
+                    AND o.original_date=schedule_notification_deliveries.original_date
+                    AND i.cancelled=0 AND o.cancelled=0 AND o.reason IS NULL AND o.state='pending'
+                    AND json_extract(o.payload,'$.notification.enabled')=1
+                    AND (o.end_utc>:now OR json_extract(o.payload,'$.trackCompletion')=1)
+                    AND notice_rule(o.payload)=schedule_notification_deliveries.rule_revision))"""
+        else:
+            sql += """ UNION SELECT d.* FROM schedule_occurrences o
+                JOIN schedule_notification_deliveries d ON d.item_id=o.item_id AND d.original_date=o.original_date
+                WHERE o.end_utc>:previous AND o.end_utc<=:now AND json_extract(o.payload,'$.trackCompletion')=0
+                AND d.state IN ('pending','ready','suppressed','snoozed','claimed','dispatching')"""
+            args["previous"] = previous.isoformat()
+        return conn.execute(sql, args).fetchall()
+
     def tick(self, *, now=None):
-        now = aware(now).astimezone(UTC) if now else datetime.now(UTC)
         with self.store.connect(write=True) as conn:
+            now = aware(now).astimezone(UTC) if now else datetime.now(UTC)
             prefs = self._preferences(conn)
+            generation = conn.execute("SELECT version FROM schedule_generation WHERE id=1").fetchone()[0]
+            last, previous = self._checkpoint or (None, now)
+            changed = generation != last or now < previous
             # Materialized instances only; never fabricate an unexpanded occurrence.
-            rows = conn.execute("""SELECT o.* FROM schedule_occurrences o JOIN schedule_visible i ON i.id=o.item_id
-                WHERE i.cancelled=0 AND o.cancelled=0 AND o.reason IS NULL AND o.state='pending'
-                AND json_extract(o.payload,'$.notification.enabled')=1""").fetchall()
+            rows = self._changed_occurrences(conn) if changed else ()
             for row in rows:
                 item = json.loads(row["payload"])
                 # Existing leases still need the state pass below. Do not recreate
@@ -126,6 +170,12 @@ class ScheduleNotifications:
                     DO UPDATE SET title=excluded.title,state=CASE WHEN state='cancelled' THEN 'pending' ELSE state END
                     WHERE state='cancelled' OR title IS NOT excluded.title""",
                     (delivery_id,row["item_id"],row["original_date"],key,item["notification"]["channel"],due.isoformat(),item["title"],now.isoformat()))
+                if inherited or due_error:
+                    # After a future-series split the stored ID can still be
+                    # the original parent's. Use the actual upsert target.
+                    delivery_id = conn.execute("""SELECT id FROM schedule_notification_deliveries
+                        WHERE item_id=? AND original_date=? AND rule_revision=? AND channel=?""",
+                        (row["item_id"],row["original_date"],key,item["notification"]["channel"])).fetchone()[0]
                 if inherited and not due_error:
                     conn.execute("""UPDATE schedule_notification_deliveries SET due_at=?,snooze_until=?,state='snoozed'
                         WHERE id=? AND state IN ('pending','ready','suppressed','snoozed') AND due_at<?""",
@@ -135,7 +185,7 @@ class ScheduleNotifications:
                     if previous != "failed":
                         conn.execute("UPDATE schedule_notification_deliveries SET state='failed' WHERE id=?",(delivery_id,))
                         self._audit(conn,delivery_id,"reminder_time_dst_gap",now)
-            for row in conn.execute("SELECT * FROM schedule_notification_deliveries WHERE state IN ('pending','ready','suppressed','snoozed','claimed','dispatching')").fetchall():
+            for row in self._reevaluate(conn, now, prefs, changed, previous):
                 target = row["state"]
                 if not self._active(conn,row,now):
                     target = "unknown" if target=="dispatching" else "cancelled"
@@ -149,16 +199,35 @@ class ScheduleNotifications:
                 if target != row["state"]:
                     conn.execute("UPDATE schedule_notification_deliveries SET state=?,updated_at=? WHERE id=?", (target,now.isoformat(),row["id"]))
                     self._audit(conn,row["id"],target,now)
+        # A rollback or restart must force a fresh reconciliation.
+        self._checkpoint = (generation, now)
         return {"evaluatedAt":now.isoformat()}
 
-    def read(self):
+    def read(self, *, cursor=None):
+        args = []
+        continuation = ""
+        if cursor is not None:
+            stamp, _, key = text(cursor, "cursor", 200).partition("|")
+            if stamp:
+                aware(stamp)
+            text(key, "delivery", 100)
+            continuation = " AND (COALESCE(d.due_at,'') < ? OR (COALESCE(d.due_at,'') = ? AND d.id > ?))"
+            args = [stamp, stamp, key]
         with self.store.connect() as conn:
             conn.execute("BEGIN")
-            rows = conn.execute("SELECT * FROM schedule_notification_deliveries WHERE state NOT IN ('cancelled','dismissed','pending') ORDER BY due_at DESC,id LIMIT 101").fetchall()
+            # Limit before looking up item revisions, even for a large same-time batch.
+            rows = conn.execute("""SELECT p.*, i.revision AS item_revision, i.cancelled AS item_cancelled
+                FROM (SELECT * FROM schedule_notification_deliveries d
+                      WHERE d.state NOT IN ('cancelled','dismissed','pending')""" + continuation + """
+                      ORDER BY d.due_at DESC,d.id LIMIT 101) p
+                JOIN schedule_items i ON i.id=p.item_id
+                ORDER BY p.due_at DESC,p.id""", args).fetchall()
             preferences = self._preferences(conn)
             return {"consumerWriteContract": CONSUMER_COMMAND_CONTRACT,
                 "preferencesRevision": self._revision(preferences),
-                "preferences":preferences,"hasMore":len(rows)>100,"items":[
+                "preferences":preferences,"hasMore":len(rows)>100,
+                "nextCursor":f"{rows[99]['due_at'] or ''}|{rows[99]['id']}" if len(rows)>100 else None,
+                "items":[
                 {"id":r["id"],"scheduleId":r["item_id"],"occurrenceDate":r["original_date"],"title":r["title"],"state":r["state"],"dueAt":r["due_at"],"channel":r["channel"],
                  "revision":self._delivery_revision(conn,r)} for r in rows[:100]]}
 
@@ -167,6 +236,10 @@ class ScheduleNotifications:
         return hashlib.sha256(encoded(value).encode()).hexdigest()
 
     def _delivery_revision(self, conn, row):
+        if "item_revision" in row.keys():
+            delivery = dict(row)
+            item = {"revision":delivery.pop("item_revision"), "cancelled":delivery.pop("item_cancelled")}
+            return self._revision({"delivery":delivery, "item":item})
         item = conn.execute("SELECT revision,cancelled FROM schedule_items WHERE id=?", (row["item_id"],)).fetchone()
         # An opaque content revision; lease tokens are never returned to Web UI.
         return self._revision({"delivery":dict(row), "item":dict(item) if item else None})
@@ -206,9 +279,17 @@ class ScheduleNotifications:
             return result
 
     def action(self, payload, *, now=None):
-        now = aware(now).astimezone(UTC) if now else datetime.now(UTC)
         self._validate_action(payload)
+        if payload["action"] == "claim":
+            # Most polls are empty. Avoid competing with materialization and
+            # calendar writers. A positive probe never grants a lease.
+            with self.store.connect() as conn:
+                if not conn.execute("""SELECT 1 FROM schedule_notification_deliveries
+                        WHERE state='ready' AND channel='desktop' LIMIT 1""").fetchone():
+                    return {"delivery": None}
         with self.store.connect(write=True) as conn:
+            # Evaluate the lease and quiet hours after acquiring the writer lock.
+            now = aware(now).astimezone(UTC) if now else datetime.now(UTC)
             return self._action_on_connection(payload, now, conn)
 
     @staticmethod
@@ -217,6 +298,7 @@ class ScheduleNotifications:
             raise ValueError("Notification action must be an object")
         action = payload.get("action")
         allowed = {"claim":{"action"},"authorize":{"action","id","leaseToken"},"ack":{"action","id","leaseToken","result"},
+                   "abandon_before_display":{"action","id","leaseToken"},
                    "dismiss":{"action","id","confirmed"},"snooze":{"action","id","confirmed","until"},"preferences":{"action","confirmed","preferences"}}
         if action not in allowed or set(payload) != allowed[action]:
             raise ValueError("Invalid notification action fields")
@@ -250,9 +332,21 @@ class ScheduleNotifications:
         row = conn.execute("SELECT * FROM schedule_notification_deliveries WHERE id=?", (text(payload.get("id"),"id",100),)).fetchone()
         if not row:
             raise LookupError("Notification not found")
-        if action in {"authorize","ack"}:
+        if action in {"authorize","ack","abandon_before_display"}:
             if payload["leaseToken"] != row["lease_token"] or not row["lease_until"] or aware(row["lease_until"]) <= now:
                 raise ScheduleConflict("Delivery lease expired")
+            if action == "abandon_before_display":
+                # Qt lost the authorize response before queuing any UI work.
+                # Revoke this exact lease even if authorize arrives out of order.
+                # The next claim rechecks eligibility; no ambiguous display can
+                # enter this branch from the Qt consumer.
+                if row["state"] not in {"claimed", "dispatching"}:
+                    raise ScheduleConflict("Delivery state changed")
+                conn.execute("""UPDATE schedule_notification_deliveries
+                        SET state='ready',lease_token=NULL,lease_until=NULL,updated_at=? WHERE id=?""",
+                        (now.isoformat(), row["id"]))
+                self._audit(conn, row["id"], "abandoned_before_display", now)
+                return {"state": "ready"}
             required = "claimed" if action == "authorize" else "dispatching"
             if row["state"] != required:
                 if action == "ack" and row["state"] == payload.get("result"):

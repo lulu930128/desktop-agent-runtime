@@ -64,17 +64,32 @@ class QtScheduleDelivery(QObject):
 
     def _deliver(self):
         error = ""
+        stage, delivery_id, result = "claim", "-", "-"
         try:
             if self.stopped.is_set():
                 return
-            claim = self.controller.schedule_notification_action({"action": "claim"})
+            send = self.controller.schedule_notification_action
+            claim = send({"action": "claim"})
             delivery = claim.get("delivery")
             if not delivery or self.stopped.is_set():
                 return
             identity = {"id": delivery["id"], "leaseToken": delivery["leaseToken"]}
-            authorized = self.controller.schedule_notification_action({"action": "authorize", **identity})
+            stage, delivery_id = "authorize", identity["id"]
+            try:
+                authorized = send({"action": "authorize", **identity})
+            except (TimeoutError, ConnectionError) as exc:
+                # No display signal exists yet. Fence a late authorize and let
+                # Core decide eligibility again on its ordinary poll.
+                stage = "authorize/abandon_before_display"
+                released = send({"action": "abandon_before_display", **identity})
+                if released.get("state") != "ready":
+                    raise RuntimeError("Unconfirmed lease release")
+                error = (f"Schedule notification stage=authorize id={delivery_id} "
+                         f"recovered=abandoned_before_display cause={type(exc).__name__}")
+                return
             if authorized.get("ok") is False or authorized.get("state") != "dispatching":
                 return
+            stage = "display"
             request = _DisplayRequest(str(authorized.get("title") or "有安排需要查看"),
                                       time.monotonic() + self.DISPLAY_TIMEOUT)
             self.pending = request
@@ -84,10 +99,28 @@ class QtScheduleDelivery(QObject):
             with request.lock:
                 request.cancelled = True
                 result = request.result
-            self.controller.schedule_notification_action({"action": "ack", **identity, "result": result})
+            stage = "ack"
+            receipt = {"action": "ack", **identity, "result": result}
+            try:
+                ack = send(receipt)
+            except (TimeoutError, ConnectionError) as exc:
+                if self.stopped.is_set():
+                    raise
+                # Core accepts the same result on the same lease idempotently.
+                # Do not claim, authorize or show again.
+                stage = "ack/reconcile"
+                ack = send(receipt)
+                error = (f"Schedule notification stage=ack id={delivery_id} "
+                         f"recovered={result} cause={type(exc).__name__}")
+            if ack.get("state") != result:
+                raise RuntimeError("Unconfirmed delivery receipt")
+            if result != "delivered" and not error:
+                error = (f"Schedule notification stage=display id={delivery_id} "
+                         f"result={result} ack=confirmed")
         except Exception as exc:
             # Do not leak lease tokens, notification titles or private responses.
-            error = f"Schedule notification delivery failed: {type(exc).__name__}"
+            error = (f"Schedule notification delivery failed: {type(exc).__name__} "
+                     f"stage={stage} id={delivery_id} display={result}")
         finally:
             self.pending = None
             self.completed.emit(error)

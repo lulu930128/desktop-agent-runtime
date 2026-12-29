@@ -270,7 +270,7 @@ class NotificationTests(unittest.TestCase):
                 return {"ok": True, "delivery": {"id": "fixture", "leaseToken": "synthetic"}}
             if payload["action"] == "authorize":
                 return {"ok": True, "state": "dispatching", "title": "Fixture reminder"}
-            return {"ok": True}
+            return {"ok": True, "state": payload["result"]}
         self.request = request
         self.controller.schedule_notification_action.side_effect = request
 
@@ -340,9 +340,11 @@ class NotificationTests(unittest.TestCase):
         self.controller.schedule_notification_action.side_effect = request
         self.delivery.poll()
         self.wait_idle()
-        self.assertEqual(len(self.calls), 3)
+        self.assertEqual([p["action"] for p in self.calls], ["claim", "authorize", "ack", "ack"])
+        self.assertEqual(self.calls[-2], self.calls[-1])
         self.tray.showMessage.assert_called_once()
-        self.log.assert_called_once_with("Schedule notification delivery failed: TimeoutError")
+        self.log.assert_called_once_with(
+            "Schedule notification delivery failed: TimeoutError stage=ack/reconcile id=fixture display=delivered")
 
     def test_single_inflight_including_ack(self):
         entered, release = threading.Event(), threading.Event()
@@ -394,6 +396,8 @@ class NotificationTests(unittest.TestCase):
         self.wait_idle()
         self.controller.schedule_notification_action.assert_called_once()
         self.tray.showMessage.assert_not_called()
+        self.log.assert_called_once_with(
+            "Schedule notification delivery failed: TimeoutError stage=claim id=- display=-")
 
 
 if __name__ == "__main__":

@@ -7,6 +7,8 @@ import re
 import socket
 import subprocess
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -112,10 +114,61 @@ def windows_hidden_subprocess_kwargs(extra_creationflags: int = 0) -> Dict[str, 
     return kwargs
 
 
-def get_listening_pid_windows(port: int, host: Optional[str] = None) -> Optional[int]:
-    """Best-effort: find PID listening on tcp:<port> (Windows only)."""
-    if os.name != "nt":
-        return None
+_listener_sample = ContextVar("launcher_listener_sample", default=None)
+
+
+@contextmanager
+def listener_snapshot(sample=None):
+    """Share one lazy observation only. Recovery and process actions run outside."""
+    token = _listener_sample.set({} if sample is None else sample)
+    try:
+        yield
+    finally:
+        _listener_sample.reset(token)
+
+
+def _tcp_owners():
+    """GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER, both address families."""
+    import ctypes
+    import struct
+
+    read = ctypes.WinDLL("iphlpapi").GetExtendedTcpTable
+    read.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_int,
+                     ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    read.restype = ctypes.c_uint32
+    owners = []
+    for family, row in ((socket.AF_INET, struct.Struct("<I4sI4sII")),
+                        (socket.AF_INET6, struct.Struct("<16sII16sIIII"))):
+        size = ctypes.c_uint32(4096)
+        for _ in range(4):
+            buf = ctypes.create_string_buffer(size.value)
+            code = read(buf, ctypes.byref(size), False, family, 3, 0)
+            if code == 122:  # ERROR_INSUFFICIENT_BUFFER, including a growing table
+                continue
+            if code:
+                raise ctypes.WinError(code)
+            count, = struct.unpack_from("<I", buf)
+            if 4 + row.size * count > len(buf):
+                raise ValueError("incomplete TCP table")
+            for i in range(count):
+                fields = row.unpack_from(buf, 4 + i*row.size)
+                if family == socket.AF_INET:
+                    state, addr, port, _, _, pid = fields
+                else:
+                    addr, _, port, _, _, _, state, pid = fields
+                if state == 2:
+                    owners.append((socket.inet_ntop(family, addr), socket.ntohs(port & 65535), pid))
+            break
+        else:
+            raise OSError("TCP table changed during sampling")
+    return owners
+
+
+def _listener_rows():
+    try:
+        return _tcp_owners()
+    except (OSError, AttributeError, ValueError):
+        pass
     try:
         # netstat output:  TCP  127.0.0.1:1188  0.0.0.0:0  LISTENING  1234
         out = subprocess.check_output(
@@ -126,19 +179,36 @@ def get_listening_pid_windows(port: int, host: Optional[str] = None) -> Optional
             timeout=2.0,
             **windows_hidden_subprocess_kwargs(),
         )
+        rows = []
         for line in out.splitlines():
             if "LISTENING" not in line:
                 continue
             parts = line.split()
             if len(parts) >= 5 and parts[-1].isdigit():
                 address, _, local_port = parts[1].rpartition(":")
-                if local_port == str(int(port)) and (
-                    host is None or address.strip("[]") in {host, "0.0.0.0", "::"}
-                ):
-                    return int(parts[-1])
-    except Exception:
+                if parts[0] == "TCP" and local_port.isdigit():
+                    rows.append((address.strip("[]"), int(local_port), int(parts[-1])))
+        return rows
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def get_listening_pid_windows(port: int, host: Optional[str] = None) -> Optional[int]:
+    if os.name != "nt":
         return None
-    return None
+    sample = _listener_sample.get()
+    if sample is None:
+        sample = {}
+    if "rows" not in sample:
+        sample["rows"] = _listener_rows()
+    def matches(address):
+        if host is None:
+            return True
+        if host == "localhost":
+            return address in {"127.0.0.1", "::1", "0.0.0.0", "::"}
+        return address in (host.strip("[]"), "::" if ":" in host else "0.0.0.0")
+    pids = {pid for addr, local, pid in sample["rows"] if local == port and matches(addr)}
+    return next(iter(pids)) if len(pids) == 1 and 0 not in pids else None
 
 
 

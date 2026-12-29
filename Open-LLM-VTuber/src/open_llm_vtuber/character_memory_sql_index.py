@@ -21,6 +21,7 @@ from typing import Any
 from .character_memory_lifecycle import is_active_memory, has_save_authorization
 from .character_memory_retriever import (
     KeywordMemoryIndex,
+    MemoryPlanOrder,
     MemorySearchHit,
     clean_text,
     entry_scope_level,
@@ -238,6 +239,7 @@ class SQLiteMemoryIndex:
                            json_extract(entry_json,'$.valid_to'))"""
         args = (namespace, visibility.historical or bool(visibility.cutoff))
         limit = max(plan.max_entries * 8, 1)
+        order = MemoryPlanOrder(plan)
         with closing(self._connect()) as conn:
             conn.create_function("scope_visible", 2, lambda level, owner: visibility.scope(namespace, level, owner))
             conn.create_function("time_visible", 3, visibility.time)
@@ -247,10 +249,13 @@ class SQLiteMemoryIndex:
             decoded = set()
             if terms:
                 start = perf_counter()
+                # Resolve equal BM25 scores before limiting the shortlist.
+                conn.create_function("plan_priority", 2, order.priority)
                 rows = conn.execute(
                     f"""SELECT entry_id,entry_json,bm25(memory_entries_fts) rank FROM memory_entries m
                     JOIN memory_entries_fts ON memory_entries_fts.rowid=m.rowid
-                    WHERE {where} AND memory_entries_fts MATCH ? ORDER BY rank,entry_id LIMIT ?""",
+                    WHERE {where} AND memory_entries_fts MATCH ?
+                    ORDER BY rank,plan_priority(m.scope_level,m.memory_type),entry_id LIMIT ?""",
                     (*args, expression, limit),
                 )
                 for row in rows:
@@ -278,7 +283,7 @@ class SQLiteMemoryIndex:
                 for identity in dense.keys() & hits.keys():
                     previous = hits[identity]
                     hits[identity] = MemorySearchHit(
-                        previous.entry, dense[identity] + previous.score, ("fts", "vector")
+                        previous.entry, dense[identity] + previous.score, ("fts", "vector"), dense[identity]
                     )
                 remaining = dense.keys() - decoded
                 if remaining:
@@ -293,10 +298,10 @@ class SQLiteMemoryIndex:
                         entry = json.loads(row["entry_json"])
                         if has_save_authorization(entry):
                             hits[row["entry_id"]] = MemorySearchHit(
-                                entry, dense[row["entry_id"]], ("vector",)
+                                entry, dense[row["entry_id"]], ("vector",), dense[row["entry_id"]]
                             )
             recall_count("memory_hits", len(hits))
-            return sorted(hits.values(), key=lambda h: (-h.score, h.entry["id"]))
+            return sorted(hits.values(), key=order.key)
 
     def search(self, entries, plan, *, namespace=""):
         eligible = {self._entry_id(entry) for entry in entries}

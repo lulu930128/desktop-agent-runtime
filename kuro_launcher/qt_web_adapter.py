@@ -623,7 +623,7 @@ class QtOwnerAdapter:
                 if raw.get("contract") != "kuro.core.api.v1" or schedule.get("contract") != "kuro.core.schedule.v1": raise Rejected("schedule_contract_invalid")
                 return {"ok": True, **schedule}
             calls = {"view": lambda: c.read_schedule_view(**body), "item": lambda: c.read_schedule_item(body["id"]),
-                     "prepare": lambda: c.prepare_schedule(body["item"]), "notifications": c.read_schedule_notifications,
+                     "prepare": lambda: c.prepare_schedule(body["item"]), "notifications": lambda: c.read_schedule_notifications(**body),
                      "mutate": lambda: c.mutate_schedule({**body, **({"localOnly":True} if body.get("action")=="create" else {}), "confirmed": True})}
             if action not in calls: raise Rejected("schedule_action_denied")
             result = calls[action]()

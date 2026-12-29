@@ -196,14 +196,31 @@ function harness(timeout=100) {
   return {t,sent,reply,identity,event:value=>event(JSON.stringify(value))};
 }
 
-test('source-pinned bundle includes the current banner-removing owner adapter and two-row layout', () => {
-  const {createHash}=require('node:crypto');
-  const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+function pinnedBundle() {
   const repo=path.resolve(__dirname,'..');
   const release=fs.readFileSync(path.join(repo,'kuro_launcher/qt_web_release.py'),'utf8');
   const fingerprint=release.match(/fingerprint='([a-f0-9]{64})'/)[1];
   const manifestSha=release.match(/manifest_sha256='([a-f0-9]{64})'/)[1];
   const bundle=path.join(repo,'assets/qt-owner',fingerprint);
+  return {bundle,fingerprint,manifestSha};
+}
+
+function stagedBundle() {
+  const base=fs.realpathSync(process.env.PROJECT_TEST_TEMP);
+  const report=JSON.parse(fs.readFileSync(path.join(base,'report.json'),'utf8'));
+  assert.equal(report.status,'STAGING_VERIFIED');
+  assert.equal(report.productionAdoption,false);
+  assert.match(report.fingerprint,/^[a-f0-9]{64}$/);
+  const bundle=path.join(base,'assets','qt-owner',report.fingerprint);
+  assert.equal(fs.realpathSync(report.directory),bundle);
+  return {bundle,fingerprint:report.fingerprint,manifestSha:report.manifestSha256};
+}
+
+const staging=process.env.KURO_TEST_STAGED_OWNER==='1';
+test((staging?'isolated staged':'source-pinned')+' bundle includes the current banner-removing owner adapter and two-row layout', () => {
+  const {createHash}=require('node:crypto');
+  const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
+  const {bundle,fingerprint,manifestSha}=staging?stagedBundle():pinnedBundle();
   const manifestBytes=fs.readFileSync(path.join(bundle,'candidate-manifest.json'));
   assert.equal(sha(manifestBytes),manifestSha);
   const record=JSON.parse(fs.readFileSync(path.join(bundle,'owner-build.json'),'utf8'));

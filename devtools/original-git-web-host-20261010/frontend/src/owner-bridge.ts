@@ -218,7 +218,9 @@ export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
     return result;
   }
   let notifications: any = null;
+  let noticeRead = 0;
   t.on("onIdentityChange", () => {
+    noticeRead++;
     notifications = null;
     t.notify("onNotificationCapability", null);
   });
@@ -232,9 +234,24 @@ export function makeOwnerBridge(t: OwnerTransport): HistoryBridge {
         if (typeof expectedRevision !== "string") return failure("read_notification_before_confirming");
         payload = {...payload, expectedRevision, idempotencyKey: crypto.randomUUID()};
       }
+      if (action === "notifications") {
+        const {noticePages = 1, ...query} = payload;
+        const generation = ++noticeRead;
+        let page = await call("schedule", {action, payload:query});
+        const rows = new Map<string, any>();
+        for (let n=1; page.ok && generation === noticeRead; n++) {
+          for (const row of page.items || []) if (!rows.has(row.id)) rows.set(row.id,row);
+          if (!page.hasMore || n >= Number(noticePages)) break;
+          if (!page.nextCursor || !page.items?.length) {page = failure("notification_page_incomplete"); break;}
+          page = await call("schedule", {action,payload:{cursor:page.nextCursor}});
+        }
+        if (generation !== noticeRead) return failure("stale_context");
+        notifications = page.ok ? {...page,items:[...rows.values()]} : null;
+        t.notify("onNotificationCapability", notifications);
+        return notifications || page;
+      }
       const result = await call("schedule", {action, payload});
-      if (action === "notifications") { notifications = result?.ok ? result : null; t.notify("onNotificationCapability", notifications); }
-      if (action === "notification-action") notifications = null; // Re-read before another action; never retry unknown.
+      if (action === "notification-action") { noticeRead++; notifications = null; } // Re-read; never retry unknown.
       return result;
     },
     getState: () => call("getState"), getData: () => call("getData"),

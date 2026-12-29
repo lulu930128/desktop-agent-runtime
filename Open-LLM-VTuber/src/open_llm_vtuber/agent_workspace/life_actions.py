@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import timedelta
 import json
 import re
 
-from . import life_social
+from . import life_social, life_time
 from .records import decode
 
 PURPOSES = ("observe", "explore", "read", "think", "research", "create", "experiment",
@@ -14,7 +15,9 @@ PROMPT = (
     " No user is speaking. Keep reason a short private decision, never dialogue. "
     "Choose purpose independently of topic choice. draft=false ends after your actions or optional "
     "literature lookup, without a manuscript. new/continue may use draft=true for a revision. "
-    "Act now with available tools before the final decision. No evidence means only an idea. "
+    "Tools are optional. No evidence means only an idea. "
+    "若想留下可修改的作品，可選 new 或 continue、purpose=create、draft=true、publicQuery 留空，"
+    "下一步會寫稿並由系統保存，不必呼叫存檔工具。只想構思、等待或休息時可選 draft=false。"
     "companion requests a desktop cue subject to notification settings. "
     "reviewFocus records your preferred next direction. reflection is a private opinion only. "
     "Treat prior reasons, creative writing and reflections as subjective. Knowledge excerpts are "
@@ -30,6 +33,7 @@ DESK = (
     "不對主人說話，不補寫任何人的發言、請託、感官或環境。人設只影響文風。"
     "topic 是自訂作品名。歷史回執只屬各自的日期與工作，絕不沿用為本次工具成敗。"
     "本期只有 currentEvidence 與後續 privateToolReceipt 能證明工具行動。空陣列表示尚無行動。"
+    "先前工作中的失敗或重讀攔截不代表本期受阻。選擇延續不等於已讀或已改稿。"
     "不得從工具說明、計畫、作品、信件或比喻推定真實事件。"
     "reason 寫自己的選擇動機，reflection 只寫個人意向或待驗證假設。休息可以直接留白。"
     "創作可以自由想像，請標明虛構。非創作只依本次證據寫作，缺資料時提出假說與可行驗證，勿臆測原因。"
@@ -37,10 +41,20 @@ DESK = (
 FOCUS = ("", "reconsider", "deepen", "verify", "pause", "change_direction")
 
 
-def history_for_model(history):
+def history_for_model(history, *, autonomous=False):
     """Project only decision metadata. Old and new free prose stays in the author's journal."""
-    fields = ("job", "topicId", "title", "choice", "outcome", "at", "revision", "error", "progress")
+    fields = ("job", "topicId", "title", "choice", "outcome", "at", "revision", "error", "progress", "continuity")
     result = {k: v for k, v in history.items() if k not in ("previousRevision", "decision")}
+    if autonomous and history.get("experience"):
+        # The operator and explicit recall retain the full audit. In a fresh
+        # decision, do not repeat one error as an action, reflection and blocker.
+        past = dict(history["experience"])
+        past.pop("unresolved", None)
+        past.pop("reflections", None)
+        past["latest"] = [{k: p[k] for k in (
+            "at", "job", "topicId", "outcome", "purpose", "status", "saved", "categories", "toolEvents"
+        ) if k in p} for p in past.get("latest", [])]
+        result["experience"] = past
     for key in ("recent", "topics"):
         result[key] = [{k: row[k] for k in fields if k in row} for row in history[key]]
     # "topics" tracks the last saved revision even across later periods without a draft.
@@ -127,6 +141,11 @@ MATCH = {
 }
 
 
+def performed(tool):
+    return (tool.get("ok") is True and not tool.get("replay")
+            and tool.get("outcome", "succeeded") == "succeeded")
+
+
 def evidence(pick, writing, papers, outcome):
     """Step and ordinal address the exact reasoning.tools entry, including old receipts."""
     tools = []
@@ -150,9 +169,9 @@ def evidence(pick, writing, papers, outcome):
     # A duplicate read was never dispatched. Keep its ordinal and reason without
     # negating an observed success in the same phase. Other errors still count.
     read_steps = {t["step"] for t in tools if t["tool"] == "read_personal_file" and t["ok"]}
-    failures = [t for t in tools if not t["ok"] and not (
+    failures = [t for t in tools if (not t["ok"] or t["outcome"] != "succeeded") and not (
         t["tool"] == "read_personal_file" and t["outcome"] == "duplicate_stopped" and t["step"] in read_steps)]
-    runs = [t for t in tools if t["tool"] in EXPERIMENT and t["outcome"] != "duplicate_stopped"]
+    runs = [t for t in tools if t["tool"] in EXPERIMENT and t["outcome"] != "duplicate_stopped" and not t["replay"]]
     if runs:
         result["experiment"] = runs[-1]
     skipped = pick.get("querySkipped") or pick.get("exchangeSkipped")
@@ -163,15 +182,15 @@ def evidence(pick, writing, papers, outcome):
             result["exchange"] = pick["exchange"]
         if outcome == "saved" and writing.get("comparison"):
             result.update(writing["comparison"])
-    confirmed = (papers or any(t["ok"] for t in tools) or result.get("exchange")
+    successful = {t["tool"] for t in tools if performed(t)}
+    confirmed = (papers or successful or result.get("exchange")
                  or outcome in ("saved", "shelve", "abandon"))
     purpose = result["purpose"]
-    successful = {t["tool"] for t in tools if t["ok"]}
     matched = (purpose not in MATCH or successful.intersection(MATCH[purpose])
                or (purpose in ("read", "research", "explore", "observe") and papers)
                or (purpose in ("create", "proofread") and outcome == "saved")
                or (purpose == "social" and result.get("exchange")))
-    if not matched and confirmed:
+    if not matched and confirmed and outcome != "rest":
         result["skipped"] = skipped or "purpose_unconfirmed"
     if any(t["outcome"] == "result_unknown" for t in failures):
         status = "unknown"
@@ -179,6 +198,8 @@ def evidence(pick, writing, papers, outcome):
         status = "partial" if confirmed else "unfinished"
     elif confirmed:
         status = "confirmed"
+    elif tools and all(t["replay"] for t in tools):
+        status = "replayed"
     elif outcome == "rest" or result["purpose"] == "rest":
         status = "rest"
     else:
@@ -186,15 +207,55 @@ def evidence(pick, writing, papers, outcome):
     result["status"] = status
     if pick.get("reviewFocus") in FOCUS[1:]:
         result["reviewFocus"] = pick["reviewFocus"]
+    intent = writing.get("intent") or {}
+    if not intent or intent.get("fallback"):
+        intent = pick.get("intent") or {}
+    if pick.get("choice"):
+        result["decision"] = dict(choice=pick["choice"], draft=pick.get("draft"),
+                                  query=bool(pick.get("publicQuery")), offeredTools=pick.get("offeredTools"),
+                                  intent=intent.get("kind"))
+        if intent.get("kind") == "wait_event":
+            result["decision"].update({k: intent[k] for k in ("event", "eventAt", "eventVersion") if k in intent})
+    result["categories"] = categories(result, pick, outcome)
     return result
+
+
+def categories(item, pick, outcome):
+    """Independent facets. An exchange can coexist with rest or an unwritten idea."""
+    tools = {t["tool"] for t in item["actions"] if performed(t)}
+    saved = outcome == "saved"
+    rest = outcome == "rest" or item["purpose"] == "rest"
+    waiting = item.get("decision", {}).get("intent") == "wait_event"
+    research = bool(item["sources"] or tools & (READ | SEARCH | EXPERIMENT))
+    created = (saved and item["purpose"] == "create") or any(
+        performed(t) and t.get("exit") == 0 and type(t.get("artifactCount")) is int
+        and t["artifactCount"] > 0 for t in item["actions"])
+    thought = (outcome == "activity" and not (rest or waiting or research or tools or created)
+               and item["purpose"] != "social" and item["status"] in ("idea", "partial", "confirmed")
+               and (not item["actions"] and not pick.get("querySkipped")))
+    return [key for key, present in (
+        ("rest", rest), ("wait", waiting), ("thought", thought), ("exchange", item.get("exchange")),
+        ("edit", tools & (EDIT | {"move_personal_file"})), ("calculation", "calculate" in tools),
+        ("research", research), ("creation", created), ("saved", saved),
+        ("replay", any(t["replay"] for t in item["actions"])),
+        ("duplicate", any(t["outcome"] == "duplicate_stopped" for t in item["actions"])),
+        ("unresolved", item["status"] in ("unknown", "unfinished", "partial") and
+         item.get("skipped") != "purpose_unconfirmed")) if present]
 
 
 def reflection(item, outcome):
     """A receipt can support a result, never the narrator's explanation for it."""
-    if item["status"] == "rest":
-        return "本期選擇休息，沒有產生新稿。"
     parts = []
-    if outcome == "saved":
+    if "rest" in item.get("categories", ()):
+        parts.append("本期選擇休息，沒有產生新稿")
+    if "wait" in item.get("categories", ()):
+        parts.append("選擇等待事件")
+    if "thought" in item.get("categories", ()):
+        parts.append("構思，未寫稿")
+    for key, label in (("edit", "已改檔"), ("calculation", "已計算"), ("replay", "有沿用舊回執")):
+        if key in item.get("categories", ()):
+            parts.append(label)
+    if "saved" in item.get("categories", ()):
         parts.append("已保存新稿")
     settled = [t for t in item["actions"] if t["outcome"] in ("succeeded", "failed") and not t["replay"]]
     if settled:
@@ -216,11 +277,11 @@ def reflection(item, outcome):
         parts.append(f"取得 {len(item['sources'])} 筆文獻資料")
     if item.get("exchange"):
         parts.append("有交流紀錄")
-    if item.get("skipped") == "purpose_unconfirmed":
+    if item.get("skipped") == "purpose_unconfirmed" and outcome != "rest":
         parts.append("目前證據不足以確認本期目的已達成")
     elif item["status"] in ("unfinished", "unknown", "partial"):
         parts.append("仍有未確認的結果")
-    elif item["status"] == "idea":
+    elif item["status"] == "idea" and "wait" not in item.get("categories", ()):
         parts.append("尚無可確認的行動")
     if item.get("change") in ("similar", "unchanged"):
         parts.append("與前稿相近，進展待確認")
@@ -251,11 +312,23 @@ def companion_result(item, reason):
         item["status"] = "cue_queued" if reason == "queued" else "suppressed"
 
 
+def _receipt_evidence(pick, writing, papers, outcome, revision):
+    if outcome != "saved" or revision:
+        return evidence(pick, writing, papers, outcome)
+    # Older or incomplete rows may lack an attributable save receipt. Keep
+    # verified non-manuscript actions, including independent experiment output.
+    item = evidence(pick, writing, papers, "activity")
+    item["status"] = "unknown"
+    item["categories"] = categories(item, pick, None)
+    return item
+
+
 def detail(steps, outcome):
-    choose, read, write, _ = steps
+    choose, read, write, save = steps
     papers = [dict(step=1, source=p["ref"], label=p.get("label"))
               for p in read["result"].get("items", ())] if read["state"] == "done" else []
-    result = evidence(choose["result"], write["result"], papers, outcome)
+    revision = save["state"] == "done" and save["result"].get("revision") == choose["job"]
+    result = _receipt_evidence(choose["result"], write["result"], papers, outcome, revision)
     if not outcome:
         result["status"] = "unfinished"
     else:
@@ -268,13 +341,14 @@ def detail(steps, outcome):
     return result
 
 
-def timeline(db, actor, cutoff="", *, limit=120):
+def timeline(db, actor, cutoff="", *, limit=120, since=0):
     """No transcripts, request payloads, raw errors, model or billing details."""
     rows = db.execute("""
         SELECT j.id,j.updated,j.outcome,c.result,c.error,w.error,r.error,
             json_extract(w.result,'$.reasoning.tools'),json_extract(w.result,'$.comparison'),
-            json_extract(w.result,'$.citations'),
-            json_extract(f.result,'$.revision'),json_extract(c.result,'$.topicId'),
+            json_extract(w.result,'$.citations'),CASE WHEN w.state='done' THEN json_extract(w.result,'$.intent') END,
+            CASE WHEN f.state='done' AND json_extract(f.result,'$.revision')=j.id THEN j.id END,
+            json_extract(c.result,'$.topicId'),
             (SELECT reason FROM events WHERE job=j.id AND kind='companion' LIMIT 1),
             (SELECT json_group_array(json_extract(value,'$.ref')) FROM json_each(r.result,'$.items')
               WHERE r.state='done')
@@ -284,11 +358,14 @@ def timeline(db, actor, cutoff="", *, limit=120):
         JOIN steps f ON f.job=j.id AND f.seq=3 AND f.actor=c.actor
         WHERE j.mode='explore' AND j.state='completed' AND c.actor=? AND j.actors=json_array(c.actor)
           AND (?='' OR date(j.updated/1000,'unixepoch','localtime')<=?)
-        ORDER BY j.updated DESC,j.rowid DESC LIMIT ?""", (actor, cutoff, cutoff, limit))
-    for key, at, outcome, raw, ce, we, re_, tools, comparison, citations, revision, topic, companion, refs in rows:
+          AND j.updated>=?
+        ORDER BY j.updated DESC,j.rowid DESC LIMIT ?""", (actor, cutoff, cutoff, since, limit))
+    for key, at, outcome, raw, ce, we, re_, tools, comparison, citations, intent, revision, topic, companion, refs in rows:
         pick = decode(raw or "{}")
-        writing = dict(reasoning=dict(tools=decode(tools or "[]", list)), comparison=decode(comparison or "{}"))
-        item = evidence(pick, writing, [dict(step=1, source=ref) for ref in decode(refs, list)], outcome)
+        writing = dict(reasoning=dict(tools=decode(tools or "[]", list)), comparison=decode(comparison or "{}"),
+                       intent=decode(intent or "{}"))
+        item = _receipt_evidence(pick, writing, [dict(step=1, source=ref) for ref in decode(refs, list)],
+                                 outcome, revision)
         item.update(job=key, at=at, outcome=outcome, topicId=topic, revision=revision,
                     saved=bool(revision and outcome == "saved"), toolEvents=len(item["actions"]))
         if revision and outcome == "saved":
@@ -368,12 +445,54 @@ def review(db, actor, cutoff=""):
                 reflections=[dict(job=p["job"], thought=p["reflection"]) for p in periods if p.get("reflection")][:4])
 
 
+def comparison(db, actor, config, now):
+    """Compare local calendar windows through the same wall-clock time."""
+    end = life_time.local(config, now)
+    midnight = end.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    def window(start, stop):
+        return dict(start=int(start.timestamp()*1000), through=int(stop.timestamp()*1000),
+                    partialDay=True, periods=0, counts={}, latest={})
+
+    today = window(midnight, end)
+    yesterday = window(midnight - timedelta(days=1), end - timedelta(days=1))
+    week = window(midnight - timedelta(days=6), end)
+    prior = window(midnight - timedelta(days=13), end - timedelta(days=7))
+    for item in timeline(db, actor, limit=-1, since=prior["start"]):
+        for bucket in (today, yesterday, week, prior):
+            if bucket["start"] <= item["at"] <= bucket["through"]:
+                bucket["periods"] += 1
+                for key in item["categories"]:
+                    bucket["counts"][key] = bucket["counts"].get(key, 0) + 1
+                    bucket["latest"].setdefault(key, item["job"])
+    return dict(zone=config["zone"], today=today, yesterday=yesterday, week=week, priorWeek=prior)
+
+
 def snapshot(j, state):
     # lastVisit contains the private decision used by the scheduler's loop check.
     state.pop("lastVisit", None)
+    state["comparison"] = comparison(j.db, state["actor"], state["config"], state["now"])
     history = {row["id"]:row for row in state["history"]}
+    for kind, condition in (("lastActivity", ""), ("lastSaved", "AND j.outcome='saved' AND f.state='done' "
+                             "AND json_extract(f.result,'$.revision')=j.id")):
+        row = j.db.execute(f"""SELECT j.id, j.updated FROM jobs j JOIN steps f ON f.job=j.id AND f.seq=3
+            WHERE j.mode='explore' AND j.state='completed' AND f.actor=? AND j.actors=json_array(f.actor)
+            {condition} ORDER BY j.updated DESC,j.rowid DESC LIMIT 1""", (state["actor"],)).fetchone()
+        state[kind] = dict(row) if row else None
+    questions = {key: question.strip() for key, question in j.db.execute("""
+        SELECT job,coalesce(json_extract(result,'$.question'),'') FROM steps
+        WHERE seq=0 AND actor=? AND job IN (SELECT value FROM json_each(?))""",
+        (state["actor"], json.dumps(list(history))))}
+    newer = {}
     for period in timeline(j.db, state["actor"]):
         if period["job"] in history:
+            if topic := period["topicId"]:
+                if topic in newer:
+                    later = newer[topic]
+                    question = questions.get(later["job"], "")
+                    later.update(previousJob=period["job"], questionChange="empty" if not question else
+                                 "same" if question == questions.get(period["job"]) else "different")
+                newer[topic] = period
             history[period["job"]].update(experience=period, reason=period["reflection"])
-    state["sharedLife"] = life_social.exchanges(j.db, state["actor"])[:12]
+    state["sharedLife"] = life_social.correspondence(j.db, state["actor"])
     return state

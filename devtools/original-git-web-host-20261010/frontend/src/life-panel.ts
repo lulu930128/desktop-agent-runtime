@@ -5,11 +5,20 @@ type Config = { zone:string;start:string;end:string;allDay:boolean;bases:string[
   tokens:number;minutes:number;limitTokens:boolean;limitTime:boolean };
 type Plan = {id:string;version:number;title:string;at:number;wake:boolean;cancelled:boolean;consumed?:string};
 type Experience = {purpose:string;status:string;change?:string;similarity?:number;reflection?:string;
-  companion?:string;skipped?:string;evalPerSecond?:number;actions:{tool:string;ok:boolean;reason?:string;replay?:boolean}[];
+  questionChange?:"same"|"different"|"empty";previousJob?:string;
+  categories?:string[];
+  decision?:{draft?:boolean;query:boolean;offeredTools?:string[];intent?:string;event?:string;eventAt?:number;eventVersion?:number};
+  companion?:string;skipped?:string;evalPerSecond?:number;actions:{tool:string;ok:boolean;reason?:string;replay?:boolean;outcome?:string}[];
   sources:{source:string}[];exchange?:{action:string;subject:string;text:string}};
-type Thread = {subject:string;status:string;letters:{actor:string;action:string;text:string;at:number}[]};
+type Receipt = {via:string;actor:string;job:string;action?:string};
+type Thread = {subject:string;status:string;letters:{actor:string;action:string;text:string;at:number;job:string;
+  cue?:string;receivedBy?:Receipt;providedTo?:Receipt;responses?:Receipt[];participation?:{tool:string;index:number}}[]};
+type Period = {counts:Record<string,number>;latest:Record<string,string>;through:number;periods:number};
+type Anchor = {id:string;updated:number};
 type Job = {experience?:Experience;id:string;topic:string;outcome:string;state:string;updated:number;due:number;repeatDays:number;reason:string;address:string;planned:number};
 type Snapshot = {
+  comparison?:Record<"today"|"yesterday"|"week"|"priorWeek",Period>;
+  lastActivity?:Anchor;lastSaved?:Anchor;
   pendingUsage?:{id:string;start:number;model:string;ollama_error?:string};
   actor:string;job?:string;config:Config;version:number;enabled:boolean;paused:boolean;globalPaused:boolean;reason:string;unknown?:string;
   sharedLife?:Thread[];history:Job[];missed?:{job:string;stamp:number}[];current?:Job;locked?:{version:number;config:Config};plans:Record<string,Plan>;errors:string[];
@@ -23,7 +32,7 @@ const labels:Record<string,string>={handoff:"等待原工作完成",first:"首�
   cue_queued:"已排入提示",suppressed:"未提示",dnd:"勿擾",muted:"靜音",offline:"離線",background_disabled:"背景通知關閉",mode:"目前模式暫停通知",
   activity:"無稿活動",observe:"觀察",explore:"探索",read:"閱讀",think:"思考",research:"研究",create:"創作",experiment:"實驗",
   organize:"整理",social:"交流",companion:"陪伴",plan:"規劃",proofread:"校稿",unspecified:"活動",
-  confirmed:"有行動回執",unknown:"結果未確認",partial:"部分未完成",unfinished:"未完成",idea:"僅有想法",
+  confirmed:"有行動回執",unknown:"結果未確認",partial:"部分未完成",unfinished:"未完成",idea:"僅有想法",replayed:"僅沿用舊回執",
   unchanged:"文字未變",similar:"文字高度相似",changed:"文字有變動",share:"分享",ask:"提問",invite:"邀請",reply:"回覆",
   later:"延後",accept:"已同意",decline:"婉拒",join:"參與",complete:"確認完成",completed:"雙方確認完成",
   unanswered:"尚無回覆",participating:"已參與",awaiting_confirmation:"待對方確認",purpose_unconfirmed:"目的尚未獲證實",
@@ -39,15 +48,33 @@ const labels:Record<string,string>={handoff:"等待原工作完成",first:"首�
   OFFLINE:"主機離線",UNKNOWN:"結果未確認，請核對原操作回執",account_unavailable:"帳戶清單無法取得",not_authorized:"帳戶未開放",
   unknown_capability:"能力未確認",invalid_time:"時間請使用 HH:mm",invalid_plan:"請輸入未來的時間與計畫名稱"};
 const label=(key:string)=>labels[key]||key;
+const facets:Record<string,string>={rest:"休息",wait:"等待事件",thought:"構思",exchange:"交流",edit:"改檔",
+  calculation:"計算",research:"查研",creation:"創作",saved:"保存",replay:"沿用回執",duplicate:"攔截重複",unresolved:"未確認"};
 export function activityText(x?:Experience) {
   if(!x)return "";
-  return [label(x.purpose),x.status===x.purpose?"":label(x.status),
-    x.actions.length?"工具成功 "+x.actions.filter(a=>a.ok).length+"/"+x.actions.length:"",
+  const settled=x.actions.filter(a=>!a.replay&&(!a.outcome||["succeeded","failed"].includes(a.outcome)));
+  const duplicates=x.actions.filter(a=>a.outcome==="duplicate_stopped").length;
+  const facts=x.categories?.map(k=>facets[k]).filter(Boolean).join("、");
+  return [(x.categories?"意向 · ":"")+label(x.purpose),x.status===x.purpose?"":label(x.status),
+    facts?"紀錄 · "+facts:"",
+    settled.length?"工具成功 "+settled.filter(a=>a.ok).length+"/"+settled.length:"",
+    duplicates?"攔截重複 "+duplicates+" 次":"",
     x.sources.length?"取得 "+x.sources.length+" 筆來源":"",x.skipped?label(x.skipped):"",
     x.change?label(x.change)+" · 相似度 "+x.similarity+"%":"",
     x.companion?"桌寵提示 "+(x.companion==="queued"?"已排入":label(x.companion)):""].filter(Boolean).join(" · ");
 }
 const time=(at:number,zone:string)=>new Date(at).toLocaleString("zh-TW",{timeZone:zone,month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+export function waitText(s:Snapshot,x?:Experience){
+  const d=x?.decision;
+  if(d?.intent!=="wait_event")return "";
+  const plan=d.event?s.plans?.[d.event]:undefined;
+  const stamp=(at:number)=>time(at,s.config.zone);
+  const status=!plan?"計畫未確認":plan.cancelled?"已取消":plan.consumed?"已進入回訪時段":!plan.wake?"不再喚醒":
+    d.eventAt!=null&&d.eventAt!==plan.at?"已改期 "+stamp(plan.at):"計畫 "+stamp(plan.at);
+  const next=s.enabled&&s.current?.state==="queued"?
+    "下次排程 "+stamp(s.current.due)+"（"+label(s.reason)+"）":"";
+  return ["等待意向"+(plan?"「"+plan.title+"」":"")+(d.eventAt!=null?" "+stamp(d.eventAt):""),status,next].filter(Boolean).join(" · ");
+}
 function node<K extends keyof HTMLElementTagNameMap>(tag:K,text="",cls=""){
   const e=document.createElement(tag);e.className=cls;e.textContent=text;return e;
 }
@@ -140,14 +167,18 @@ export function lifePanel(host:HTMLElement,call:Port,visit:(actor:string,id?:str
       card.append(heading,node("small",c.zone+"　"+(c.allDay?"全天":c.start+" – "+c.end)),dial(c),node("div",c.bases.join("　"),"lf-bases"));
       if(j)card.append(btn((s.enabled?label(s.reason):"原工作")+"　"+time(j.due,c.zone)+"  ›",()=>visit(s.actor,j.id),"lf-next"));
       else card.append(node("p","尚未安排下一次活動"));
-      if(latest)card.append(node("div","上次 · "+time(latest.updated,c.zone)+"　"+label(latest.outcome||latest.state)));
+      if(s.lastActivity)card.append(btn("最近活動 · "+time(s.lastActivity.updated,c.zone),()=>visit(s.actor,s.lastActivity!.id)));
+      else if(latest)card.append(node("div","上次 · "+time(latest.updated,c.zone)+"　"+label(latest.outcome||latest.state)));
       if(latest?.experience)card.append(node("small",activityText(latest.experience)));
+      if(latest?.experience?.decision?.intent==="wait_event")card.append(node("small",waitText(s,latest.experience)));
       const topics=[...new Set(s.history.filter(r=>r.topic&&r.outcome).map(r=>r.topic))].slice(0,2);
       if(topics.length)card.append(node("small","近期關注 · "+topics.reverse().join(" → ")));
       const thread=s.sharedLife?.[0];
       if(thread)card.append(node("small","交流 · "+thread.subject+" · "+label(thread.status)));
       const work=s.history.find(r=>r.address);
-      if(work)card.append(btn("最近作品 · "+work.topic,()=>visit(s.actor,work.id)));
+      if(s.lastSaved)card.append(btn("最近保存 · "+time(s.lastSaved.updated,c.zone)+(work?.id===s.lastSaved.id?"　"+work.topic:""),()=>visit(s.actor,s.lastSaved!.id)));
+      else if(work)card.append(btn("最近作品 · "+work.topic,()=>visit(s.actor,work.id)));
+      if(s.comparison)card.append(btn("活動比較 · 今日 "+s.comparison.today.periods+" 輪",()=>compare(s)));
       const bar=node("progress");bar.max=c.tokens;bar.value=u.tokens;bar.setAttribute("aria-label","今日已知用量");
       card.append(row(node("b",u.tokens.toLocaleString()+" / "+c.tokens.toLocaleString()),node("small",c.limitTokens?"軟額度":"僅觀察")),bar,
         node("small","執行 "+(u.activeMs/1000).toFixed(1)+" 秒 · 來源等待 "+(u.externalMs/1000).toFixed(1)+" 秒 · 規劃 "+c.minutes+" 分"),
@@ -169,14 +200,53 @@ export function lifePanel(host:HTMLElement,call:Port,visit:(actor:string,id?:str
       card.append(actions);grid.append(card);
     }
   }
+  function compare(s:Snapshot){
+    const c=s.comparison!;
+    body.replaceChildren(row(node("h3",names[s.actor]+" · 活動比較"),btn("返回",overview),btn("活動回執",()=>history(s))),
+      node("small","截至 "+time(c.today.through,s.config.zone)+"（今日未完）。各欄比較同期，同一輪可有多種行動。點選數字查看該類最近一筆回執。"));
+    const table=node("table");
+    const head=node("tr");
+    for(const title of ["紀錄","今日","昨日","近七日","前七日"])head.append(node("th",title));
+    table.append(head);
+    for(const [key,title] of Object.entries(facets)){
+      const line=node("tr");line.append(node("th",title));
+      for(const period of [c.today,c.yesterday,c.week,c.priorWeek]){
+        const cell=node("td"),job=period.latest[key];
+        if(job)cell.append(btn(String(period.counts[key]),()=>visit(s.actor,job)));
+        else cell.textContent="0";
+        line.append(cell);
+      }
+      table.append(line);
+    }
+    const scroll=node("div","","lf-comparison");scroll.append(table);
+    body.append(scroll,node("small","查研含讀取、搜尋、實驗或文獻回執。計算與改檔分列。創作依已保存的創作稿或已驗證的實驗產物計算。沿用舊回執不計為新行動。"));
+  }
   function history(s:Snapshot){
     body.replaceChildren(row(node("h3",names[s.actor]+" · 活動時間軸"),btn("返回",overview)));
-    for(const j of s.history)body.append(row(btn(time(j.updated,s.config.zone)+"　"+label(j.outcome||j.state),()=>visit(s.actor,j.id)),
-      node("span",j.topic||j.reason||""),node("small",activityText(j.experience)),node("small",j.address||""),node("small",j.planned?j.planned+" 分鐘計畫":"")));
+    for(const j of s.history){
+      const x=j.experience,d=x?.decision;
+      const outcome=j.outcome==="saved"&&x?.categories&&!x.categories.includes("saved")?"保存未確認":label(j.outcome||j.state);
+      const line=row(btn(time(j.updated,s.config.zone)+"　"+outcome,()=>visit(s.actor,j.id)),
+        node("span",j.topic||j.reason||""),node("small",activityText(x)),node("small",j.address||""),node("small",j.planned?j.planned+" 分鐘計畫":""));
+      if(d)line.append(node("small",[d.draft===false?"未選寫稿":d.draft?"選擇寫稿":"",
+        d.query?"有文獻查詢詞":"無文獻查詢詞",d.offeredTools?"當期可用工具 "+d.offeredTools.length:"工具清單未記錄"].filter(Boolean).join(" · ")));
+      if(d?.intent==="wait_event")line.append(node("small",waitText(s,x)));
+      if(x?.previousJob&&x.questionChange)line.append(btn(({same:"問題文字相同",different:"問題文字不同",empty:"未留問題"})[x.questionChange]+" · 上次同題",()=>visit(s.actor,x.previousJob)));
+      body.append(line);
+    }
     for(const thread of s.sharedLife||[]){
       body.append(node("h3",thread.subject+" · "+label(thread.status)));
-      for(const m of thread.letters)body.append(row(node("b",names[m.actor]+" · "+label(m.action)),
-        node("small",time(m.at,s.config.zone)),node("span",m.text)));
+      for(const m of thread.letters){
+        const line=row(node("b",names[m.actor]+" · "+label(m.action)),node("small",time(m.at,s.config.zone)),node("span",m.text));
+        if(m.cue)line.append(node("small","提示 · "+(m.cue==="queued"?"已排入":label(m.cue))));
+        const context=m.providedTo??(m.receivedBy?.via==="context"?m.receivedBy:undefined);
+        const replies=m.responses??(m.receivedBy?.via==="response"?[m.receivedBy]:[]);
+        if(context)line.append(btn(names[context.actor]+" · 已提供給本輪，未推定採用",()=>visit(context.actor,context.job)));
+        for(const r of replies)line.append(btn(names[r.actor]+" · 有回應"+(r.action?" · "+label(r.action):""),()=>visit(r.actor,r.job)));
+        if(m.cue&&!context&&!replies.length)line.append(node("small","本頁尚無收件證據"));
+        if(m.participation)line.append(btn("參與回執 · "+m.participation.tool+" #"+(m.participation.index+1),()=>visit(m.actor,m.job)));
+        body.append(line);
+      }
     }
     body.append(node("h3","今日模型請求"));
     for(const u of s.usage.recent)body.append(row(node("b",time(u.start,s.config.zone)+"　"+label(u.phase)),node("span",u.model+" · v"+u.version+"　"+(u.rejected?"請求遭拒":(u.tokens??"未知")+" tokens")),node("small",u.tokensPerSecond!=null?u.tokensPerSecond+" tokens/s":""),node("small",u.id)));

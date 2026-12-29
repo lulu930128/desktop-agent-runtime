@@ -5,6 +5,23 @@ export function matches(scope:any, row:any) {
   return !!scope?.history && scope.actor === row?.actor && scope.history === row?.history;
 }
 
+// A revision names one owner generation. Position, not timestamp or text, orders
+// its rows. An append can race an older-page read and keeps the old anchor.
+function mergePage(previous:any, data:any) {
+  if (data.mode==="replace") return data;
+  if (!matches(previous,data) || !previous.revision) throw Error("缺少對話起始頁");
+  if (data.mode==="unchanged" && data.revision===previous.revision) return previous;
+  const prepend=data.mode==="prepend" && data.revision===previous.revision;
+  if (!prepend && data.mode!=="append") throw Error("對話版本已變更");
+  const before=prepend ? data.before : previous.before;
+  const timeline=prepend ? [...data.timeline,...previous.timeline] : [...previous.timeline,...data.timeline];
+  if (timeline.length+(before||1)-1!==data.total) throw Error("對話頁面不連續");
+  const [newer,older]=prepend ? [previous.receipts,data.receipts] : [data.receipts,previous.receipts];
+  const incoming=new Set(newer.map((r:any)=>r.request));
+  const receipts=[...newer,...older.filter((r:any)=>!incoming.has(r.request))];
+  return {...data,before,timeline,receipts};
+}
+
 export function installWorkspace(t:OwnerTransport) {
   const bar = node("div","","ws-bar");
   const dialog = node("dialog","","ws-panel");
@@ -17,7 +34,8 @@ export function installWorkspace(t:OwnerTransport) {
   dialog.append(head,status,body);
   document.body.append(dialog);
   let sequence = 0, revision = 0, active = false, rerun = false;
-  let snapshot:any, voice:any, settings:any, projects:any[] = [], seen = "", focus = "", busy = false;
+  let snapshot:any, voice:any, settings:any, projects:any[] = [], busy = false;
+  let olderRequested=false, repaint=false, readiness="", focusing=false, settling="";
   let warning = "", timer = 0, unread = new Set<string>();
   const key = (row:any) => JSON.stringify([row.actor,row.history]);
   const scope = () => JSON.stringify(t.identity);
@@ -106,12 +124,17 @@ export function installWorkspace(t:OwnerTransport) {
   const tasks = button("通知",()=>open("通知"));
   const tools = button("MCP",()=>open("工具"));
   const progress = node("span","","ws-progress");
+  const older = button("載入較早訊息",()=>{
+    if (!snapshot?.before || busy || olderRequested) return;
+    olderRequested=true;
+    render(); refresh();
+  },"ws-older");
   const halt = button("停止工作",()=>run(async()=>{
     const receipt = pending();
     if (receipt && matches(t.identity, receipt)) await call("stop",{actor:receipt.actor,request:receipt.request},true);
   },"已要求停止工作"));
   const pending = () => snapshot?.receipts?.find((r:any)=>r.state==="pending" && matches(t.identity,r));
-  bar.append(projectButton,summary,mode,pin,stop,tasks,tools,progress,halt,notice);
+  bar.append(projectButton,summary,mode,pin,stop,tasks,tools,older,progress,halt,notice);
   function render() {
     const header=document.querySelector(".chat-header");
     if (header && !header.contains(bar)) header.append(bar);
@@ -123,7 +146,10 @@ export function installWorkspace(t:OwnerTransport) {
     label(mode,voice ? ["語音",modes[voice.mode],voice.active?.actor,voice.active?.status].filter(Boolean).join(" · ") : "語音");
     label(pin,voice?.pinned ? "解除固定 · "+voice.pinned.actor : "固定焦點");
     pin.disabled=!voice || !voice.pinned && !t.identity?.history;
-    pin.title=voice?.focus ? "語音焦點 · "+voice.focus.actor+" / "+voice.focus.history : "跟隨目前對話";
+    pin.title=focusing ? "正在確認語音焦點" :
+      voice?.focus ? "語音焦點 · "+voice.focus.actor+" / "+voice.focus.history : "跟隨目前對話";
+    older.hidden=!snapshot?.before;
+    older.disabled=olderRequested || busy;
     const count=voice?.notifications?.length||0;
     label(tasks,"通知"+(count ? " "+count : ""));
     tasks.classList.toggle("ws-unread",!!count);
@@ -142,57 +168,134 @@ export function installWorkspace(t:OwnerTransport) {
     clearTimeout(scheduled);
     scheduled=window.setTimeout(sync,100);
   }
-  let loaded=-1;
+  let loaded=-1, statusAt=0;
+  async function readPage(current:any,expected:string,anchor:number,fresh=false) {
+    const {actor,history}=current;
+    const cursor=!fresh && snapshot?.revision;
+    for(let page=60;;page=Math.max(1,Math.floor(page/2))) {
+      try {
+        return await call("get",{actor,history,page,...(cursor?{revision:cursor}:{}),...(anchor?{before:anchor}:{})});
+      } catch(e) {
+        if ((e as Error).message!=="WORKSPACE_RESPONSE_TOO_LARGE" || page===1 || scope()!==expected) throw e;
+      }
+    }
+  }
+  async function readHistory(current:any,expected:string,request:string,anchor:number,full:boolean) {
+    if (!current.history) return;
+    if (!full && !anchor && request && snapshot) {
+      let receipt;
+      try {
+        receipt=await call("receipt",{actor:current.actor,history:current.history,request});
+      } catch(e) {
+        if(scope()!==expected || (e as Error).message!=="UNKNOWN") throw e;
+        // The cached pending state may itself be stale after reconnect.
+        const page=await readPage(current,expected,null,true);
+        if(scope()===expected && t.workspaceRequest===request && !busy &&
+           !page.receipts.some((r:any)=>r.request===request)) {
+          t.workspaceRequest="";
+          report("找不到這次送出的回執，請先核對對話。未重新送出。");
+        }
+        return page;
+      }
+      if (scope()!==expected || !matches(current,receipt) || receipt.request!==request) return;
+      if (receipt.state==="pending") return {progressOnly:receipt};
+      // A terminal receipt is sufficient to release the sender even if the
+      // transcript is briefly unavailable. Never resend the original turn.
+      if (request===t.workspaceRequest) {
+        settling=request;
+        t.workspaceRequest="";
+        snapshot.receipts=snapshot.receipts.map((r:any)=>r.request===request ? {...r,...receipt} : r);
+        repaint=true;
+      }
+    } else if (!full && !anchor && !request && !settling) return;
+    const page=await readPage(current,expected,anchor);
+    if(scope()===expected && settling && page.mode==="unchanged")
+      return readPage(current,expected,null,true);
+    return page;
+  }
   async function sync() {
     const current=t.identity;
     if(!current?.actor || !current.client || active) return;
     active=true;
     const {actor,history}=current, expected=scope(), version=revision;
-    const full=loaded!==version;
+    const full=loaded!==version, anchor=olderRequested ? snapshot?.before : null;
+    const request=t.workspaceRequest;
+    const polling=request && !full && !anchor && Date.now()<statusAt;
     try {
       const results=await Promise.allSettled([
-        speak("status"),
-        history && (full || pending() || t.workspaceRequest) ? call("get",{actor,history}) : snapshot,
-        call("settings",{actor,...(history?{history}:{})}),
+        polling ? voice : speak("status"),
+        readHistory(current,expected,request,anchor,full),
+        polling ? settings : call("settings",{actor,...(history?{history}:{})}),
         full ? call("projects") : {projects}
       ]);
       if(expected!==scope()) return;
       const value=(i:number)=>results[i].status==="fulfilled" ? (results[i] as PromiseFulfilledResult<any>).value : null;
       voice=value(0); settings=value(2);
+      if(!polling) statusAt=Date.now()+4000;
       if (value(3)) projects=value(3).projects||[];
       const data=value(1);
       warning=results.some(r=>r.status==="rejected") ? "同步未確認" : "";
-      if(!warning) loaded=version;
-      if(matches(current,data)) {
-        snapshot={...data,projectRevision:projects.find(p=>p.id===data.project)?.revision};
+      if(anchor) olderRequested=false;
+      if(results[1].status==="rejected") {
+        loaded=-1;
+        warning="對話同步未確認 · "+results[1].reason.message;
+      } else loaded=version;
+      if(data?.progressOnly && request===t.workspaceRequest) {
+        const receipt=data.progressOnly;
+        const prior=snapshot.receipts.find((r:any)=>r.request===receipt.request);
+        repaint ||= receipt.source==="web" && receipt.text!==prior?.text;
+        snapshot.receipts=[{...prior,...receipt},...snapshot.receipts.filter((r:any)=>r.request!==receipt.request)];
+      } else if(matches(current,data)) {
+        const next=mergePage(snapshot,data);
+        repaint ||= next!==snapshot;
+        snapshot={...next,projectRevision:projects.find(p=>p.id===data.project)?.revision};
+        if(anchor && data.mode==="append" && snapshot.before) { olderRequested=true; rerun=true; }
         unread.delete(key(current));
+        if(settling && data.mode!=="unchanged" && data.mode!=="prepend") settling="";
         const receipt=pending();
-        const latest=data.receipts?.[0];
-        if(receipt) t.workspaceRequest=receipt.request;
-        else if(t.workspaceRequest && data.receipts?.some((r:any)=>r.request===t.workspaceRequest))
-          t.workspaceRequest="";
+        if(!t.workspaceRequest || t.workspaceRequest===request) {
+          if(receipt || !request || snapshot.receipts.some((r:any)=>r.request===request))
+            t.workspaceRequest=receipt?.request || "";
+        }
+      }
+      if(matches(current,snapshot)) {
+        const latest=snapshot.receipts?.[0];
         if(latest?.error) warning="工作未完成 · "+latest.error;
-        const timeline=[...(data.timeline||[])];
+      }
+      if(!busy && repaint && matches(current,snapshot)) {
+        const receipt=pending();
+        const timeline=[...snapshot.timeline];
         if(receipt?.source==="web" && receipt.text &&
             !timeline.some(row=>row.request===receipt.request && row.role==="ai"))
           timeline.push({role:"ai",content:receipt.text});
-        const next=JSON.stringify(timeline);
-        if (!busy && next!==seen && timeline.length) {
-          seen=next;
-          t.notify("onWorkspaceHistory",{...data,timeline});
-        }
+        repaint=false;
+        t.notify("onWorkspaceHistory",{...snapshot,timeline});
       }
       render();
-      const point=JSON.stringify([current.client,actor,history,snapshot?.project||""]);
-      if (voice && history && matches(current,data) && focus!==point) {
-        focus=point;
-        await speak("focus",{history,project:snapshot?.project||""});
+      const project=snapshot?.project||"";
+      const confirmed=(v:any)=>matches(current,v?.current) && (v.current.project||"")===project;
+      if (!polling && voice && history && matches(current,snapshot) && !confirmed(voice)) {
+        focusing=true; render();
+        try {
+          let result;
+          try { result=await speak("focus",{history,project}); }
+          catch(e) {
+            if (scope()!==expected) return;
+            result=await speak("status");
+          }
+          if (scope()!==expected) return;
+          voice=result;
+          if(!confirmed(result)) report("語音焦點未確認，將依目前對話重新核對");
+        } finally {
+          focusing=false;
+          if (scope()===expected) render();
+        }
       }
     } catch(e) { if(expected===scope()) report((e as Error).message); }
     finally { active=false; if(rerun) { rerun=false; refresh(); } }
   }
   t.on("onIdentityChange",()=>{
-    revision++; snapshot=settings=undefined; seen=""; busy=false;
+    revision++; snapshot=settings=voice=undefined; busy=olderRequested=focusing=repaint=false; readiness=settling="";
     if(dialog.open) dialog.close();
     render(); refresh();
   });
@@ -203,16 +306,17 @@ export function installWorkspace(t:OwnerTransport) {
     else refresh();
     render();
   });
-  t.on("onWorkspaceSubmitted",()=>refresh(true));
+  t.on("onWorkspaceSubmitted",request=>{ t.workspaceRequest=request; refresh(true); });
   t.on("onChatState",state=>{
     const was=busy;
     busy=["thinking","processing","speaking","loading"].includes(state.aiState);
-    if(was!==busy) { seen=""; refresh(true); }
+    const ready=JSON.stringify([state.wsConnected,state.historyReady]);
+    if(was!==busy || ready!==readiness) { readiness=ready; repaint=true; refresh(true); }
   });
-  t.on("onHistoryReadState",state=>{ if(state.state==="ready"){seen="";refresh(true);} });
+  t.on("onHistoryReadState",state=>{ if(state.state==="ready"){repaint=true;refresh(true);} });
   t.on("onReadAloud",message_id=>run(()=>speak("play",{message_id,history:t.identity.history}),"已要求單次朗讀"));
-  window.setInterval(()=>{ if(pending()) refresh(); },900);
-  window.setInterval(()=>{ if(!pending() && (!document.hidden || voice?.active)) refresh(); },4000);
+  window.setInterval(()=>{ if(t.workspaceRequest || pending() || settling) refresh(); },900);
+  window.setInterval(()=>{ if(!t.workspaceRequest && !pending() && (!document.hidden || voice?.active)) refresh(); },4000);
   document.addEventListener("visibilitychange",()=>{ if(!document.hidden) refresh(true); });
   render(); refresh(true);
 }

@@ -36,6 +36,10 @@ def _workspace_path(value):
     return value.replace("\\", "/") if isinstance(value, str) else None
 
 
+def _argument_digest(args):
+    return hashlib.sha256(json.dumps(args, sort_keys=True).encode()).digest()
+
+
 def _model_arguments(info, args):
     """Apply negotiated Host defaults before authorization, fingerprinting and dispatch."""
     if (info and info.related_server == "kuro-web" and isinstance(args, dict)
@@ -412,8 +416,8 @@ class ToolExecutor:
                     caller_mode, tool_id, data or "Invalid cached result or page.", not data))
                 continue
 
-            self._sync_policy()
             if selection and tool_name in (DISCOVERY, "kuro::" + DISCOVERY):
+                self._sync_policy()
                 try:
                     if not selection.progress.accepts(tool_input):
                         selection.progress.exhausted = True
@@ -428,8 +432,8 @@ class ToolExecutor:
                 except SchemaError as exc:
                     discovery = {"status": "schema_invalid", "diagnostics": exc.diagnostics}
                     is_error = True
-                reason = discovery["status"]
-                if is_error:
+                reason = discovery.get("reason_code", discovery["status"])
+                if is_error and "reason_code" not in discovery:
                     services = discovery.get("services", {})
                     requested_services = {split_identity(n)[0] for n in discovery.get("unavailable", [])}
                     if isinstance(tool_input, dict) and tool_input.get("service"):
@@ -587,6 +591,8 @@ class ToolExecutor:
                             content="Cancelled after dispatch. Outcome unconfirmed." if sent else "Cancelled before dispatch.",
                             timestamp=datetime.datetime.now(datetime.timezone.utc).isoformat())
 
+            # Bind the receipt and review to the actual arguments before yielding control.
+            requested = _argument_digest(tool_input)
             reviews = self.reviews
             if policy_decision.reason_code == "confirmation_required" and reviews and selection and info:
                 checked = self.check_call(tool_name, tool_input, reviewed=True)
@@ -605,8 +611,7 @@ class ToolExecutor:
                         raise
                     stage = "confirmation"
                     if decision == "approved":
-                        approval = (reviews, identity, digest, schema, tool_name,
-                                    hashlib.sha256(json.dumps(tool_input, sort_keys=True).encode()).digest())
+                        approval = (reviews, identity, digest, schema, tool_name, requested)
                         policy_decision = checked
                     else:
                         policy_decision = ToolPolicyDecision(False, "blocked", "Operation not approved.", decision)
@@ -672,14 +677,15 @@ class ToolExecutor:
 
             # Execute the tool
             try:
-                (
-                    is_error,
-                    text_content,
-                    metadata,
-                    content_items,
-                ) = await self.run_single_tool(tool_name, tool_id, tool_input,
-                    **({"approval": approval} if approval else {}), **({"attempt": attempt} if attempt else {}),
-                    **({"selection": selection} if tool_name in workspace_handoff.PARSERS else {}))
+                if requested != _argument_digest(tool_input):
+                    is_error, text_content, content_items = True, "Arguments changed before dispatch.", []
+                    metadata = dict(reason_code="arguments_changed", stage="validation",
+                                    may_have_executed=False, result_received=False)
+                else:
+                    is_error, text_content, metadata, content_items = await self.run_single_tool(
+                        tool_name, tool_id, tool_input,
+                        **({"approval": approval} if approval else {}), **({"attempt": attempt} if attempt else {}),
+                        **({"selection": selection} if tool_name in workspace_handoff.PARSERS else {}))
             except asyncio.CancelledError as exc:
                 result = getattr(exc, "mcp_result", None)
                 event = cancellation(result.may_have_executed if result else True)
@@ -814,6 +820,10 @@ class ToolExecutor:
 
     def check_call(self, tool_name: str, tool_input: Any, *, tool_id: str = "", reviewed=False) -> ToolPolicyDecision:
         self._sync_policy()
+        return self._check_current(tool_name, tool_input, tool_id=tool_id, reviewed=reviewed)
+
+    def _check_current(self, tool_name, tool_input, *, tool_id, reviewed=False):
+        """Only within a synchronous phase started by check_call, never across a wait."""
         info = self._tool_manager.get_tool(tool_name)
         if not info:
             return ToolPolicyDecision(False, "blocked", "Tool is unavailable in this tool snapshot.", "tool_unavailable")
@@ -882,22 +892,20 @@ class ToolExecutor:
         tool_input = _model_arguments(tool_info, tool_input)
         if tool_info:
             identity = tool_info.canonical_id or canonical_id(tool_info.related_server, tool_info.wire_name or legacy_name(tool_name))
-            def dispatch_guard():
-                self._sync_policy()
+            def approval_error():
                 if approval:
                     current = (self.reviews, self.reviews.identity() if self.reviews else None,
                                self._tool_policy.digest, schema_digest(tool_info.input_schema), tool_name,
-                               hashlib.sha256(json.dumps(tool_input, sort_keys=True).encode()).digest())
+                               _argument_digest(tool_input))
                     if approval != current:
                         return "confirmation_context_changed"
-                check = self.check_call(tool_name, tool_input, tool_id=tool_id, reviewed=bool(approval))
-                return "" if check.allowed else check.reason_code
+                return ""
 
             decision = self.check_call(tool_name, tool_input, tool_id=tool_id, reviewed=bool(approval))
             if not decision.allowed:
                 return True, decision.reason, {"reason_code":decision.reason_code, "stage":"validation",
                                                 "may_have_executed":False,"result_received":False}, []
-            denied = dispatch_guard()
+            denied = approval_error()
             if denied:
                 return True, denied, {"reason_code":denied, "stage":"policy",
                                       "result_received":False, "may_have_executed":False}, []
@@ -919,12 +927,25 @@ class ToolExecutor:
                                and "offset" in tool_input and "length" in tool_input and "maxLines" not in tool_input)
                 wire_args = dict(tool_input, format="binary") if text_window else tool_input
                 if text_window:
-                    checked = self.check_call(identity, wire_args, tool_id=tool_id, reviewed=bool(approval))
+                    checked = self._check_current(identity, wire_args, tool_id=tool_id, reviewed=bool(approval))
                     if not checked.allowed:
                         return True, checked.reason, {"reason_code":checked.reason_code, "may_have_executed":False,
                                                      "result_received":False, "stage":"validation"}, []
-                def final_guard():
-                    denied = dispatch_guard()
+                original = _argument_digest(tool_input)
+
+                def final_guard(args, expected, source_guard):
+                    # Connection and discovery may have yielded. Re-read policy exactly once.
+                    check = self.check_call(tool_name, tool_input, tool_id=tool_id, reviewed=bool(approval))
+                    if not check.allowed:
+                        return check.reason_code
+                    if original != _argument_digest(tool_input) or expected != _argument_digest(args):
+                        return "arguments_changed"
+                    denied = approval_error() or (source_guard() if source_guard else "")
+                    if not denied and args is not tool_input:
+                        check = self._check_current(identity, args, tool_id=tool_id,
+                                                    reviewed=bool(approval and args is wire_args))
+                        if not check.allowed:
+                            return check.reason_code
                     if denied or not attempt:
                         return denied
                     # This callback runs only after the peer and advertised schema
@@ -936,12 +957,10 @@ class ToolExecutor:
                         return "operation_journal_unavailable"
 
                 async def invoke(args, client=None, source_guard=None):
+                    expected = _argument_digest(args)
+
                     def guard():
-                        denied = final_guard() or (source_guard() if source_guard else "")
-                        if denied or args is wire_args:
-                            return denied
-                        check = self.check_call(identity, args, tool_id=tool_id)
-                        return "" if check.allowed else check.reason_code
+                        return final_guard(args, expected, source_guard)
 
                     return await (client or self._mcp_client).call_tool(
                         server_name=tool_info.related_server,

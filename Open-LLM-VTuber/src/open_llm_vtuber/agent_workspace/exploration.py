@@ -255,6 +255,7 @@ def history(db, actor, cutoff="", *, bibliography=None):
           AND (?='' OR date(j.updated/1000,'unixepoch','localtime')<=?)
         ORDER BY j.rowid DESC""", (actor, actor, actor, cutoff, cutoff))
     topics, recent, first = {}, [], {}
+    newer = {}
     cursor = 0
     for row in rows:
         pick = decode(row["decision"])
@@ -268,6 +269,16 @@ def history(db, actor, cutoff="", *, bibliography=None):
             recent.append(dict(entry, at=row["finished"]))
         topic = entry["topicId"]
         if topic:
+            # Compare the wording only. This is not a judgment of novelty or effort.
+            if topic in newer:
+                later, question = newer[topic]
+                later.update(previousJob=row["id"], question="empty" if not question else
+                             "same" if question == pick["question"].strip() else "different")
+            continuity = dict(draft=drafting(pick), purpose=pick.get("purpose", "unspecified"))
+            newer[topic] = (continuity, pick["question"].strip())
+            if recent[-1]["job"] == row["id"]:
+                recent[-1]["continuity"] = continuity
+            entry["continuity"] = continuity
             first[topic] = row["ordinal"]
             current = topics.setdefault(topic, entry.copy())
             if row["outcome"] == "saved" and row["artifact"]:

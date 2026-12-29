@@ -24,7 +24,8 @@
    private timezone="";
    private loading=false;
    private generation=0;
-@@ -32,77 +37,241 @@
+@@ -32,77 +37,243 @@
++  private noticePages=1;
    private noticesTruncated=false;
    private notificationsUnavailable=false;
    private preferences:Record<string,unknown>|null=null;
@@ -90,7 +91,7 @@
 +    if(!current())return;
 +    const [incoming,notifications]=await Promise.all([
 +      readMonth<Entry>(query,async offset=>await this.call("view",{...query,limit:100,offset}) as View,current),
-+      this.call("notifications")
++      this.call("notifications",{noticePages:this.noticePages})
 +    ]);
 +    if(!current())return;
 +    const previous=this.view.version;
@@ -268,7 +269,9 @@
 +      this.root.append(group);
 +    }
 +    if(this.notices.length){const box=el("details","schedule-reminders");box.dataset.key="notices";box.append(el("summary","",`提醒紀錄 · ${this.notices.length}`));
-       if(this.noticesTruncated)box.append(el("p","schedule-status","僅顯示最近 100 筆提醒，較早紀錄仍保存在本機。"));
+-      if(this.noticesTruncated)box.append(el("p","schedule-status","僅顯示最近 100 筆提醒，較早紀錄仍保存在本機。"));
++      box.ontoggle=()=>{if(!box.open&&box.isConnected)this.noticePages=1;};
++      if(this.noticesTruncated)box.append(btn("載入較早提醒",()=>{if(!this.loading){this.noticePages++;void this.refresh(false);}}));
        const labels:Record<string,string>={ready:"待查看",suppressed:"勿擾中",missed:"錯過提醒時段",unknown:"送達結果不明",failed:"配送失敗",delivered:"已送至桌面",snoozed:"稍後提醒",claimed:"準備配送",dispatching:"配送中"};
        for(const notice of this.notices){const row=el("div","reminder-row");row.append(el("strong","",notice.title),el("span","",labels[notice.state]||notice.state));
          row.append(btn("已讀",()=>void this.noticeAction(notice,"dismiss")),btn("10 分鐘後",()=>void this.noticeAction(notice,"snooze",10)),btn("30 分鐘後",()=>void this.noticeAction(notice,"snooze",30)),btn("自訂",()=>void this.noticeAction(notice,"snooze")));box.append(row);}this.root.append(box);}
@@ -314,7 +317,7 @@
    }
    private async mutateState(entry:Entry,action:string) {
      const result=await this.call("mutate",{action,id:entry.scheduleId,expectedRevision:entry.revision,scope:"this",occurrenceDate:entry.occurrenceDate,confirmed:true,idempotencyKey:crypto.randomUUID()});
-@@ -115,7 +284,7 @@
+@@ -115,7 +286,7 @@
    }
    private modal(title:string) {
      this.dialog?.close();const dialog=el("dialog","schedule-dialog");const head=el("div","block-heading");head.append(el("h2","",title),btn("關閉",()=>dialog.close()));dialog.append(head);

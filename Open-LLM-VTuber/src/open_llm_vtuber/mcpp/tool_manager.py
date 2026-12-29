@@ -19,6 +19,7 @@ from .tool_schema import validate_arguments, schema_digest
 DISCOVERY = "kuro_discover"
 DISCOVERY_DESCRIPTION = (
     "Browse services/categories, then search or list one service. Load exact canonical names for the NEXT call. "
+    "Use service to browse an owner; if load names a service, choose individual canonical names from its results. "
     "Use call_as to execute. Discovery alone retrieves no domain data. mode=append retains earlier tools; "
     "replace (default) replaces all or just the specified service. Confirmation-required tools need user approval. "
     "Use detail=full for descriptions, owner instructions and output contracts; follow next_offset for more. "
@@ -116,7 +117,7 @@ class ToolSelection:
         visible = self._visible()
         self.advertised = {name: self.manager.tools[name] for name in visible}
         self._functions = self._aliases(visible)
-        schema = self.progress.offer(self._functions, DISCOVERY_SCHEMA)
+        schema = self.progress.offer(self._functions, DISCOVERY_SCHEMA, self.services())
         if not schema:
             return list(visible.values())
         descriptor = {"name": DISCOVERY, "description": DISCOVERY_DESCRIPTION}
@@ -128,7 +129,7 @@ class ToolSelection:
 
     def services(self, service=None):
         return [name for name in self.manager.enabled_servers
-                if (not service or service == name)
+                if not self.scope.disabled and (not service or service == name)
                 and (not self.scope.project_tools or name in self.scope.project_tools
                      or any(k.startswith(name + "::") for k in self.scope.project_tools))
                 and (not self.scope.omi_only or name == "omi-search")
@@ -137,13 +138,19 @@ class ToolSelection:
 
     async def discover(self, arguments, policy):
         validate_arguments(DISCOVERY_SCHEMA, arguments)
-        services = self.services(arguments.get("service"))
+        service = arguments.get("service")
+        services = self.services(service)
+        load = arguments.get("load", [])
+        owners_to_browse = {name for name in load if name in self.manager.enabled_servers}
+        if not service and load and all(name in owners_to_browse for name in load):
+            services = [name for name in services if name in owners_to_browse]
         if arguments.get("refresh"):
             await self.manager.refresh(services)
             self.refreshed = services
         else:
             await self.manager.refresh_changed(services)
         inventory = self.manager.inventory(policy)
+        known_rows = {row["name"]: row for row in inventory["tools"]}
         if self.scope.project_tools:
             inventory["tools"] = [r for r in inventory["tools"] if r["service"] in self.scope.project_tools
                                   or r["name"] in self.scope.project_tools]
@@ -153,31 +160,52 @@ class ToolSelection:
         allowed = {r["name"] for r in rows if r["allowed"] or
                    (r["reason_code"] == "confirmation_required" and r["name"] in self.manager.tools)}
         self.names = [n for n in self.names if n in allowed]
-        service = arguments.get("service")
-        if service and service in services and self.manager.adapter:
+        if not owners_to_browse and service and service in services and self.manager.adapter:
             peer = self.manager.adapter.discovery_results.get(service)
             if getattr(peer, "retry_after", None) is not None:
                 return {"status": "unavailable", "services": {service: inventory["services"][service]},
                         "loaded": list(self.names)}
-        unavailable = []
+        unavailable = {}
+        service_loads = {}
+        selectable_owners = {split_identity(name)[0] for name in allowed}
+        requested = []
         if "load" in arguments:
-            requested = []
-            for name in arguments["load"]:
+            for name in load:
                 # An owner-scoped wire name identifies the same tool as its canonical ID.
                 canonical = canonical_id(service, name) if service and name and "::" not in name else name
                 canonical = self.manager.resolve_tool_name(canonical)
-                if canonical in allowed and (not service or split_identity(canonical)[0] == service):
+                owner = split_identity(canonical)[0]
+                if name in owners_to_browse and canonical not in known_rows:
+                    if service and service != name:
+                        code = "service_filter_mismatch"
+                    elif name not in services:
+                        code = "turn_source_restricted"
+                    elif name in selectable_owners:
+                        code = "select_tool"
+                    else:
+                        code = inventory["services"][name]["reason"] or "no_selectable_tools"
+                    service_loads[name] = code
+                elif canonical in allowed and (not service or owner == service):
                     if canonical not in requested:
                         requested.append(canonical)
                 else:
-                    unavailable.append(canonical)
-            if requested or not unavailable:
+                    row = known_rows.get(canonical)
+                    if service and owner != service:
+                        code = "service_filter_mismatch"
+                    elif ((owner in self.manager.enabled_servers and owner not in services)
+                          or not self.scope.allows(canonical, {})):
+                        code = "turn_source_restricted"
+                    else:
+                        peer_reason = inventory["services"].get(owner, {}).get("reason")
+                        code = (row or {}).get("reason_code") or peer_reason or "unknown_tool"
+                    unavailable[canonical] = code
+            if requested or not load:
                 retained = [name for name in self.names if split_identity(name)[0] != service] if service else []
                 if arguments.get("mode") == "append":
                     retained = self.names
                 self.names = list(dict.fromkeys([*retained, *requested]))
         query = arguments.get("query", "").casefold().split()
-        detail = arguments.get("detail")
+        detail = arguments.get("detail", "tools" if service_loads else None)
         compact = detail is not None
         available_only = arguments.get("available_only", compact)
         if compact:
@@ -212,7 +240,8 @@ class ToolSelection:
                               (info.input_schema.get("properties", {}) if info else {}).items()
                               if isinstance(prop, dict) and "enum" in prop}
 
-        candidates = [r for r in rows if ("load" not in arguments or query or r["name"] in self.names)
+        selected = requested if service_loads else self.names
+        candidates = [r for r in rows if ("load" not in arguments or (query and not service_loads) or r["name"] in selected)
                       and (not service or r["service"] == service)]
         matches, suggestions = candidates, []
         if query:
@@ -235,6 +264,11 @@ class ToolSelection:
                         suggestions, best = [], score
                     if score == best:
                         suggestions.append(row)
+        browse_owners = {owner for owner, code in service_loads.items() if code == "select_tool"}
+        if browse_owners:
+            shown_names = {row["name"] for row in matches}
+            matches += [row for row in rows if row["service"] in browse_owners
+                        and row["name"] in allowed and row["name"] not in shown_names]
         # The model has already named the owner and the exact read operation.
         # Offer that schema on its *next* call. Do not replace the model's other
         # selections, change what's advertised this round, or dispatch anything.
@@ -254,7 +288,12 @@ class ToolSelection:
         instructions = {s: result.instructions for s, result in
                         (self.manager.adapter.discovery_results.items() if self.manager.adapter else ())
                         if s in owners and result.instructions}
-        status = ("partial" if requested else "unavailable") if unavailable else "discovered"
+        failures = [*unavailable.values(), *(code for code in service_loads.values() if code != "select_tool")]
+        status = ("partial" if requested or browse_owners else "unavailable") if failures else "discovered"
+        if status == "unavailable" and len(set(failures)) == 1:
+            reason_code = failures[0]
+        else:
+            reason_code = status
         outputs = {n: self.manager.tools[n].output_schema for n in self.names
                    if self.manager.tools[n].output_schema is not None}
         # A literal miss (including translated queries) is not an empty registry.
@@ -277,6 +316,12 @@ class ToolSelection:
             full = detail == "full"
             shown = page.page(options, query, offset, full)
             result = {"status": status, "loaded": list(self.names)}
+            if status == "unavailable":
+                result["reason_code"] = reason_code
+            if service_loads:
+                result["service_loads"] = service_loads
+            if browse_owners:
+                result["recovery"] = "Choose specific canonical tool names from matches and pass them in load. Service IDs only browse."
             if shown:
                 result["matches" if matches else "available_on_miss"] = shown
             if offset + page_size < len(options):
@@ -284,13 +329,15 @@ class ToolSelection:
             if not options or (not service and not query and "load" not in arguments):
                 result["services"] = directory
             if unavailable:
-                result.update(unavailable=unavailable, details=[page.describe(row, full) for row in rows if row["name"] in unavailable])
+                details = {row["name"]: page.describe(row, full) for row in rows if row["name"] in unavailable}
+                result.update(unavailable=list(unavailable), details=[
+                    {**details.get(name, {"name": name}), "reason_code": code} for name, code in unavailable.items()])
                 # Keep the actual offline/error reason for a named owner.
                 for owner in {split_identity(name)[0] for name in unavailable}:
                     info = inventory["services"].get(owner)
                     if info and info.get("reason") and owner in services:
                         result.setdefault("services", {})[owner] = {"reason": info["reason"]}
-            if not options and not unavailable:
+            if not options and not unavailable and not service_loads:
                 result["recovery"] = "Browse a listed service, use another query or load a known canonical name."
             if full:
                 result.update(owner_instructions=instructions, output_schemas=outputs)
@@ -299,7 +346,7 @@ class ToolSelection:
                                                  {split_identity(n)[0] for n in self.names}}
             return result
         return {"available_on_miss": index, "output_schemas": outputs, "status": status, "services": inventory["services"], "loaded": list(self.names),
-                "unavailable": unavailable, "details": [r for r in rows if r["name"] in unavailable],
+                "unavailable": list(unavailable), "details": [r for r in rows if r["name"] in unavailable],
                 "recovery": "Use loaded schemas on the next call. Browse the service for unavailable names." if unavailable else "",
                 "owner_instructions": instructions,
                 "matches": [{k: r[k] for k in ("name", "operation", "allowed", "reason_code", "description", "choices")} for r in matches]}

@@ -24,10 +24,10 @@ class OwnerBundlePin:
 
 
 RELEASE_PIN = OwnerBundlePin(
-    fingerprint='a5f01d64c728137d49611d9a3f20baf78d46463c667561e3b8953a00b2c1ad93',
-    manifest_sha256='4039366ef16f3e114f8b520dc29957ff821a33275ae36f2da50ae78a0be9b9b3',
-    public_key='0cf6698aacb29327666feea7c38dbfd9b06b38513bfb21b834cc5369b747d1d2',
-    signature='1222559fcd0ad5b1a94f34dd5ab5556be7c4de0016845100b1f833f0cb2109002f4d08cc0ce8ac3d52cc49c6e67d411f4df949299cf87a9fc24fa7f0cb579909',
+    fingerprint='dcafe9ae8f5f7df01dcbc577fae9d76c046032f0f1a8cc135a68b68754dbf2ff',
+    manifest_sha256='5d92e3ed63fae7e93304af8f17b640265a0db7816e5e54d3a03310e8c92e2298',
+    public_key='14583d3aabecd85d290a2016d812f6a5a03f13c2d866eb2c1d35ae052d6e20fd',
+    signature='2a3663ad989f31dddd7fc663320de90096792c2d04ff9fa6a5234fdd3f021f3156c6315bebecfddfd6109dad6c3401f4f12884d8fd1f1814ba5bdbf1825b0c03',
 )
 
 def _pin_values(source: bytes):

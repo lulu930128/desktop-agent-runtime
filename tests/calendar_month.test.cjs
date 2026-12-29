@@ -7,6 +7,32 @@ const api={};
 new Function("exports",ts.transpileModule(src,{compilerOptions:{
   target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText)(api);
 const query={...api.grid("2026-12-09"),timezone:"Asia/Taipei"};
+test("reviewed panel patch and Qt bridge continue notifications with original revisions",async()=>{
+  const path=require("node:path"), fs=require("node:fs");
+  const root=path.resolve(__dirname,"../devtools/original-git-web-host-20261010/frontend");
+  const panel=require(path.join(root,"work-panel-history.cjs")).loadPanel(path.join(root,"src/work-panel/schedule.ts"));
+  assert.match(panel,/載入較早提醒/);
+  assert.match(panel,/noticePages:this.noticePages/);
+  const bridge={};
+  new Function("exports",ts.transpileModule(fs.readFileSync(path.join(root,"src/owner-bridge.ts"),"utf8"),{
+    compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText)(bridge);
+  for(const id of ["0","100"]){
+    const calls=[];
+    const owner=bridge.makeOwnerBridge({on(){},notify(){},async call(method,{action,payload}){
+      calls.push(payload);
+      if(action!=="notifications")return {ok:true};
+      const more=payload.cursor==="continuation";
+      return {ok:true,consumerWriteContract:"kuro.core.notification-command.v1",
+        items:Array.from({length:more?1:100},(_,n)=>({id:String(more?100:n),revision:"rev"+(more?100:n)})),
+        hasMore:!more,nextCursor:more?null:"continuation"};
+    }});
+    const result=await owner.schedule("notifications",{noticePages:2});
+    assert.deepEqual(calls,[{},{cursor:"continuation"}]);
+    assert.equal(result.items.length,101);
+    await owner.schedule("notification-action",{action:"dismiss",id});
+    assert.equal(calls[2].expectedRevision,"rev"+id);
+  }
+});
 function page(offset,total,version="one",instanceId="core"){
   const items=Array.from({length:Math.min(100,total-offset)},(_,i)=>version+":"+(offset+i));
   const nextOffset=offset+items.length;
